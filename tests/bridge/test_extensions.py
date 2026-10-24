@@ -317,6 +317,36 @@ def test_mayas_reload_all_references_skips_unloaded_ones(monkeypatch):
     assert calls == [("gpu", ("cacheShape",)), ("load", "heroRN")]
 
 
+def test_mayas_reload_all_references_without_the_gpucache_plugin(monkeypatch):
+    calls = []
+    references = []
+
+    def ls(type=None):  # as Maya: gpuCache is unknown while its plug-in is not loaded
+        if type == "gpuCache":
+            raise RuntimeError("Unknown object type: gpuCache")
+        return list(references) if type == "reference" else []
+
+    cmds = types.SimpleNamespace(
+        ls=ls,
+        referenceQuery=lambda node, isLoaded=False, isNodeReferenced=False: not isNodeReferenced,
+        file=lambda loadReference=None: calls.append(("load", loadReference)),
+    )
+    maya = types.ModuleType("maya")
+    maya.cmds = cmds
+    monkeypatch.setitem(sys.modules, "maya", maya)
+    monkeypatch.setitem(sys.modules, "maya.cmds", cmds)
+    from tik_bridge.plugins import builtin_folders
+
+    registry = PluginRegistry()
+    load_plugin_folders(registry, builtin_folders("maya"), "maya")
+    tool = registry.get("extension", "reload_references", "maya").plugin()
+    assert tool.available(ExtensionContext()) == "The scene has no references or GPU caches."
+    references.append("heroRN")
+    assert tool.available(ExtensionContext()) == ""
+    assert tool.run(ExtensionContext()) == "Reloaded 1 reference."
+    assert calls == [("load", "heroRN")]
+
+
 def test_mayas_reload_all_references_leaves_nested_ones_to_their_parent(monkeypatch):
     calls = []
     nested = {"hero:modelRN"}

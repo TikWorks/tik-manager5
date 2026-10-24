@@ -865,6 +865,27 @@ def test_preview_empty_cameras_setting_means_every_camera(registry, maya, tmp_pa
     assert sorted(outcome.elements[0].meta["bundle_info"]) == ["renderCam"]
 
 
+def test_preview_camera_names_differing_only_by_case_get_their_own_frames(registry, maya, tmp_path):
+    cmds, _ = maya
+    cmds.cameras["|shot|RenderCam|RenderCamShape"] = ("|shot|RenderCam", False)
+    plugin = registry.get("extractor", "preview", "maya").plugin()
+    settings = dict(plugin.default_settings(), cameras=[])
+    plugin, context, out = make(registry, "preview", tmp_path, settings=settings)
+    outcome = extract_with(plugin, out, context)
+    assert outcome.state == "ok", outcome.message
+    assert sorted(outcome.elements[0].meta["bundle_info"]) == ["RenderCam_1", "renderCam"]
+    filenames = [call[2]["filename"].rsplit("/", 1)[-1] for call in cmds.named("playblast")]
+    assert sorted(filenames) == ["RenderCam_1", "renderCam"]
+
+
+def test_preview_unique_ignores_case():
+    from tik_bridge.plugins import _preview
+
+    assert _preview.unique("ShotCam", {"shotCam": {}}) == "ShotCam_1"
+    assert _preview.unique("cam", {"cam": {}, "CAM_1": {}}) == "cam_2"
+    assert _preview.unique("Cam", {}) == "Cam"
+
+
 def test_preview_unknown_camera_fails(registry, maya, tmp_path):
     plugin = registry.get("extractor", "preview", "maya").plugin()
     settings = dict(plugin.default_settings(), cameras=["|nope"])

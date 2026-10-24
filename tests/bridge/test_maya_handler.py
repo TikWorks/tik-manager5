@@ -386,6 +386,22 @@ def test_read_input_paths(maya):
     ]
 
 
+def test_read_input_paths_skips_a_type_whose_plugin_is_not_loaded(maya):
+    cmds, _ = maya
+    cmds.references = ["/pub/rig.ma"]
+    cmds.add_node("|hero|heroShape", "gpuCache")
+    cmds.nodes["|hero|heroShape"]["attrs"]["cacheFileName"] = ["/pub/hero.abc", True]
+    ls = cmds.ls
+
+    def strict_ls(*args, **kwargs):  # as Maya: AlembicNode is unknown without AbcImport
+        if kwargs.get("type") == "AlembicNode":
+            raise RuntimeError("Unknown object type: AlembicNode")
+        return ls(*args, **kwargs)
+
+    cmds.ls = strict_ls
+    assert MayaHandler().read_input_paths() == ["/pub/rig.ma", "/pub/hero.abc"]
+
+
 def test_modified_scene_detection(maya):
     cmds, _ = maya
     handler = MayaHandler()

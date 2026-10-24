@@ -287,7 +287,11 @@ class MayaHandler(DccHandler):
         for path in cmds.file(query=True, reference=True) or []:
             paths.append(path.split("{")[0])  # "rig.ma{2}": the second copy of rig.ma
         for node_type, attr in (("gpuCache", "cacheFileName"), ("AlembicNode", "abc_File")):
-            for node in cmds.ls(type=node_type) or []:
+            try:
+                nodes = cmds.ls(type=node_type) or []
+            except RuntimeError:  # the type is unknown while its plug-in is not loaded
+                continue
+            for node in nodes:
                 if cmds.referenceQuery(node, isNodeReferenced=True):
                     continue
                 paths.append(cmds.getAttr("%s.%s" % (node, attr)) or "")
