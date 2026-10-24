@@ -297,7 +297,6 @@ class LaunchActions:
             self.close_project()
         self._own_api = self.api
         self.api = api
-        self._launched = process
         self.attach_dcc()
         # Its windows own the hub, as they do a hub opened from its menu: the hub stays in
         # front of the DCC however the artist clicks around it. An owned window outlives an
@@ -332,7 +331,7 @@ class LaunchActions:
         self.disown()
         if self.api.is_open:
             self.close_project()
-        self.api, self._own_api, self._launched = own, None, None
+        self.api, self._own_api = own, None
         self._dcc_state = None
         self.dcc_bar.hide()
         self.dcc_bar_holder.hide()

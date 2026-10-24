@@ -196,12 +196,6 @@ class HubSettings:
         """The user's projects root, else the studio's for this OS, else ""."""
         return self.projects_root or self.studio_projects_root
 
-    def projects_root_source(self) -> str:
-        """Where the projects root comes from: ``user``, ``studio`` or ``""``."""
-        if self.projects_root:
-            return "user"
-        return "studio" if self.studio_projects_root else ""
-
     def effective_bookmarks(self) -> list[str]:
         """The bookmarks Set Project shows: the user's own list once they set one (even
         emptied), else the studio's, each found by its project id where this hub has

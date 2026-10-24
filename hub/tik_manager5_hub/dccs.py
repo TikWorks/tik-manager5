@@ -20,10 +20,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from tik_manager5.core import dccs as _registry
-from tik_manager5.plugins.folders import PLUGIN_PATH_ENV
 
 __all__ = [
-    "DISPLAY_NAMES",
     "KNOWN_DCCS",
     "DccExecutable",
     "DccResolver",
@@ -32,8 +30,6 @@ __all__ = [
     "executable_key",
     "normalise_dcc",
     "launch_dcc",
-    "launch_env",
-    "open_in_dcc",
     "open_with_viewer",
     "reveal",
     "split_executable_key",
@@ -43,7 +39,6 @@ __all__ = [
 
 #: Every DCC id, from the one table (``tik_manager5.core.dccs``, TM5-155).
 KNOWN_DCCS = _registry.dcc_ids()
-DISPLAY_NAMES = {spec.id: spec.display for spec in _registry.DCC_SPECS}
 
 
 def display_name(dcc: str | None) -> str:
@@ -358,26 +353,6 @@ def open_arguments(dcc: str, scene: str) -> list[str]:
     return ["-file", scene] if dcc == "maya" else [scene]
 
 
-def launch_env(
-    project_root: str,
-    plugin_dirs: Sequence[str] = (),
-    base: Mapping[str, str] | None = None,
-    dcc: str = "",
-) -> dict[str, str]:
-    """The environment a DCC starts with: ``TIK_PROJECT_ROOT``, and the hub's plugin folders
-    ahead of any ``TIK_PLUGIN_PATH`` already set (the bridge loads them after the user's
-    own plugin folder). ZBrush also gets Tik Manager's ZBrush folder on
-    ``ZBRUSH_PLUGIN_PATH``, where it finds the Tik Manager menu (TM5-98)."""
-    env = dict(os.environ if base is None else base, TIK_PROJECT_ROOT=project_root)
-    folders = [d for d in plugin_dirs if d and d.strip()]
-    if folders:
-        current = env.get(PLUGIN_PATH_ENV, "")
-        env[PLUGIN_PATH_ENV] = os.pathsep.join(folders + ([current] if current else []))
-    if dcc == "zbrush":
-        _add_zbrush_plugin_folder(env)
-    return env
-
-
 def _add_zbrush_plugin_folder(env: dict[str, str]) -> None:
     """Put Tik Manager's ZBrush folder first on ``ZBRUSH_PLUGIN_PATH``: ZBrush runs the Tik
     Manager script from it (TM5-98)."""
@@ -388,19 +363,6 @@ def _add_zbrush_plugin_folder(env: dict[str, str]) -> None:
     current = [p for p in env.get("ZBRUSH_PLUGIN_PATH", "").split(os.pathsep) if p]
     if folder not in current:
         env["ZBRUSH_PLUGIN_PATH"] = os.pathsep.join([folder] + current)
-
-
-def open_in_dcc(
-    exe: DccExecutable, scene: str, project_root: str, plugin_dirs: Sequence[str] = ()
-) -> subprocess.Popen:
-    """Start ``exe`` on ``scene`` with ``TIK_PROJECT_ROOT`` (and the plugin folders) set."""
-    env = launch_env(project_root, plugin_dirs, dcc=exe.dcc)
-    folder = os.path.dirname(scene)
-    return subprocess.Popen(
-        [exe.path, *open_arguments(exe.dcc, scene)],
-        env=env,
-        cwd=folder if os.path.isdir(folder) else None,
-    )
 
 
 def launch_dcc(

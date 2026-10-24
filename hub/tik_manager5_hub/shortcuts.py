@@ -240,14 +240,10 @@ class ShortcutActions:
         self.send_versions(None)
 
     def show_palette(self: MainWindow) -> None:
-        palette = CommandPalette(self)
-        self.command_palette = palette
-        palette.exec()
+        CommandPalette(self).exec()
 
     def show_shortcuts(self: MainWindow) -> None:
-        dialog = ShortcutsDialog(self)
-        self.shortcuts_dialog = dialog
-        dialog.exec()
+        ShortcutsDialog(self).exec()
 
 
 def _key_text(shortcut: str) -> str:
@@ -340,8 +336,3 @@ class CommandPalette(QDialog):
         command_id = item.data(Qt.ItemDataRole.UserRole)
         self.accept()
         self.window_.run_command(command_id)
-
-
-def palette_commands(window: MainWindow) -> list[tuple[str, bool]]:
-    """(text, applies) of every command, for tests and the palette."""
-    return [(c.text, window.command_applies(c)) for c in COMMANDS]

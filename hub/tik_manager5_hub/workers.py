@@ -120,10 +120,6 @@ class Poller:
     def stop(self) -> None:
         self._stop.set()
 
-    @property
-    def stopped(self) -> bool:
-        return self._stop.is_set()
-
     def _loop(self) -> None:
         while not self._stop.is_set():
             try:
