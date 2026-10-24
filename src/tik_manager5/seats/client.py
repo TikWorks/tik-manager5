@@ -2,7 +2,8 @@
 
 ``GatewayClient`` holds the seat's access token (short-lived) and refresh token. It
 refreshes the access token before it expires and once more when the gateway says it has
-(``expired``); a revoked seat raises ``SeatUnauthorized`` with code ``revoked``.
+(``expired``) or refuses its signature (``unauthorized``: the project's token key was
+rotated); a revoked seat raises ``SeatUnauthorized`` with code ``revoked``.
 """
 
 from __future__ import annotations
@@ -130,7 +131,13 @@ class GatewayClient:
         SHA-256 against what the gateway says."""
         target = Path(target)
         path = f"/v1/files/{quote(record_id)}?{urlencode({'role': role})}"
-        response = self._open("GET", path)
+        try:
+            response = self._open("GET", path)
+        except SeatUnauthorized as exc:
+            if not self._refreshable(exc):
+                raise
+            self.refresh()
+            response = self._open("GET", path)
         tmp = target.with_name(f".{target.name}.part")
         target.parent.mkdir(parents=True, exist_ok=True)
         digest = hashlib.sha256()
@@ -232,13 +239,18 @@ class GatewayClient:
         try:
             return self._request(method, path, body, **kwargs)
         except SeatUnauthorized as exc:
-            if exc.code != "expired" or not self.refresh_token:
+            if not self._refreshable(exc):
                 raise
             raw = kwargs.get("raw")
             if raw is not None:
                 raw.seek(0)
             self.refresh()
             return self._request(method, path, body, **kwargs)
+
+    def _refreshable(self, exc: SeatUnauthorized) -> bool:
+        """Whether a refused access token is worth one refresh: it ran out, or its signature
+        is refused because the key was rotated. A revoked seat fails at the refresh."""
+        return exc.code in ("expired", "unauthorized") and bool(self.refresh_token)
 
     def _request(
         self,

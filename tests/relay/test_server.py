@@ -160,6 +160,27 @@ def test_a_refused_body_is_not_read_as_the_next_request(relay, project_secret):
         conn.close()
 
 
+def test_an_idle_or_stalled_connection_is_dropped(relay, project_secret, monkeypatch, caplog):
+    """A client that sends nothing, or stops halfway through its body, must not hold a
+    server thread and a descriptor forever."""
+    from tik_relay.server import _Handler
+
+    project_id, secret = project_secret
+    monkeypatch.setattr(_Handler, "timeout", 0.3)
+    host, port = relay.server.server_address[:2]
+    with socket.create_connection((host, port), timeout=5) as idle:
+        assert idle.recv(1) == b""  # the server closed it; before, this timed out
+    with socket.create_connection((host, port), timeout=5) as stalled:
+        stalled.sendall(
+            b"POST /v1/claim HTTP/1.1\r\nHost: x\r\nContent-Length: 300\r\n"
+            + f"{protocol.PROJECT_HEADER}: {project_id}\r\n\r\n".encode()
+            + b'{"op": "cl'
+        )
+        assert stalled.recv(1) == b""  # dropped, with no answer: the client stalled
+    assert "relay request failed" not in caplog.text
+    assert RelayClient(relay.url, project_id, secret, timeout=5).status()["streams"] == 0
+
+
 def test_abandon(client):
     stream = new_id()
     number = client.claim(stream, "tok")

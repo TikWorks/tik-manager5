@@ -266,8 +266,8 @@ def test_an_ended_assignment_ends_the_session(joined, served):
     assert err.value.code == "revoked"
 
 
-def test_rotating_the_key_refuses_every_access_token(joined, served, capsys):
-    _seat_id, client = joined
+def test_rotating_the_key_refuses_every_access_token(joined, served, capsys, tmp_path):
+    seat_id, client = joined
     studio, gateway = served
     client.view()
     old_token = client.access_token
@@ -278,8 +278,20 @@ def test_rotating_the_key_refuses_every_access_token(joined, served, capsys):
     assert gateway.db.project(studio.project.id).token_key != old_key
     with pytest.raises(SeatUnauthorized):
         GatewayClient(gateway.url, access_token=old_token).view()
-    client.refresh()  # the session itself is still good
-    assert client.access_token != old_token and client.view()["records"]
+    # the session itself is still good: the same client refreshes once and carries on
+    assert client.view()["records"] and client.access_token != old_token
+    run_gateway_cli(capsys, "rotate-key", studio.root, "--db", gateway.db_path)
+    pulled = client.view()["files"][0]
+    run_gateway_cli(capsys, "rotate-key", studio.root, "--db", gateway.db_path)
+    target = client.download(pulled["record_id"], pulled["role"], tmp_path / "f")
+    assert target.is_file()
+    # a revoked seat is still refused: by the one refresh, not in a loop
+    code, _out, err = run_gateway_cli(capsys, "revoke", seat_id, "--db", gateway.db_path)
+    assert code == 0, err
+    run_gateway_cli(capsys, "rotate-key", studio.root, "--db", gateway.db_path)
+    with pytest.raises(SeatUnauthorized) as refused:
+        client.view()
+    assert refused.value.code == "revoked"
     code, _out, err = run_gateway_cli(capsys, "rotate-key", "nope", "--db", gateway.db_path)
     assert code == 1 and "does not serve" in err
 

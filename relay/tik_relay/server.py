@@ -45,6 +45,9 @@ _PATH = re.compile(r"^/v1/([a-z]+)$")
 #: the largest body allowed it is read before the connection closes anyway.
 _DRAIN_SECONDS = 0.5
 _DRAIN_MARGIN = 64 * 1024
+#: How long one socket read or write may wait: an idle keep-alive connection or a stalled
+#: body is dropped after it instead of holding a thread. Bodies are small (MAX_BODY).
+_IDLE_SECONDS = 60
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -314,6 +317,7 @@ class _Handler(BaseHTTPRequestHandler):
     server: RelayServer
     server_version = "tik-relay/1"
     protocol_version = "HTTP/1.1"
+    timeout = _IDLE_SECONDS
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - stdlib name
         LOG.info("%s %s", self.address_string(), format % args)
@@ -373,11 +377,17 @@ class _Handler(BaseHTTPRequestHandler):
             self._error(err)
             if not self._body_read:
                 self._drain()
+        except (socket.timeout, TimeoutError):  # distinct classes before Python 3.10
+            LOG.info("%s stopped sending; connection dropped", self.address_string())
+            self.close_connection = True
         except Exception:  # pragma: no cover - a bug; never leak a traceback
             LOG.exception("relay request failed")
-            self._error(
-                RelayRequestError(HTTPStatus.INTERNAL_SERVER_ERROR, "internal", "relay error")
-            )
+            try:
+                self._error(
+                    RelayRequestError(HTTPStatus.INTERNAL_SERVER_ERROR, "internal", "relay error")
+                )
+            except OSError:
+                pass
 
     def _post(self) -> dict[str, Any]:
         match = _PATH.match(self.path)

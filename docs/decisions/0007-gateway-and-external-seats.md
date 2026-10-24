@@ -135,7 +135,8 @@ records, which are write-once and travel with the project folder (as for the rel
 
 The client keeps the refresh token in the user's `seats.json` (mode 0600; `%APPDATA%\Tik`,
 `~/.config/tik`, or `TIK_SEATS_CONFIG`) and the access token in memory, refreshing it before
-it runs out and once more when the gateway says `expired`.
+it runs out and once more when the gateway says `expired` or refuses the signature (after a
+key rotation).
 
 ### Audit
 
