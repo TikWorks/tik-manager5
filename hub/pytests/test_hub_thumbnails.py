@@ -482,3 +482,28 @@ def test_a_missing_thumbnail_is_read_again_after_a_refresh(window, project, qtbo
     panel.play_thumbnail(str(gif))
     assert panel.versions.itemDelegate().playing is not None
     panel.play_thumbnail(None)
+
+
+def test_the_versions_hover_filter_survives_the_hub_closing(window):
+    """Closing the hub deletes the versions list before its viewport stops sending events
+    (Windows sends Leave and others while the window is torn down): the hover filter must
+    not touch the deleted list, or every event prints "Internal C++ object already
+    deleted" and the console fills with hundreds of errors."""
+    import shiboken6
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QMouseEvent
+
+    panel = window.works_panel
+    viewport = panel.versions.viewport()
+    shiboken6.delete(panel.versions)
+    leave = QEvent(QEvent.Type.Leave)
+    move = QMouseEvent(
+        QEvent.Type.MouseMove,
+        QPointF(1, 1),
+        QPointF(1, 1),
+        Qt.MouseButton.NoButton,
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    for event in (leave, move, QEvent(QEvent.Type.Hide)):
+        assert panel.eventFilter(viewport, event) is False

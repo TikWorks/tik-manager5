@@ -16,6 +16,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
+import shiboken6
 from PySide6.QtCore import QEvent, QItemSelectionModel, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QMovie, QPainter, QPainterPath
 from PySide6.QtWidgets import (
@@ -441,7 +442,8 @@ class WorksPanel(QFrame):
         thumbnails().loaded.connect(self._thumbnail_loaded)
         # An animated thumbnail plays while the mouse is over its row.
         self.versions.setMouseTracking(True)
-        self.versions.viewport().installEventFilter(self)
+        self._versions_viewport = self.versions.viewport()
+        self._versions_viewport.installEventFilter(self)
         self._animated: dict[str, bool] = {}
         columns.addLayout(left, 1)
         columns.addLayout(right, 1)
@@ -758,14 +760,21 @@ class WorksPanel(QFrame):
         self._animated = {p: v for p, v in self._animated.items() if v}
 
     def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt's name
-        if watched is self.versions.viewport():
-            if event.type() == QEvent.Type.MouseMove:
+        # Closing the hub deletes the list before its viewport stops sending events
+        # (Windows): never touch a deleted list, or each event prints an error.
+        kind = event.type()
+        if (
+            kind in (QEvent.Type.MouseMove, QEvent.Type.Leave)
+            and watched is self._versions_viewport
+            and shiboken6.isValid(self.versions)
+        ):
+            if kind == QEvent.Type.MouseMove:
                 item = self.versions.itemAt(event.position().toPoint())
                 version = (item.data(ITEM_ROLE) if item is not None else None) or {}
                 self.play_thumbnail(version.get("thumb", version.get("thumbnail_path")))
-            elif event.type() == QEvent.Type.Leave:
+            else:
                 self.play_thumbnail(None)
-        return super().eventFilter(watched, event)
+        return False
 
     def play_thumbnail(self, path: str | None) -> None:
         """Play the animated thumbnail at ``path`` in its row; None stops it. Only a .gif
