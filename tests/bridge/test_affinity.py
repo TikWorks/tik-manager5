@@ -3,6 +3,7 @@ copy, the session over it, the Source extract, the host, the launcher and detect
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import sys
@@ -74,6 +75,38 @@ def test_work_versions_are_never_edited_in_place(folder, tmp_path):
     assert load_state()["scene"] == str(v001)
     with pytest.raises(RuntimeError, match="no Affinity document"):
         handler.open(str(tmp_path / "gone.afphoto"))
+
+
+def test_an_unchanged_working_copy_is_not_hashed_again(folder, tmp_path, monkeypatch):
+    hashed: list = []
+    sha256 = affinity_handler._sha256
+    monkeypatch.setattr(affinity_handler, "_sha256", lambda p: hashed.append(p) or sha256(p))
+    v001 = tmp_path / "poster_v001.afphoto"
+    v001.write_bytes(b"photo v1")
+    handler = AffinityHandler()
+    handler.open(str(v001))
+    working = handler.working_copy()
+    assert not handler.is_modified()  # just written: its timestamp cannot be trusted yet
+    assert len(hashed) == 2
+
+    old = os.stat(working).st_mtime_ns - 10 * 10**9
+    os.utime(working, ns=(old, old))  # long since saved
+    del hashed[:]
+    assert not handler.is_modified() and not handler.is_modified() and not handler.is_modified()
+    assert len(hashed) == 1  # hashed once at its new mtime, then trusted
+
+    Path(working).write_bytes(b"photo v2")  # the artist saves: same size, new mtime
+    os.utime(working, ns=(old + 10**9, old + 10**9))
+    assert handler.is_modified() and len(hashed) == 2
+    Path(working).write_bytes(b"photo v1")  # saved back as it was
+    os.utime(working, ns=(old + 2 * 10**9, old + 2 * 10**9))
+    assert not handler.is_modified() and len(hashed) == 3
+
+    # The state written elsewhere (another host run) is read each time, not remembered.
+    state = load_state()
+    state["sha256"] = "0" * 64
+    (folder.path / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    assert handler.is_modified() and len(hashed) == 3
 
 
 def test_two_works_of_one_name_get_their_own_working_copies(folder, tmp_path):
@@ -148,9 +181,9 @@ def test_install_writes_the_launcher(tmp_path, platform):
     launcher, config = paths
     assert json.loads(Path(config).read_text()) == {"launcher": launcher}
     if platform == "win32":
-        assert (
-            launcher.endswith(".vbs") and "affinity_setup import host" in Path(launcher).read_text()
-        )
+        assert launcher.endswith(".vbs") and "affinity_setup import host" in Path(
+            launcher
+        ).read_text(encoding="utf-16")
     elif platform == "darwin":
         script = Path(launcher) / "Contents" / "MacOS" / "tik_affinity"
         assert "host.main(sys.argv[1:])" in script.read_text()
@@ -160,6 +193,28 @@ def test_install_writes_the_launcher(tmp_path, platform):
     assert sorted(affinity_setup.uninstall(str(tmp_path))) == sorted(paths)
     assert (tmp_path / "working").is_dir()  # the working copies stay
     assert affinity_setup.uninstall(str(tmp_path)) == []
+
+
+def test_an_apostrophe_in_a_path_keeps_the_windows_launcher_valid(tmp_path):
+    bridge = r"C:\Users\O'Brien\tik\bridge"
+    launcher, _config = affinity_setup.install(str(tmp_path), bridge, "/engine", "py", "win32")
+    text = Path(launcher).read_text(encoding="utf-16")
+    code = text.split('""-c"" ""', 1)[1].split('""', 1)[0]  # the VBS keeps no double quote
+    tree = ast.parse(code, feature_version=(3, 9))
+    assign = next(n for n in tree.body if isinstance(n, ast.Assign))
+    assert ast.literal_eval(assign.value) == ["C:/Users/O'Brien/tik/bridge", "/engine"]
+
+
+def test_a_non_ascii_path_keeps_the_windows_launcher_valid(tmp_path):
+    # Windows Script Host reads a .vbs as ANSI or UTF-16, never UTF-8.
+    python = "C:/Users/J\u00fcrgen/AppData/Local/Programs/Python/Python311/pythonw.exe"
+    launcher, _config = affinity_setup.install(
+        str(tmp_path), "C:/Users/Jos\u00e9/tik/bridge", "/engine", python, "win32"
+    )
+    raw = Path(launcher).read_bytes()
+    assert raw.startswith(b"\xff\xfe")
+    text = raw.decode("utf-16")
+    assert '""' + python + '""' in text and "Jos\u00e9" in text and "\r\r\n" not in text
 
 
 def test_detect_and_install_affinity(tmp_path):

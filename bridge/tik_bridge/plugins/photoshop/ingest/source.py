@@ -10,6 +10,7 @@ Python 3.9 syntax.
 
 from __future__ import annotations
 
+from tik_bridge.handlers.photoshop import DOCUMENT_EXTENSIONS
 from tik_bridge.plugins.photoshop import _photoshop
 from tik_manager5.plugins import Ingestor, IngestRequest, InputStamp, PluginContext
 
@@ -19,7 +20,7 @@ class Source(Ingestor):
     label = "Ingest Source Document"
     dcc = "photoshop"
     roles = ("source",)
-    extensions = (".psd", ".psb")
+    extensions = DOCUMENT_EXTENSIONS
     modes = ("reference", "import")
 
     def ingest(self, request: IngestRequest, context: PluginContext) -> InputStamp:

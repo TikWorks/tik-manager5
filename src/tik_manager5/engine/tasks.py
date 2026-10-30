@@ -12,12 +12,14 @@ marks it done or reopens it (``Projects._owner_action``).
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
 
 from tik_manager5.core.annotations import TASK_STATUSES
+from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.core.records import Record
-from tik_manager5.engine.errors import WrongKind
+from tik_manager5.engine.errors import BatchRefused, WrongKind
+from tik_manager5.engine.project import _LOCKED_FIELDS
 
 if TYPE_CHECKING:
     from tik_manager5.engine import Engine
@@ -57,14 +59,16 @@ def initials_of(name: str) -> str:
     return (words[0][:2] if words else "?").upper()
 
 
-def _live(index, task_id: str) -> list[Record]:
-    """The task's assignments that have not ended, oldest first."""
-    found = [
-        r
-        for r in index.records("assignment")
-        if (r.body.get("task_id") or r.parent_id) == task_id and not index.is_deleted(r.id)
-    ]
-    return sorted(found, key=lambda r: r.id)
+def _live_by_task(index, task_ids: Iterable[str]) -> dict[str, list[Record]]:
+    """Each task's assignments that have not ended, oldest first, from one read."""
+    found: dict[str, list[Record]] = {t: [] for t in task_ids}
+    for r in index.records("assignment"):
+        task_id = r.body.get("task_id") or r.parent_id
+        if task_id in found and not index.is_deleted(r.id):
+            found[task_id].append(r)
+    for rows in found.values():
+        rows.sort(key=lambda r: r.id)
+    return found
 
 
 def _tasks(engine: Engine, task_ids: Iterable[str]) -> list[str]:
@@ -78,6 +82,49 @@ def _tasks(engine: Engine, task_ids: Iterable[str]) -> list[str]:
     return ids
 
 
+def _check_all(checks: Iterable[tuple[str, Callable[[], None]]]) -> None:
+    """Run every task's check before anything is written: records are write-once, so a
+    refusal halfway through would leave the earlier tasks changed. One refused task
+    raises its own error; several raise ``BatchRefused`` naming each."""
+    refused: list[tuple[str, Exception]] = []
+    for task_id, check in checks:
+        try:
+            check()
+        except (PermissionDenied, WrongKind) as exc:
+            refused.append((task_id, exc))
+    if len(refused) == 1:
+        raise refused[0][1]
+    if refused:
+        raise BatchRefused([(task_id, exc) for task_id, exc in refused])
+
+
+def _may_set_status(engine: Engine, task_id: str, status: str | None) -> None:
+    """``Projects.annotate``'s checks for a ``task_status`` annotation."""
+    projects, principal = engine.projects, engine.principal
+    action = projects._owner_action(principal, task_id, "task_status", status)
+    projects.ctx.authorize(principal, action or "annotate.task_status", task_id)
+    projects._check_lock(principal, task_id, _LOCKED_FIELDS["task_status"])
+
+
+def _may_unassign(engine: Engine, task_id: str, records: list[Record]) -> None:
+    """``Projects.annotate``'s checks for ending each of one task's assignments, the
+    task's lock checked once."""
+    projects, principal = engine.projects, engine.principal
+    projects._check_lock(principal, task_id, "unassign people")
+    for record in records:
+        action = projects._owner_action(principal, record.id, "deleted", True)
+        projects.ctx.authorize(principal, action or "annotate.deleted", record.id)
+
+
+def _may_assign(engine: Engine, task_id: str, people: list[str]) -> None:
+    """``Projects.create_assignment``'s checks."""
+    projects, principal = engine.projects, engine.principal
+    projects.ctx.authorize(principal, "create_assignment", task_id)
+    projects._check_lock(principal, task_id, "assign people")
+    for principal_id in people:
+        projects._check_assignee(task_id, principal_id)
+
+
 def assign(engine: Engine, task_ids: Iterable[str], principal_ids: Iterable[str]) -> list[Record]:
     """Assign each person to each task; someone already on a task is left as they are.
     Returns the assignments written."""
@@ -86,13 +133,21 @@ def assign(engine: Engine, task_ids: Iterable[str], principal_ids: Iterable[str]
     people = list(dict.fromkeys(str(p) for p in principal_ids if p))
     if not people:
         raise ValueError("pick at least one person")
-    written = []
+    live = _live_by_task(engine.index, tasks)
+    adding = {}
     for task_id in tasks:
-        on = {str(r.body.get("principal_id")) for r in _live(engine.index, task_id)}
-        for principal_id in people:
-            if principal_id not in on:
-                written.append(engine.create_assignment(task_id, principal_id))
-                on.add(principal_id)
+        on = {str(r.body.get("principal_id")) for r in live[task_id]}
+        new = [p for p in people if p not in on]
+        if new:
+            adding[task_id] = new
+    _check_all(
+        (task_id, lambda t=task_id, n=new: _may_assign(engine, t, n))
+        for task_id, new in adding.items()
+    )
+    written = []
+    for task_id, new in adding.items():
+        for principal_id in new:
+            written.append(engine.create_assignment(task_id, principal_id))
     return written
 
 
@@ -103,12 +158,16 @@ def unassign(engine: Engine, task_ids: Iterable[str], principal_ids: Iterable[st
     people = {str(p) for p in principal_ids if p}
     if not people:
         raise ValueError("pick at least one person")
+    live = _live_by_task(engine.index, tasks)
+    ending = {t: [r for r in live[t] if r.body.get("principal_id") in people] for t in tasks}
+    _check_all(
+        (task_id, lambda t=task_id, rs=records: _may_unassign(engine, t, rs))
+        for task_id, records in ending.items()
+        if records
+    )
     written = []
-    for task_id in tasks:
-        ending = [r for r in _live(engine.index, task_id) if r.body.get("principal_id") in people]
-        if ending:
-            engine.projects._check_lock(engine.principal, task_id, "unassign people")
-        for record in ending:
+    for records in ending.values():
+        for record in records:
             written.append(engine.end_assignment(record.id))
     return written
 
@@ -120,12 +179,11 @@ def set_status(engine: Engine, task_ids: Iterable[str], status: str | None) -> l
         raise ValueError(f"status must be one of {list(TASK_STATUSES)}")
     engine.refresh()
     tasks = _tasks(engine, task_ids)
-    written = []
-    for task_id in tasks:
-        if task_status(engine.index, task_id) == (status or NOT_STARTED):
-            continue
-        written.append(engine.annotate(task_id, "task_status", status))
-    return written
+    moving = [t for t in tasks if task_status(engine.index, t) != (status or NOT_STARTED)]
+    _check_all(
+        (task_id, lambda t=task_id: _may_set_status(engine, t, status)) for task_id in moving
+    )
+    return [engine.annotate(task_id, "task_status", status) for task_id in moving]
 
 
 def _studio_people(engine: Engine) -> list[Any]:

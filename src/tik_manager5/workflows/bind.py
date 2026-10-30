@@ -186,9 +186,10 @@ def category_workflow(
     registry: PluginRegistry, dcc: str | None, category: str, definition: Mapping[str, Any]
 ) -> Workflow | None:
     """The publish a category's definition describes (TM4's category definitions): its
-    ``validations`` in order, then its ``extracts`` in order, then every package
-    validator enabled by default, each with the category's ``settings`` for it on top of
-    the project's. None when the definition lists neither.
+    ``validations`` in order, then its ``extracts`` in order, then the package validators
+    it lists (in its order), then every other package validator enabled by default, each
+    with the category's ``settings`` for it on top of the project's. None when the
+    definition lists neither.
 
     Plugins this DCC does not have are left out (the publish records a missing validator
     as unavailable). When none of the listed extracts runs here, the scene itself is
@@ -218,15 +219,23 @@ def category_workflow(
         )
         return True
 
+    #: Package validators the category lists: they run after the extracts, in its order,
+    #: whether or not they are enabled by default.
+    listed_package: list[str] = []
     for name in validations or ():
-        add("validator", str(name))
+        if not add("validator", str(name)) and _is_package_validator(registry, str(name), dcc):
+            listed_package.append(str(name))
     added = [add("extractor", str(name)) for name in extracts or ()]
     if not any(added) and not any(add("extractor", name) for name in SCENE_EXTRACTORS):
         for info in registry.plugins("extractor", dcc):
             add("extractor", info.name)
+    for name in listed_package:
+        add("validator", name, "package")
     for info in registry.plugins("validator", dcc):
-        if getattr(info.plugin, "target", "scene") == "package" and getattr(
-            info.plugin, "enabled_by_default", True
+        if (
+            getattr(info.plugin, "target", "scene") == "package"
+            and getattr(info.plugin, "enabled_by_default", True)
+            and info.name not in listed_package
         ):
             add("validator", info.name, "package")
     return Workflow(
@@ -237,6 +246,14 @@ def category_workflow(
         dcc=dcc or "*",
         builtin=True,
     )
+
+
+def _is_package_validator(registry: PluginRegistry, name: str, dcc: str | None) -> bool:
+    try:
+        info = registry.get("validator", name, dcc)
+    except KeyError:
+        return False
+    return getattr(info.plugin, "target", "scene") == "package"
 
 
 def _resolve(
@@ -350,8 +367,9 @@ def with_hooks(
 
     In a built-in workflow (a plain chain) a hook goes where its ``stage`` says: before the
     first extractor, or after the last one. A workflow file gets the missing ones at its
-    start (``before_extract``) or its end (``after_extract``). Returns the workflow and
-    what was added, for the artist's details.
+    start (``before_extract``; every branch waits for them) or its end (``after_extract``;
+    they wait for every branch).
+    Returns the workflow and what was added, for the artist's details.
     """
     listed = {s.plugin for s in workflow.steps if registry_kind(s.kind) in ("", "hook")}
     missing = []
@@ -379,6 +397,19 @@ def with_hooks(
             after.append(step)
         else:
             before.append(step)
+    if before and not workflow.builtin:
+        # A step with its own ``after`` (``[]`` starts a branch) does not follow the hooks
+        # put at the start; it waits for them too, so a veto stops every branch before a
+        # number is claimed. The hooks are a plain chain: the last one follows them all.
+        gate = before[-1].id
+        steps = [s if s.after is None else replace(s, after=(gate, *s.after)) for s in steps]
+    if after and not workflow.builtin:
+        # The first hook at the end follows every branch's last step, so it sees every
+        # element and waits for every branch; the others chain on it.
+        parents = {p for ps in workflow.edges().values() for p in ps}
+        sinks = tuple(s.id for s in workflow.steps if s.id not in parents)
+        if sinks:
+            after[0] = replace(after[0], after=sinks)
     steps = steps[:first] + before + steps[first:last] + after + steps[last:]
     added = [f"Hook {s.plugin} runs as step {s.id}." for s in before + after]
     return replace(workflow, steps=tuple(steps)), added

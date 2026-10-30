@@ -360,11 +360,12 @@ def _grants_result(grants, engine) -> dict[str, Any]:
     project_id = engine.ctx.project_id() if engine is not None else None
     index = engine.index if engine is not None else None
     listed = grants.list(project_id=project_id)
+    roles = rights.roles()  # once for every grant listed
     return {
-        "grants": [grant_dict(g, rights, index) for g in listed],
+        "grants": [grant_dict(g, rights, index, roles=roles) for g in listed],
         "owners": grants.owners(),
-        "recoveries": [grant_dict(g, rights, index) for g in grants.recoveries()],
-        "roles": [r.to_dict() for r in rights.roles().values()],
+        "recoveries": [grant_dict(g, rights, index, roles=roles) for g in grants.recoveries()],
+        "roles": [r.to_dict() for r in roles.values()],
         "mode": rights.mode(),
     }
 

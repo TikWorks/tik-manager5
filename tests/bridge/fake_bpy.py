@@ -163,7 +163,16 @@ class Blocks(list):
         data_to = types.SimpleNamespace(collections=[], objects=[])
         yield data_from, data_to
         library = None
-        if link:
+        if link:  # Blender gives back what an earlier link of the same file made
+            existing = next((lib for lib in bpy.data.libraries if lib.filepath == filepath), None)
+            if existing is not None:
+                data_to.collections = [
+                    c
+                    for n in data_to.collections
+                    for c in bpy.data.collections
+                    if c.library is existing and c.name == n
+                ]
+                return
             library = Library(os.path.basename(filepath), filepath)
             bpy.data.libraries.append(library)
         made = [make_collection(n, library) for n in data_to.collections]
@@ -210,7 +219,17 @@ class LayerObjects:
 
     def __init__(self, bpy):
         self.bpy = bpy
-        self.active = None
+        self._active = None
+
+    @property
+    def active(self):
+        return self._active
+
+    @active.setter
+    def active(self, obj):
+        if obj is not None and obj not in self._all():  # as Blender does
+            raise RuntimeError(f"ViewLayer does not contain object {obj!r}")
+        self._active = obj
 
     def _all(self):
         scene = self.bpy.context.scene.collection
@@ -318,13 +337,20 @@ def make_bpy(version=(4, 2, 1)):
         setattr(bpy.data, kind, Blocks(bpy, kind))
     bpy.data.images = Images(bpy)
     bpy.removed_images = []
-    timers = []
+    timers, kept = [], []
+
+    def register(fn, first_interval=0, persistent=False):
+        timers.append(fn)
+        if persistent:
+            kept.append(fn)
+
     bpy.app = types.SimpleNamespace(
         version=version,
         background=False,
         timers=types.SimpleNamespace(
             registered=timers,
-            register=lambda fn, first_interval=0, persistent=False: timers.append(fn),
+            persistent=kept,  # the ones that survive loading another file
+            register=register,
             is_registered=lambda fn: fn in timers,
         ),
     )

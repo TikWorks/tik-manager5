@@ -74,9 +74,11 @@ def paths_text(paths: dict[str, list[str]]) -> str:
 def parse_args(text: str) -> list[str]:
     """The arguments a profile's text names; quotes group words on every OS. On Windows a
     backslash separates folders and is never an escape, so a quoted Windows path stays whole
-    and loses only its quotes (Windows' own non-POSIX split kept them in the argument)."""
+    and loses only its quotes (Windows' own non-POSIX split kept them in the argument). A
+    ``#`` is an ordinary character, never a comment."""
     lexer = shlex.shlex(text, posix=True)
     lexer.whitespace_split = True
+    lexer.commenters = ""
     if sys.platform.startswith("win"):
         lexer.escape = ""
     try:
@@ -89,7 +91,15 @@ def args_text(args: list[str]) -> str:
     """The text :func:`parse_args` reads back as ``args``."""
     if not sys.platform.startswith("win"):
         return " ".join(shlex.quote(a) for a in args or [])
-    return " ".join(f'"{a}"' if not a or any(c.isspace() for c in a) else a for a in args or [])
+    return " ".join(_win_quote(a) for a in args or [])
+
+
+def _win_quote(arg: str) -> str:
+    """``arg`` as one Windows word for :func:`parse_args`, where a backslash is no escape: a
+    double quote inside closes the quoted part, adds a single-quoted ``"`` and reopens."""
+    if arg and not any(c.isspace() or c in "\"'#" for c in arg):
+        return arg
+    return '"' + arg.replace('"', '"\'"\'"') + '"'
 
 
 def profile_summary(value: dict[str, Any]) -> str:

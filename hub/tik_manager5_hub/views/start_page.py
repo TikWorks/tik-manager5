@@ -25,7 +25,6 @@ __all__ = ["StartPage"]
 class StartPage(QWidget):
     open_folder_requested = Signal()
     open_recent_requested = Signal(str)
-    forget_recent_requested = Signal(str)
     #: A recent project that cannot be reached: the user points at where it is now.
     locate_requested = Signal(str)
     new_project_requested = Signal()

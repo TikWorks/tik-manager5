@@ -98,3 +98,82 @@ def test_purge_deleted_files(window, project, dialogs, monkeypatch):
     window.settle()
     tip = window.tree_panel._items[lantern["id"]].toolTip(0)
     assert "Its files were purged by " in tip
+
+
+def test_purge_plans_once_for_the_cutoff_stopped_on(qtbot, window, project, monkeypatch):
+    from tik_manager5_hub.views.purge_dialog import PurgeDialog
+
+    root, _info = project
+    window.open_project(str(root))
+    window.settle()
+    monkeypatch.setattr(PurgeDialog, "exec", lambda self: 0)
+    dialog = window.purge_deleted()
+    assert not dialog.older_than.keyboardTracking()
+    plans = []
+    real_call = dialog.api.call
+
+    def counting(method, **kwargs):
+        if method == "purge.plan":
+            plans.append(kwargs["older_than_days"])
+        return real_call(method, **kwargs)
+
+    monkeypatch.setattr(dialog.api, "call", counting)
+    for days in (1, 2, 3):
+        dialog.older_than.setValue(days)
+    assert plans == []
+    qtbot.waitUntil(lambda: plans == [3])
+    # Purge pressed before a new cutoff's plan ran: that plan runs first.
+    dialog.older_than.setValue(4)
+    assert dialog.purge() is False  # nothing deleted, so nothing ticked
+    assert plans == [3, 4] and not dialog._reload.isActive()
+    # Typed but not committed (a Purge click need not take focus): planned first.
+    dialog.older_than.lineEdit().selectAll()
+    qtbot.keyClicks(dialog.older_than.lineEdit(), "5")
+    assert dialog.older_than.value() == 4
+    assert dialog.purge() is False
+    assert plans == [3, 4, 5]
+    # A cutoff changed just before closing plans nothing afterwards.
+    dialog.older_than.setValue(6)
+    dialog.reject()
+    qtbot.wait(500)
+    assert plans == [3, 4, 5] and not dialog._reload.isActive()
+
+
+def test_purge_never_runs_a_plan_the_owner_has_not_seen(qtbot, window, project, monkeypatch):
+    from PySide6.QtCore import Qt
+
+    from tik_manager5_hub.views import purge_dialog
+    from tik_manager5_hub.views.purge_dialog import PurgeDialog
+
+    root, _info = project
+    window.open_project(str(root))
+    window.settle()
+    monkeypatch.setattr(PurgeDialog, "exec", lambda self: 0)
+    dialog = window.purge_deleted()
+    plans, runs = [], []
+
+    def fake(method, **kwargs):
+        if method == "purge.plan":
+            plans.append(kwargs["older_than_days"])
+            items = [
+                {"record_id": r, "path": f"Assets/{r}", "kind": "subproject", "files": []}
+                for r in ("a", "b")
+            ]
+            return {"items": items}
+        runs.append(kwargs)
+        return {"purged": [], "freed": 0}
+
+    monkeypatch.setattr(dialog.api, "call", fake)
+    monkeypatch.setattr(purge_dialog, "confirm", lambda *_a, **_k: True)
+    dialog.load()
+    dialog.list.topLevelItem(1).setCheckState(0, Qt.CheckState.Unchecked)
+    # Typed but not committed, then Purge: the new plan is shown, nothing is purged.
+    dialog.older_than.lineEdit().selectAll()
+    qtbot.keyClicks(dialog.older_than.lineEdit(), "30")
+    assert dialog.purge() is False
+    assert runs == [] and plans[-1] == 30 and not dialog._reload.isActive()
+    assert "review the list" in dialog.summary.text()
+    # An arrow step just before Purge: the same.
+    dialog.older_than.setValue(31)
+    assert dialog.purge() is False
+    assert runs == [] and plans[-1] == 31

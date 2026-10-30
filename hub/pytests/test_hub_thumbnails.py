@@ -115,6 +115,30 @@ def test_the_lightbox_steps_through_the_versions(window, project, monkeypatch):
     assert box.index == 0  # stops at the ends
 
 
+def test_a_closed_lightbox_animates_nothing(qtbot, tmp_path):
+    from PySide6.QtCore import QCoreApplication
+    from PySide6.QtGui import QMovie
+
+    from tik_manager5_hub.views.thumbnail_tools import Lightbox
+
+    items = [{"path": _gif(tmp_path / f"{n}.gif"), "title": n} for n in ("a", "b")]
+    box = Lightbox(items)
+    qtbot.addWidget(box)
+    first = box.movie
+    assert first.state() == QMovie.MovieState.Running
+    box.keyPressEvent(
+        QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Right, Qt.KeyboardModifier.NoModifier)
+    )
+    assert first.state() == QMovie.MovieState.NotRunning
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert box.findChildren(QMovie) == [box.movie]  # the stepped-off movie is freed
+    shown = box.movie
+    box.accept()
+    assert box.movie is None and shown.state() == QMovie.MovieState.NotRunning
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert box.findChildren(QMovie) == []
+
+
 def test_region_grabber_crops_at_the_device_pixel_ratio(qtbot):
     from tik_manager5_hub.views.thumbnail_tools import RegionGrabber
 
@@ -288,3 +312,198 @@ def test_grab_region_offers_every_screen_and_returns_the_hub(qtbot, monkeypatch)
     assert image is region
     assert len(shown) == len(thumbnail_tools.QGuiApplication.screens())
     assert hub.isVisible()
+
+
+def test_the_details_thumbnail_reads_its_file_once_for_every_hover(qtbot, monkeypatch, tmp_path):
+    """Whether the big thumbnail animates is read from its file on the first hover only;
+    a file not synced yet is asked again."""
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QEnterEvent
+
+    from tik_manager5_hub.views import details_panel
+
+    asked = []
+
+    def counting(path):
+        asked.append(path)
+        return path.endswith("turntable.gif")
+
+    monkeypatch.setattr(details_panel, "is_animated", counting)
+
+    def hover(preview, times):
+        for _ in range(times):
+            point = QPointF(1, 1)
+            preview.enterEvent(QEnterEvent(point, point, point))
+            assert (preview.movie is not None) == preview.path.endswith("turntable.gif")
+            preview.leaveEvent(QEvent(QEvent.Type.Leave))
+            assert preview.movie is None
+
+    for name in ("still.gif", "turntable.gif"):
+        path = _gif(tmp_path / name)
+        preview = details_panel.ThumbPreview(path, "", None)
+        qtbot.addWidget(preview)
+        asked.clear()
+        hover(preview, 3)
+        assert asked == [path]
+
+    missing = str(tmp_path / "syncing.gif")
+    preview = details_panel.ThumbPreview(missing, "", None)
+    qtbot.addWidget(preview)
+    asked.clear()
+    hover(preview, 2)
+    assert asked == [missing, missing]
+
+    # A still image is never animated: cached on the first hover, with no stat even
+    # when it is missing.
+    stats = []
+    real_exists = os.path.exists
+    monkeypatch.setattr(
+        details_panel.os.path, "exists", lambda p: stats.append(p) or real_exists(p)
+    )
+    for path in (str(tmp_path / "syncing.jpg"), _png(tmp_path / "still.png")):
+        preview = details_panel.ThumbPreview(path, "", None)
+        qtbot.addWidget(preview)
+        asked.clear()
+        hover(preview, 3)
+        assert asked == [path]
+    assert stats == []
+
+
+def test_a_playing_thumbnail_repaints_only_its_rows(window, project, monkeypatch, tmp_path):
+    """Each frame of a hover GIF repaints the rows showing it, not the whole list."""
+    from tik_manager5_hub.views.works_panel import ITEM_ROLE
+
+    root, info = project
+    window.open_project(str(root))
+    window.settle()
+    _show_anim(window, info)
+    panel = window.works_panel
+    view = panel.versions
+    assert view.count() >= 1
+    gif = _gif(tmp_path / "turntable.gif")
+    item = view.item(0)
+    item.setData(ITEM_ROLE, {**item.data(ITEM_ROLE), "thumb": gif})
+    updated = []
+    viewport = view.viewport()
+    monkeypatch.setattr(viewport, "update", lambda *args: updated.append(args))
+
+    panel.play_thumbnail(gif)
+    movie = view.itemDelegate().playing[1]
+    movie.stop()
+    updated.clear()
+    movie.frameChanged.emit(0)
+    assert updated == [(view.visualItemRect(item),)]
+    updated.clear()
+    panel._repaint_playing(str(tmp_path / "other.gif"))
+    assert updated == []
+    panel.play_thumbnail(None)
+
+
+def test_a_playing_thumbnail_reads_only_the_rows_in_view(window, project, monkeypatch, tmp_path):
+    """A long list: each frame reads and repaints only the rows in view, not every row
+    (reading a row copies its whole dict), and a row scrolled into view is repainted."""
+    root, info = project
+    window.open_project(str(root))
+    window.settle()
+    row = _show_anim(window, info)
+    panel = window.works_panel
+    view = panel.versions
+    window.show()
+    view.resize(view.width(), 200)
+    gif = _gif(tmp_path / "turntable.gif")
+    other = str(tmp_path / "other.gif")
+    rows = [{**row, "id": f"v{n}", "thumb": gif if n in (0, 150) else other} for n in range(200)]
+    panel.set_versions(rows, "v0")
+    view.scrollToTop()
+    updated, read = [], []
+    viewport = view.viewport()
+    monkeypatch.setattr(viewport, "update", lambda *args: updated.append(args))
+    item_at = view.item
+    monkeypatch.setattr(view, "item", lambda i: read.append(i) or item_at(i))
+
+    panel._repaint_playing(gif)
+    assert updated == [(view.visualItemRect(item_at(0)),)]
+    assert 0 < len(read) < 50
+    updated.clear()
+    view.scrollToItem(item_at(150))
+    panel._repaint_playing(gif)
+    assert updated == [(view.visualItemRect(item_at(150)),)]
+    updated.clear()
+    panel.update_rows(view, lambda v: {**v, "thumb": other} if v["id"] == "v150" else v)
+    panel._repaint_playing(gif)
+    assert updated == []
+
+
+def test_the_lightbox_frees_each_animation_it_leaves(qtbot, tmp_path):
+    """Stepping through animated thumbnails keeps one QMovie (one open file) at most, and
+    closing the lightbox frees that one too."""
+    from PySide6.QtCore import QCoreApplication
+    from PySide6.QtGui import QMovie
+
+    from tik_manager5_hub.views.thumbnail_tools import Lightbox
+
+    items = [{"path": _gif(tmp_path / f"v{n}.gif"), "title": f"v{n}"} for n in range(3)]
+    box = Lightbox(items)
+    qtbot.addWidget(box)
+    for key in (Qt.Key.Key_Right, Qt.Key.Key_Right, Qt.Key.Key_Left):
+        box.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier))
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert len(box.findChildren(QMovie)) == 1
+    box.accept()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert box.findChildren(QMovie) == [] and box.movie is None
+
+
+def test_a_missing_thumbnail_is_read_again_after_a_refresh(window, project, qtbot, tmp_path):
+    """A thumbnail not there yet (still syncing from another machine) is read again on
+    Refresh, and a GIF missing on the first hover plays once it arrives."""
+    from tik_manager5_hub.views.thumbs import thumbnails
+
+    root, _info = project
+    window.open_project(str(root))
+    window.settle()
+    cache = thumbnails()
+    late = tmp_path / "late.png"
+    assert cache.get(str(late), 32, 32) is None
+    qtbot.waitUntil(lambda: cache.missing(str(late), 32, 32))
+    _png(late)
+    assert cache.get(str(late), 32, 32) is None  # still remembered as missing
+    window.refresh()
+    assert not cache.missing(str(late), 32, 32)
+    assert cache.get(str(late), 32, 32) is None  # queued again
+    qtbot.waitUntil(lambda: cache.get(str(late), 32, 32) is not None)
+
+    panel = window.works_panel
+    gif = tmp_path / "late.gif"
+    panel.play_thumbnail(str(gif))
+    assert panel.versions.itemDelegate().playing is None
+    assert str(gif) not in panel._animated
+    _gif(gif)
+    panel.play_thumbnail(str(gif))
+    assert panel.versions.itemDelegate().playing is not None
+    panel.play_thumbnail(None)
+
+
+def test_the_versions_hover_filter_survives_the_hub_closing(window):
+    """Closing the hub deletes the versions list before its viewport stops sending events
+    (Windows sends Leave and others while the window is torn down): the hover filter must
+    not touch the deleted list, or every event prints "Internal C++ object already
+    deleted" and the console fills with hundreds of errors."""
+    import shiboken6
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QMouseEvent
+
+    panel = window.works_panel
+    viewport = panel.versions.viewport()
+    shiboken6.delete(panel.versions)
+    leave = QEvent(QEvent.Type.Leave)
+    move = QMouseEvent(
+        QEvent.Type.MouseMove,
+        QPointF(1, 1),
+        QPointF(1, 1),
+        Qt.MouseButton.NoButton,
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    for event in (leave, move, QEvent(QEvent.Type.Hide)):
+        assert panel.eventFilter(viewport, event) is False

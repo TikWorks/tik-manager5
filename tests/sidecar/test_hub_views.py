@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
 
+from tik_manager5.core.records import Record
 from tik_manager5.engine.errors import BatchRefused
 from tik_manager5.sidecar.api import Dispatcher
 from tik_manager5.sidecar.errors import InvalidParams, error_for
@@ -324,8 +326,24 @@ def test_details_without_file_checks(api, opened, tmp_path, monkeypatch):
 
     scene = detail["abs_path"]
     outside = str(tmp_path.parent / "elsewhere.ma")
-    found = c("files.exist", paths=[scene, scene + ".gone", outside])["exists"]
-    assert found == {scene: True, scene + ".gone": False, outside: False}
+    folder = str(Path(scene).parent)  # a bundle element is a folder
+    found = c("files.exist", paths=[scene, scene + ".gone", outside, folder])["exists"]
+    assert found == {scene: True, scene + ".gone": False, outside: False, folder: True}
+
+    # A missing path costs one stat, not one per kind of entry (a round trip on a share).
+    gone = os.path.abspath(scene + ".gone")
+    stats.clear()
+    os_stats = []
+    real_stat, real_path_stat = os.stat, Path.stat
+    # Which one pathlib calls depends on the Python version: count both.
+    monkeypatch.setattr(
+        os, "stat", lambda path, *a, **k: os_stats.append(str(path)) or real_stat(path, *a, **k)
+    )
+    monkeypatch.setattr(
+        Path, "stat", lambda self, *a, **k: stats.append(str(self)) or real_path_stat(self, *a, **k)
+    )
+    assert c("files.exist", paths=[gone])["exists"] == {gone: False}
+    assert max(stats.count(gone), os_stats.count(gone)) == 1
 
 
 def test_projects_index_in_a_local_cache(tmp_path):
@@ -352,6 +370,121 @@ def test_projects_index_in_a_local_cache(tmp_path):
     assert names == ["Show"]
 
 
+def test_a_local_cache_keeps_no_connection_per_request_and_closes_with_its_handle(tmp_path):
+    """The server answers each request on a new thread: a thread that ended leaves no open
+    SQLite connection behind, and project.close releases the file handles at once."""
+    import threading
+
+    from tik_manager5.sidecar.api import Dispatcher, SidecarApi
+
+    root = tmp_path / "show"
+    root.mkdir()
+    rpc = Dispatcher(SidecarApi(ARDA, host="ws1", cache_dir=tmp_path / "caches"))
+    handle = rpc.call("project.open", {"project_root": str(root)})["handle"]
+    rpc.call("create.project", {"handle": handle, "name": "Show"})
+    cache = rpc.api.project(handle).engine.index.cache
+    for _ in range(20):
+        thread = threading.Thread(target=rpc.call, args=("project.tree", {"handle": handle}))
+        thread.start()
+        thread.join()
+    assert len(cache._conns) <= 2
+    rpc.call("project.close", {"handle": handle})
+    assert cache._conns == []
+
+
+def _open_cached_project(tmp_path):
+    from tik_manager5.sidecar.api import Dispatcher, SidecarApi
+
+    root = tmp_path / "show"
+    root.mkdir()
+    rpc = Dispatcher(SidecarApi(ARDA, host="ws1", cache_dir=tmp_path / "caches"))
+    handle = rpc.call("project.open", {"project_root": str(root)})["handle"]
+    rpc.call("create.project", {"handle": handle, "name": "Show"})
+    return rpc, handle
+
+
+def _wait_until(condition, timeout=5.0):
+    import time
+
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.01)
+
+
+def test_project_close_does_not_wait_for_a_request_holding_the_project(tmp_path):
+    """project.close runs on the hub's UI thread (and close_all on a DCC's main thread):
+    a send or verify holding the project lock must not freeze it. The cache closes once
+    that request lets go."""
+    import threading
+    import time
+
+    rpc, handle = _open_cached_project(tmp_path)
+    project = rpc.api.project(handle)
+    cache = project.engine.index.cache
+    held, let_go = threading.Event(), threading.Event()
+
+    def busy_request():
+        with project.lock:
+            held.set()
+            let_go.wait(10)
+
+    request = threading.Thread(target=busy_request)
+    request.start()
+    held.wait(5)
+    try:
+        started = time.monotonic()
+        assert rpc.call("project.close", {"handle": handle}) is not None
+        assert time.monotonic() - started < 0.5
+        assert cache._conns  # still in use by the request
+    finally:
+        let_go.set()
+        request.join()
+    _wait_until(lambda: cache._conns == [])
+
+
+def test_project_close_does_not_wait_for_a_snapshot_being_written(tmp_path):
+    import threading
+    import time
+
+    rpc, handle = _open_cached_project(tmp_path)
+    cache = rpc.api.project(handle).engine.index.cache
+    let_go = threading.Event()
+    writer = threading.Thread(target=let_go.wait, args=(10,), daemon=True)
+    writer.start()
+    cache._snapshot_thread = writer  # a snapshot slowly written to the share
+    try:
+        started = time.monotonic()
+        rpc.api.close_all()
+        assert time.monotonic() - started < 0.5
+        assert cache._conns
+    finally:
+        let_go.set()
+    _wait_until(lambda: cache._conns == [])
+
+
+def test_close_all_can_wait_for_a_snapshot_being_written(tmp_path):
+    """A sidecar about to exit waits for caches closing in the background, even those of
+    projects engine.shutdown already closed, so a snapshot is not cut off halfway."""
+    import threading
+    import time
+
+    rpc, handle = _open_cached_project(tmp_path)
+    cache = rpc.api.project(handle).engine.index.cache
+    let_go = threading.Event()
+    writer = threading.Thread(target=let_go.wait, args=(10,), daemon=True)
+    writer.start()
+    cache._snapshot_thread = writer
+    rpc.api.close_all()  # engine.shutdown: returns at once
+    assert cache._conns
+    threading.Timer(0.2, let_go.set).start()
+    started = time.monotonic()
+    rpc.api.close_all(wait=5)  # serve.run's shutdown
+    assert time.monotonic() - started >= 0.15
+    assert cache._conns == []
+    assert not writer.is_alive()
+
+
 def test_cache_files_differ_per_project_and_actor(tmp_path):
     from tik_manager5.cache.location import cache_file
 
@@ -360,6 +493,87 @@ def test_cache_files_differ_per_project_and_actor(tmp_path):
     assert a != cache_file(tmp_path, "/mnt/b/show", "arda@ws1")
     assert a != cache_file(tmp_path, "/mnt/a/show", "anil@ws1")
     assert a.name.startswith("show-") and a.suffix == ".sqlite"
+
+
+def test_engines_with_different_cache_schemas_never_share_a_cache_file(tmp_path, monkeypatch):
+    """A hub and a DCC on one workstation share an actor; after an update they may run
+    different cache schemas. Neither may delete the file the other still has open."""
+    import threading
+
+    import tik_manager5.cache.local as local
+    from tik_manager5.cache import LocalCache
+    from tik_manager5.cache.location import cache_file
+    from tik_manager5.store.memory import MemoryStore
+
+    old = local.CACHE_SCHEMA_VERSION
+    path_a = cache_file(tmp_path, "/mnt/a/show", "arda@ws1")
+    assert path_a.name.endswith(f"-v{old}.sqlite")
+    a = LocalCache(path_a, MemoryStore("arda@ws1"))
+    a.refresh()
+    monkeypatch.setattr(local, "CACHE_SCHEMA_VERSION", old + 1)
+    path_b = cache_file(tmp_path, "/mnt/a/show", "arda@ws1")
+    assert path_b != path_a
+    b = LocalCache(path_b, MemoryStore("arda@ws1"))
+    b.refresh()
+    assert path_a.is_file()
+
+    seen = []
+
+    def read_version():
+        seen.extend(a._conn().execute("SELECT version FROM schema_version").fetchall())
+
+    thread = threading.Thread(target=read_version)
+    thread.start()
+    thread.join()
+    assert seen == [(old,)]
+    a.refresh()
+    a.close()
+    b.close()
+
+
+def test_opening_a_project_removes_cache_files_of_older_schemas(tmp_path):
+    """A version bump starts a new cache file; the old ones (and the unversioned file from
+    before versioned names) go when the project opens, unless a process still has one open.
+    A newer engine's file stays: the hub may already run the next version."""
+    import sqlite3
+
+    from tik_manager5.cache.local import CACHE_SCHEMA_VERSION
+    from tik_manager5.cache.location import cache_file
+    from tik_manager5.sidecar.api import SidecarApi
+    from tik_manager5.store.memory import MemoryStore
+
+    root = tmp_path / "show"
+    root.mkdir()
+    caches = tmp_path / "caches"
+    caches.mkdir()
+    current = cache_file(caches, root, "arda@ws1")
+    prefix = current.name[: -len(f"-v{CACHE_SCHEMA_VERSION}.sqlite")]
+    legacy = caches / f"{prefix}.sqlite"
+    older = caches / f"{prefix}-v{CACHE_SCHEMA_VERSION - 1}.sqlite"
+    in_use = caches / f"{prefix}-v{CACHE_SCHEMA_VERSION - 2}.sqlite"
+    newer = caches / f"{prefix}-v{CACHE_SCHEMA_VERSION + 1}.sqlite"
+    other = caches / "show-0123456789abcdef-v1.sqlite"
+    for path in (older, newer, other):
+        path.write_bytes(b"")
+    held = sqlite3.connect(str(in_use), isolation_level=None)
+    held.execute("PRAGMA journal_mode=WAL")
+    held.execute("CREATE TABLE t (x)")
+    # A process that crashed with the legacy file open left its -wal and -shm behind.
+    for suffix in ("", "-wal", "-shm"):
+        Path(str(legacy) + suffix).write_bytes(Path(str(in_use) + suffix).read_bytes())
+
+    cache = SidecarApi(ARDA, host="ws1", cache_dir=caches)._cache_for(
+        root, "arda@ws1", MemoryStore("arda@ws1")
+    )
+    try:
+        assert cache is not None
+        names = {p.name for p in caches.iterdir()}
+        assert legacy.name not in names and older.name not in names
+        assert not any(n.startswith(legacy.name + "-") for n in names)
+        assert {current.name, newer.name, other.name, in_use.name} <= names
+    finally:
+        cache.close()
+        held.close()
 
 
 def test_publish_versions_dependencies(api, opened):
@@ -525,3 +739,116 @@ def test_create_tasks_checks_every_parent_first(api, opened):
     assert names == {"anim"}  # nothing created at the root either
     made = c("create.tasks", parent_ids=[project_id, shot_id], name="fx", categories=["FX"])
     assert [t["parent_id"] for t in made["tasks"]] == [project_id, shot_id]
+
+
+def test_a_list_reads_each_input_publish_once(api, opened, monkeypatch):
+    c = opened["call"]
+    engine = api.project(opened["handle"]).engine
+    work_id = opened["work"]["id"]
+    v1 = engine.new_work_version(work_id, FakeSceneHandler())
+    pub1 = engine.publish(v1.id, _extract, "cache")
+    pub2 = engine.publish(v1.id, _extract, "cache")
+    for _ in range(4):
+        engine.new_work_version(work_id, FakeSceneHandler(stamps=[pub1.id]))
+    reads = []
+    real = engine.ctx.store.read_pointer
+
+    def counted(name):
+        reads.append(name)
+        return real(name)
+
+    monkeypatch.setattr(engine.ctx.store, "read_pointer", counted)
+    rows = c("work_versions.details", work_id=work_id)["work_versions"]
+    assert [row["out_of_date"] for row in rows] == [0, 1, 1, 1, 1]
+    assert reads.count(f"live/{pub2.parent_id}") == 1
+
+
+def test_details_read_storage_and_conflicts_once_for_the_works_versions(api, opened, monkeypatch):
+    """One storage_state call for all the rows (one presence read), and conflicts only
+    for the work's own versions, not the whole project."""
+    c = opened["call"]
+    work_id = opened["work"]["id"]
+    engine = api.project(opened["handle"]).engine
+    versions = [engine.new_work_version(work_id, FakeSceneHandler()) for _ in range(3)]
+    expected = engine.local.storage_state([v.id for v in versions])
+    states, scopes = [], []
+    real_state, real_conflicts = engine.local.storage_state, engine.index.conflicted_fields
+    monkeypatch.setattr(
+        engine.local, "storage_state", lambda ids: states.append(list(ids)) or real_state(ids)
+    )
+    monkeypatch.setattr(
+        engine.index,
+        "conflicted_fields",
+        lambda ids=None: scopes.append(ids) or real_conflicts(ids),
+    )
+    details = c("work_versions.details", work_id=work_id)["work_versions"]
+    assert states == [[v.id for v in versions]] and scopes == states
+    assert [d["storage"] for d in details] == [expected[v.id] for v in versions]
+
+
+def test_details_report_conflicts_of_their_own_versions_only(api, rpc, opened, tmp_path):
+    c = opened["call"]
+    work_id = opened["work"]["id"]
+    engine = api.project(opened["handle"]).engine
+    mine = engine.new_work_version(work_id, FakeSceneHandler())
+    task = c("create.task", parent_id=opened["seq"]["id"], name="lay", categories=["Lo"])
+    (category,) = c("records.children", parent_id=task["id"], kind="category")["records"]
+    other_work = c("create.work", category_id=category["id"], name="blk", dcc="maya")
+    theirs = engine.new_work_version(other_work["id"], FakeSceneHandler())
+    anil = api.project(
+        rpc.call("project.open", {"project_root": str(tmp_path), "principal": "anil"})["handle"]
+    ).engine
+    for target in (mine, theirs):
+        for eng, status in ((engine, "wip"), (anil, "review")):
+            body = {"field": "status", "value": status, "supersedes": []}
+            eng.ctx.write(Record.new("annotation", target.id, eng.principal.id, body))
+    details = c("work_versions.details", work_id=work_id)["work_versions"]
+    assert [d["conflicts"] for d in details] == [["status"]]
+    other = c("work_versions.details", work_id=other_work["id"])["work_versions"]
+    assert [d["conflicts"] for d in other] == [["status"]]
+
+
+def test_presence_reads_works_in_parallel_outside_the_project_lock(api, opened, monkeypatch):
+    """Each work's notes are a folder listing on the share: they are read side by side,
+    and another request can take the project lock meanwhile."""
+    import threading
+
+    from tik_manager5.core.ids import new_id
+
+    project = api.project(opened["handle"])
+    engine = project.engine
+    work_id = opened["work"]["id"]
+    engine.open_presence(work_id, dcc="maya")
+    ids = [work_id] + [new_id() for _ in range(5)]
+    both = threading.Barrier(2, timeout=5)  # two reads at once, or it breaks
+    lock_free, real = [], engine.store.read_presence
+
+    def read(scope_id):
+        if scope_id in ids[:2]:
+            both.wait()
+        lock_free.append(_lock_free(project.lock))
+        return real(scope_id)
+
+    monkeypatch.setattr(engine.store, "read_presence", read)
+    works = opened["call"]("presence.who_has_open", work_ids=ids)["works"]
+    assert list(works) == ids and all(lock_free) and len(lock_free) == len(ids)
+    assert [s["dcc"] for s in works[work_id]] == ["maya"]
+    assert all(works[i] == [] for i in ids[1:])
+
+
+def _lock_free(lock) -> bool:
+    """Whether another thread could take ``lock`` now (an RLock lets its holder in)."""
+    import threading
+
+    got = []
+
+    def probe():
+        free = lock.acquire(blocking=False)
+        if free:
+            lock.release()
+        got.append(free)
+
+    thread = threading.Thread(target=probe)
+    thread.start()
+    thread.join()
+    return got[0]

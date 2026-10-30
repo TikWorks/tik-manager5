@@ -97,9 +97,6 @@ class RecordLink:
     def key(self) -> tuple[str, str, str]:
         return (self.record.kind, self.entity, self.id)
 
-    def to_dict(self) -> dict[str, Any]:
-        return {"entity": self.entity, "id": self.id, "name": self.name}
-
 
 def project_record(index) -> Record | None:
     projects = index.records("project")

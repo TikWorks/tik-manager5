@@ -32,6 +32,10 @@ __all__ = ["build_parser", "run"]
 
 LOG = logging.getLogger("tik_manager5.sidecar")
 
+#: Seconds a shutting-down sidecar waits for caches still closing (and the snapshots they
+#: are writing to the share) before the process exits.
+SHUTDOWN_WAIT = 30.0
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -90,11 +94,8 @@ def _watch_stdin(server: SidecarServer) -> None:
     server.request_stop()
 
 
-def run(argv: list[str] | None = None, *, api: SidecarApi | None = None) -> int:
-    """Run the sidecar until it is told to stop. Returns the exit code.
-
-    ``api`` lets an embedding process (or a test) supply its own ``SidecarApi``.
-    """
+def run(argv: list[str] | None = None) -> int:
+    """Run the sidecar until it is told to stop. Returns the exit code."""
     args = build_parser().parse_args(argv)
     logging.basicConfig(
         level=getattr(logging, str(args.log_level).upper(), logging.WARNING),
@@ -104,16 +105,15 @@ def run(argv: list[str] | None = None, *, api: SidecarApi | None = None) -> int:
     from tik_manager5.support import logs
 
     logs.start("sidecar")
-    if api is None:
-        principal = (
-            Principal(args.principal, args.principal_name or args.principal, "user")
-            if args.principal
-            else default_principal()
-        )
-        if args.test_mode and args.principal:
-            api = SidecarApi(principal, service=args.service)
-        else:
-            api = SidecarApi(None, service=args.service, requested=args.principal)
+    principal = (
+        Principal(args.principal, args.principal_name or args.principal, "user")
+        if args.principal
+        else default_principal()
+    )
+    if args.test_mode and args.principal:
+        api = SidecarApi(principal, service=args.service)
+    else:
+        api = SidecarApi(None, service=args.service, requested=args.principal)
     server = SidecarServer(
         Dispatcher(api),
         port=args.port,
@@ -155,7 +155,7 @@ def run(argv: list[str] | None = None, *, api: SidecarApi | None = None) -> int:
             pass
     finally:
         server.close()
-        api.close_all()
+        api.close_all(wait=SHUTDOWN_WAIT)  # let a snapshot being written finish
         remove_discovery(path, server.token)
         for signum, handler in previous.items():
             signal.signal(signum, handler)

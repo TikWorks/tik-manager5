@@ -3,7 +3,11 @@
 # A target that takes a platform reads TARGET (win-x64, osx-arm64, osx-x64, linux-x64);
 # without it, the computer you run it on.
 
-PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
+# The .venv's Python only when it runs: a venv whose base Python was removed or upgraded
+# keeps a dangling bin/python, and "make dev" (run by python3) then makes it again.
+ifndef PYTHON
+PYTHON := $(shell .venv/bin/python -c "" >/dev/null 2>&1 && echo .venv/bin/python || echo python3)
+endif
 MAKE_PY := $(PYTHON) packaging/make.py
 
 .DEFAULT_GOAL := help

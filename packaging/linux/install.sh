@@ -8,7 +8,9 @@
 #   ./install.sh --dcc maya,nuke only these DCCs, without asking
 #   ./install.sh --no-dcc        the same without touching the DCCs
 #   ./install.sh --uninstall     remove all of it (DCC integrations included)
-#   --prefix DIR, --bin-dir DIR  install somewhere else (also TIK_PREFIX, TIK_BIN_DIR)
+#   --prefix DIR, --bin-dir DIR  install somewhere else (also TIK_PREFIX, TIK_BIN_DIR); the
+#                                prefix is the folder Tik Manager 5 itself lives in, and is
+#                                replaced on upgrade and removed on --uninstall
 #   --studio DIR                 the studio folder this install starts with (TM5-172)
 set -eu
 
@@ -28,14 +30,40 @@ while [ $# -gt 0 ]; do
         --dcc) DCC_NAMES=$(printf '%s' "$2" | tr ',' ' '); shift 2 ;;
         --studio) STUDIO="$2"; shift 2 ;;
         --uninstall) UNINSTALL=1; shift ;;
-        -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
         *) echo "install.sh: unknown option $1" >&2; exit 2 ;;
     esac
 done
 
 DESKTOP="$APPS_DIR/tik-manager5-hub.desktop"
 
+# The folders this script deletes must be Tik Manager installs (or missing, or empty):
+# --prefix ~/.local or --prefix /opt names a folder that holds much more than Tik Manager.
+is_tik_install() {
+    [ -d "$1/src/tik_manager5" ] && [ -x "$1/bin/tik" ]
+}
+# $PREFIX.new may be a copy an earlier run left half done.
+is_tik_copy() {
+    is_tik_install "$1" || [ -f "$1/install.sh" ] || [ -d "$1/python" ] || [ -d "$1/src/tik_manager5" ]
+}
+check_prefix() {
+    case "$PREFIX" in
+        ""|/|"$HOME"|"$HOME"/)
+            echo "install.sh: refusing to use '$PREFIX' as the install folder" >&2
+            exit 1 ;;
+    esac
+    for check in "is_tik_install $PREFIX" "is_tik_copy $PREFIX.new"; do
+        dir=${check#* }
+        if [ -e "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ] && ! ${check%% *} "$dir"; then
+            echo "install.sh: $dir exists and is not a Tik Manager 5 install; give --prefix" \
+                "the folder Tik Manager 5 should live in (e.g. $PREFIX/tik-manager5)" >&2
+            exit 1
+        fi
+    done
+}
+
 if [ "$UNINSTALL" = 1 ]; then
+    check_prefix
     if [ -x "$PREFIX/bin/tik" ]; then
         "$PREFIX/bin/tik" dcc install --all --uninstall || true
     fi
@@ -52,9 +80,18 @@ if [ ! -x "$SRC/python/bin/python3" ] || [ ! -d "$SRC/src/tik_manager5" ]; then
 fi
 
 mkdir -p "$(dirname "$PREFIX")"
+# Absolute, so the wrappers and the menu entry run from any folder. Logical (pwd, not
+# pwd -P): a path the user gave stays as given, e.g. /home on Silverblue links to /var/home.
+case "$PREFIX" in
+    /*) ;;
+    *) PREFIX="$(cd "$(dirname "$PREFIX")" && pwd)/$(basename "$PREFIX")" ;;
+esac
+check_prefix
 if [ "$SRC" != "$(cd "$(dirname "$PREFIX")" && pwd -P)/$(basename "$PREFIX")" ]; then
     rm -rf "$PREFIX.new"
-    cp -R "$SRC" "$PREFIX.new"
+    # -p keeps the source mtimes the shipped .pyc record: the launchers run python -B, so
+    # a .pyc gone stale here would never be rewritten and every launch would recompile.
+    cp -Rp "$SRC" "$PREFIX.new"
     # An upgrade keeps the install defaults (the default studio).
     if [ -f "$PREFIX/defaults.json" ] && [ ! -f "$PREFIX.new/defaults.json" ]; then
         cp "$PREFIX/defaults.json" "$PREFIX.new/defaults.json"
@@ -64,6 +101,11 @@ if [ "$SRC" != "$(cd "$(dirname "$PREFIX")" && pwd -P)/$(basename "$PREFIX")" ];
 fi
 
 mkdir -p "$BIN_DIR"
+# Logical too, so the PATH check below matches the PATH entries.
+case "$BIN_DIR" in
+    /*) ;;
+    *) BIN_DIR="$(cd "$BIN_DIR" && pwd)" ;;
+esac
 printf '#!/bin/sh\nexec "%s/bin/tik" "$@"\n' "$PREFIX" > "$BIN_DIR/tik"
 printf '#!/bin/sh\nexec "%s/bin/tik-hub" "$@"\n' "$PREFIX" > "$BIN_DIR/tik-hub"
 chmod 755 "$BIN_DIR/tik" "$BIN_DIR/tik-hub"

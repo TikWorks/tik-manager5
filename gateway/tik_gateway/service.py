@@ -18,6 +18,7 @@ import shutil
 import socket
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -48,6 +49,8 @@ LOG = logging.getLogger(__name__)
 
 SERVICE_PRINCIPAL = Principal("tik-gateway", "Tik gateway", "service")
 _CHUNK = 1024 * 1024
+#: How many scene digests the gateway remembers (keyed by path and stat).
+_SHA_CACHE_SIZE = 4096
 _NAME = re.compile(r'^[^<>:"/\\|?*\x00-\x1f]{1,200}$')
 
 
@@ -78,8 +81,6 @@ class Settings:
     access_lifetime: float = 15 * 60
     #: How long a session's refresh token lives: the length of a job, at most.
     refresh_lifetime: float = 30 * 24 * 3600
-    #: How long an invitation can be used.
-    invitation_lifetime: float = 7 * 24 * 3600
     #: The biggest file a seat may upload.
     max_upload: int = 4 * 1024**3
     #: Staged uploads nothing named are removed after this long.
@@ -94,7 +95,6 @@ class Session:
     project_id: str
     session_id: str
     principal: Principal
-    assignments: tuple[str, ...] = ()
     audit: dict[str, Any] = field(default_factory=dict)
 
 
@@ -130,13 +130,13 @@ class _UploadedScene:
 class ProjectHost:
     """One served project: its index, its policy and the engines that write to it."""
 
-    def __init__(self, row: ProjectRow, host: str | None = None):
+    def __init__(self, row: ProjectRow):
         self.row = row
         self.root = Path(row.root)
         self.metadata_root = Path(row.metadata_root)
         if not self.metadata_root.is_dir():
             raise GatewayError(500, "internal", f"{self.metadata_root} is not reachable")
-        self.host = host or f"gateway-{socket.gethostname()}"
+        self.host = f"gateway-{socket.gethostname()}"
         self.lock = threading.RLock()
         store = FileStore(self.metadata_root, actor_for(SERVICE_PRINCIPAL, self.host))
         self.index = ProjectIndex(store)
@@ -175,15 +175,32 @@ class GatewayService:
         self.settings = settings or Settings()
         self._hosts: dict[str, ProjectHost] = {}
         self._lock = threading.Lock()
+        #: One lock per project while its host is built, so a slow first load (or an
+        #: unreachable share) holds up that project only. Failed builds are not cached.
+        self._building: dict[str, threading.Lock] = {}
+        #: Scene digests by absolute path, with the stat they were taken at: a pull
+        #: re-reads a scene only when it changed. Its own lock, never ``host.lock``.
+        self._shas: OrderedDict[str, tuple[tuple[int, int, int, int], str]] = OrderedDict()
+        self._shas_lock = threading.Lock()
 
     def host(self, project_id: str) -> ProjectHost:
         with self._lock:
             host = self._hosts.get(project_id)
-            if host is None:
-                row = self.db.project(project_id)
-                if row is None:
-                    raise GatewayError(401, "unauthorized", "this gateway does not serve that")
-                host = ProjectHost(row)
+            if host is not None:
+                return host
+            building = self._building.setdefault(project_id, threading.Lock())
+        # Loading a project reads its whole index from the share (or waits on a dead
+        # one): only this project's requests wait for it, never the other projects'.
+        with building:
+            with self._lock:
+                host = self._hosts.get(project_id)
+            if host is not None:
+                return host
+            row = self.db.project(project_id)
+            if row is None:
+                raise GatewayError(401, "unauthorized", "this gateway does not serve that")
+            host = ProjectHost(row)
+            with self._lock:
                 self._hosts[project_id] = host
             return host
 
@@ -229,15 +246,19 @@ class GatewayService:
         }
 
     def join(self, invitation: str) -> dict[str, Any]:
-        seat_id = self.db.use_invitation(invitation) if invitation else None
+        seat_id = self.db.invitation_seat(invitation) if invitation else None
         if seat_id is None:
             raise GatewayError(401, "unauthorized", "the invitation is unknown, used or expired")
         principal, project_id = self._principal(seat_id)
         session_id = new_id()
-        refresh = self.db.create_session(session_id, seat_id, self.settings.refresh_lifetime)
+        # Mint first: if the project folder is briefly unreachable the invitation stays
+        # unused for a retry. The token is no use until the session below exists.
+        out = self._issue(seat_id, project_id, session_id)
         project = self.db.project(project_id)
         assert project is not None
-        out = self._issue(seat_id, project_id, session_id)
+        if self.db.use_invitation(invitation) != seat_id:  # another join took it meanwhile
+            raise GatewayError(401, "unauthorized", "the invitation is unknown, used or expired")
+        refresh = self.db.create_session(session_id, seat_id, self.settings.refresh_lifetime)
         out.update(
             {
                 "refresh_token": refresh,
@@ -285,7 +306,7 @@ class GatewayService:
         except GatewayError as exc:
             exc.seat_id, exc.project_id = claims.seat_id, project_id
             raise
-        return Session(claims.seat_id, project_id, claims.session_id, principal, claims.assignments)
+        return Session(claims.seat_id, project_id, claims.session_id, principal)
 
     # Helpers ------------------------------------------------------------------------
     def _authorize(self, session: Session, action: str, target: str | None) -> ProjectHost:
@@ -325,10 +346,11 @@ class GatewayService:
                     }
                 )
             engine = host.engine(session.principal)
-            submissions = [
-                _submission_summary(s)
-                for s in list_submissions(engine, principal_id=session.seat_id)
-            ]
+            # list_submissions refreshes the index once; each submission is then judged
+            # against that snapshot instead of re-reading every event log per submission.
+            with host.policy.fresh():
+                found = list_submissions(engine, principal_id=session.seat_id)
+            submissions = [_submission_summary(s) for s in found]
             project = self._record(host, session.project_id)
         return {
             "seat": {"id": session.seat_id, "name": session.principal.name},
@@ -347,13 +369,16 @@ class GatewayService:
                 record = host.index.find(record_id)
                 if record is not None:
                     records.append(record.to_dict())
-            files = self._files(host, view)
+            wanted = self._wanted(host, view)
+        # Hashing scenes reads them from the share: outside the lock, so one seat's
+        # pull does not hold up the project's other seats.
+        files = self._files(host, wanted)
         return {"project": session.project_id, "records": records, "files": files}
 
-    def _files(self, host: ProjectHost, view: SeatView) -> list[dict[str, Any]]:
-        """What a pull fetches: every element of the input publish versions, of each
-        publish's newest publish version under the assigned tasks, and the scene of the
-        seat's latest work version of each work."""
+    def _wanted(self, host: ProjectHost, view: SeatView) -> list[Record]:
+        """The versions a pull fetches: the input publish versions, each publish's newest
+        publish version under the assigned tasks, and the seat's latest work version of
+        each work. Call under ``host.lock``."""
         index = host.index
         wanted: list[Record] = [r for i in sorted(view.input_versions) if (r := index.find(i))]
         for record_id in sorted(view.subtree):
@@ -372,6 +397,11 @@ class GatewayService:
                 ]
                 if own:
                     wanted.append(own[-1])
+        return wanted
+
+    def _files(self, host: ProjectHost, wanted: list[Record]) -> list[dict[str, Any]]:
+        """The files of the ``wanted`` versions: every element of a publish version, the
+        scene of a work version."""
         files = []
         for record in wanted:
             if record.kind == "publish_version":
@@ -388,7 +418,7 @@ class GatewayService:
             elif record.kind == "work_version":
                 path = host.root.joinpath(*record.body["scene_path"].split("/"))
                 if path.is_file():
-                    sha, size = _hash(path)
+                    sha, size = self._hash(path)
                     files.append(
                         {
                             "record_id": record.id,
@@ -427,16 +457,38 @@ class GatewayService:
         if not path.is_file():
             raise GatewayError(404, "not_found", f"{rel} is missing on the studio's side")
         if sha is None:
-            sha, size = _hash(path)
+            sha, size = self._hash(path)
         else:
             size = path.stat().st_size
         return path, sha, size
+
+    def _hash(self, path: Path) -> tuple[str, int]:
+        """``_hash(path)``, remembered while the file's size, mtime, ctime and inode stay
+        the same. A digest is kept only if the file did not change while it was read."""
+        key = os.path.abspath(path)
+        st = os.stat(key)
+        stamp = (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
+        with self._shas_lock:
+            hit = self._shas.get(key)
+            if hit is not None and hit[0] == stamp:
+                self._shas.move_to_end(key)
+                return hit[1], st.st_size
+        sha, size = _hash(path)
+        st = os.stat(key)
+        if (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino) == stamp:
+            with self._shas_lock:
+                self._shas[key] = (stamp, sha)
+                self._shas.move_to_end(key)
+                while len(self._shas) > _SHA_CACHE_SIZE:
+                    self._shas.popitem(last=False)
+        return sha, size
 
     def submissions(self, session: Session) -> dict[str, Any]:
         host = self._authorize(session, "read", session.project_id)
         with host.lock:
             engine = host.engine(session.principal)
-            found = list_submissions(engine, principal_id=session.seat_id)
+            with host.policy.fresh():  # list_submissions refreshes once, see seat_status
+                found = list_submissions(engine, principal_id=session.seat_id)
         return {"submissions": [_submission_summary(s) for s in found]}
 
     # Writing ------------------------------------------------------------------------

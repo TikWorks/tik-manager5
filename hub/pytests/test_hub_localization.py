@@ -88,3 +88,27 @@ def test_per_project_choice(qtbot, opened):
     status = opened.api.call("local.status")
     assert status["effective"]["enabled"] is True
     assert status["effective"]["source"] == "project"
+
+
+def test_status_is_read_on_first_show_only(qtbot, opened, monkeypatch):
+    calls = []
+    raw = opened.api.raw
+
+    def counting(method, **params):
+        calls.append(method)
+        return raw(method, **params)
+
+    monkeypatch.setattr(opened.api, "raw", counting)
+    dialog = _dialog(qtbot, opened, page="user/general")
+    page = dialog.pages["user/localization"]
+    assert "local.status" not in calls  # the page waits until it is shown
+    assert page.fill_later is not None and not dialog.pending
+    dialog.select_page("user/localization")
+    assert calls.count("local.status") == 1
+    assert page.folder.placeholderText() and page.free.text().endswith("GB free")
+    dialog.select_page("user/general")
+    dialog.stage("user", "local_cache", "cache_limit_gb", 5)
+    assert dialog.apply()  # rebuilds every page; Localization is not shown again
+    assert calls.count("local.status") == 1
+    dialog.search_settings("cache limit")  # a search fills the rebuilt page
+    assert calls.count("local.status") == 2

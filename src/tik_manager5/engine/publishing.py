@@ -33,6 +33,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import shutil
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -40,6 +41,7 @@ from typing import Any
 
 from tik_manager5.core import canonical
 from tik_manager5.core.errors import PointerConflict, RecordExists, RecordNotFound, TikError
+from tik_manager5.core.files import bundle_files
 from tik_manager5.core.ids import derived_id, new_id
 from tik_manager5.core.records import Record
 from tik_manager5.engine import naming, streams
@@ -47,6 +49,7 @@ from tik_manager5.engine.auth import Principal
 from tik_manager5.engine.context import EngineContext
 from tik_manager5.engine.errors import PublishError, SceneChanged, WrongKind
 from tik_manager5.engine.gates import check_validations
+from tik_manager5.engine.index import find_known
 from tik_manager5.engine.ingests import add_source, tracked_inputs
 from tik_manager5.engine.protect import protect_tree
 from tik_manager5.engine.required_notes import check_notes
@@ -59,6 +62,8 @@ __all__ = [
     "PublishTicket",
     "OutOfDate",
     "Publishing",
+    "copy_and_hash_file",
+    "copy_and_hash_tree",
     "hash_file",
     "inputs_from_paths",
     "publish_inputs",
@@ -212,6 +217,11 @@ def hash_file(path: str | os.PathLike[str]) -> tuple[str, int]:
     if os.path.isdir(path):
         sha, size, _files = hash_tree(path)
         return sha, size
+    return _hash_bytes(path)
+
+
+def _hash_bytes(path: str | os.PathLike[str]) -> tuple[str, int]:
+    """:func:`hash_file` for a path known to be a file: no stat first."""
     digest = hashlib.sha256()
     size = 0
     with open(path, "rb") as handle:
@@ -227,8 +237,43 @@ def hash_tree(folder: str | os.PathLike[str]) -> tuple[str, int, dict[str, list]
     so a damaged package names the file that changed (TM5-167)."""
     root = Path(folder)
     files: dict[str, list] = {}
-    for child in sorted(p for p in root.rglob("*") if p.is_file()):
-        files[child.relative_to(root).as_posix()] = list(hash_file(child))
+    if not root.is_dir():  # rglob's answer for a missing folder
+        return _tree_digest(files), 0, files
+    for child in bundle_files(root):  # the listing says what is a file: no stat each
+        files[child.relative_to(root).as_posix()] = list(_hash_bytes(child))
+    return _tree_digest(files), sum(n for _sha, n in files.values()), files
+
+
+def copy_and_hash_file(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> tuple[str, int]:
+    """Copy ``src``'s bytes to ``dst`` (as ``shutil.copyfile``: no metadata) and return
+    ``src``'s (sha256 hex, size) as :func:`hash_file` would, reading ``src`` only once."""
+    if os.path.exists(dst) and os.path.samefile(src, dst):
+        # copyfile's guard: opening dst for writing would truncate src itself
+        raise shutil.SameFileError(f"{src!r} and {dst!r} are the same file")
+    digest = hashlib.sha256()
+    size = 0
+    with open(src, "rb") as reader, open(dst, "wb") as writer:
+        while chunk := reader.read(_CHUNK):
+            digest.update(chunk)
+            writer.write(chunk)
+            size += len(chunk)
+    return digest.hexdigest(), size
+
+
+def copy_and_hash_tree(
+    src: str | os.PathLike[str], dst: str | os.PathLike[str]
+) -> tuple[str, int, dict[str, list]]:
+    """``shutil.copytree(src, dst)`` that hashes each file as it copies it: the source
+    tree's :func:`hash_tree` triple, reading every source file only once."""
+    root = Path(src)
+    files: dict[str, list] = {}
+
+    def copy(source: str, target: str) -> str:
+        files[Path(source).relative_to(root).as_posix()] = list(copy_and_hash_file(source, target))
+        shutil.copystat(source, target)  # as copytree's default copy2
+        return target
+
+    shutil.copytree(src, dst, copy_function=copy)
     return _tree_digest(files), sum(n for _sha, n in files.values()), files
 
 
@@ -755,7 +800,9 @@ class Publishing:
         return not (isinstance(value, Mapping) and value.get("state") == "origin")
 
     def _number_of(self, record_id: str) -> int | None:
-        record = self.ctx.index.find(record_id)
+        # SchemaTooNew (a newer TM5's version) propagates: advance_pointer then leaves
+        # the pointer alone instead of reading "number unknown" and moving it back.
+        record = find_known(self.ctx.index, record_id)
         try:
             return None if record is None else int(record.body["number"])
         except (KeyError, TypeError, ValueError):
@@ -766,13 +813,22 @@ class Publishing:
         self.ctx.authorize(principal, "read_files", publish_version_id)
         record = self.ctx.get(publish_version_id, "publish_version")
         problems = []
-        manifest_path = self.package_dir(record) / MANIFEST_NAME
-        for element in record.body.get("elements", []):
+        # Read where this machine holds the package: a cached (unsent) one is only here.
+        manifest_path = self.ctx.file_path(
+            record, f"{self._package_rel_dir(record)}/{MANIFEST_NAME}"
+        )
+        # A folder's hash tree, by element index: each folder is read once.
+        trees_now: dict[int, tuple[str, dict[str, Any]]] = {}
+        for index, element in enumerate(record.body.get("elements", [])):
             path = self.ctx.file_path(record, element["path"])
             if not (path.is_dir() if element.get("bundled") else path.is_file()):
                 problems.append(f"{element['role']}: {element['path']} is missing")
                 continue
-            sha, size = hash_file(path)
+            if element.get("bundled"):
+                sha, size, files = hash_tree(path)
+                trees_now[index] = (sha, files)
+            else:
+                sha, size = hash_file(path)
             if sha != element["sha256"] or size != element["size"]:
                 problems.append(f"{element['role']}: {element['path']} does not match its hash")
         try:
@@ -782,12 +838,17 @@ class Publishing:
             problems.append(f"{MANIFEST_NAME} is missing or unreadable")
         # A folder that changed: the manifest's hash tree names the files (TM5-167).
         trees = (manifest or {}).get("files") or {}
-        for element in record.body.get("elements", []):
+        for index, element in enumerate(record.body.get("elements", [])):
             tree = trees.get(element["role"])
             path = self.ctx.file_path(record, element["path"])
-            if not tree or not path.is_dir() or hash_file(path)[0] == element["sha256"]:
+            if not tree or not path.is_dir():
                 continue
-            _sha, _size, now = hash_tree(path)
+            if index in trees_now:
+                sha, now = trees_now[index]
+            else:
+                sha, _size, now = hash_tree(path)
+            if sha == element["sha256"]:
+                continue
             for rel in sorted(set(tree) | set(now)):
                 if rel not in now:
                     problems.append(f"{element['role']}: {rel} is missing")
@@ -797,7 +858,7 @@ class Publishing:
                     problems.append(f"{element['role']}: {rel} does not match its hash")
         thumb = record.body.get("thumbnail")
         if thumb and record.body.get("thumbnail_sha256"):
-            path = self.ctx.abs_path(thumb)
+            path = self.ctx.file_path(record, thumb)
             if not path.is_file() or hash_file(path)[0] != record.body["thumbnail_sha256"]:
                 problems.append(f"thumbnail: {thumb} is missing or changed")
         if manifest is not None:
@@ -809,12 +870,15 @@ class Publishing:
 
     def package_dir(self, publish_version: Record) -> Path:
         """Absolute package directory of a publish version record."""
+        return self.ctx.abs_path(self._package_rel_dir(publish_version))
+
+    def _package_rel_dir(self, publish_version: Record) -> str:
+        """Project-relative package directory of a publish version record."""
         publish = self.ctx.get(publish_version.parent_id or "", "publish")
         work = self.ctx.get(publish.parent_id or "", "work")
-        rel = naming.publish_version_dir(
+        return naming.publish_version_dir(
             *self.ctx.work_path_names(work), int(publish_version.body["number"])
         )
-        return self.ctx.abs_path(rel)
 
     # Live and promoted -----------------------------------------------------
     def promote(self, publish_version_id: str, principal: Principal, reason: str = "") -> Record:
@@ -847,15 +911,21 @@ class Publishing:
         reason: str,
     ) -> None:
         publish_id = record.parent_id or ""
+        self.ctx.index.refresh()  # the floor covers what other machines committed
         current = self.ctx.store.read_pointer(pointer(publish_id))
         if current is not None and current.value == record.id:
             return
-        numbers = [int(r.body["number"]) for r in self.ctx.index.publish_versions(publish_id)]
+        numbers = [
+            int(r.body["number"])
+            for r in self.ctx.index.publish_versions(publish_id)
+            if not self.unsent(r)
+        ]
         value = {
             "publish_version_id": record.id,
             "number": int(record.body["number"]),
-            # Publish versions numbered above this were published after it (numbers are
-            # claimed in order), so a rebuilt live pointer moves on to them.
+            # Publish versions numbered above this reached the studio after it (numbers
+            # are claimed in order; a cached one not yet sent moves live on when it is,
+            # as send does), so a rebuilt live pointer moves on to them.
             "latest_number": max(numbers, default=0),
             "reason": str(reason or ""),
         }
@@ -891,6 +961,8 @@ class Publishing:
         for version in versions:  # ordered by claimed number
             if int(version.body["number"]) <= floor:
                 continue
+            if self.unsent(version):
+                continue  # a cached publish version moves live only once sent (0014)
             held = clean_only and out["live"] is not None and _ignored_a_check(version)
             if not held:
                 out["live"] = version.id
@@ -964,10 +1036,25 @@ class Publishing:
             publish = self.ctx.get(publish_id, "publish")
         except Exception as exc:
             return [f"stable paths: {exc}"]
+        # Publish versions whose hard links this call removes or tries to (None: one it
+        # cannot name).
+        unlinked: set[str | None] = set()
+
+        def removing(current: dict[str, Any] | None) -> None:
+            unlinked.add(str((current or {}).get("publish_version_id") or "") or None)
+
+        def remove(branch: str, current: dict[str, Any] | None) -> None:
+            # Recorded before the removal: one that fails partway (a file held open) has
+            # already made some links writable.
+            if (folder / sp.BRANCH_FOLDERS[branch] / sp.STABLE_FILE).is_file():
+                removing(current)
+            sp.remove_stable_folder(folder, branch)
+
         for branch, pointer in (("live", live_pointer), ("promoted", promoted_pointer)):
             try:
+                current = sp.read_stable(folder, branch)
                 if branch not in wanted:
-                    sp.remove_stable_folder(folder, branch)
+                    remove(branch, current)
                     continue
                 record = self._pointed(pointer(publish_id), publish_id)
                 if record is None and branch == "live":  # as resolve: the highest one
@@ -976,21 +1063,33 @@ class Publishing:
                     ]
                     record = max(found, key=lambda r: int(r.body["number"]), default=None)
                 if record is None:
-                    sp.remove_stable_folder(folder, branch)
+                    remove(branch, current)
                     continue
-                current = sp.read_stable(folder, branch)
                 if current and current.get("publish_version_id") == record.id:
                     continue
-                sp.write_stable_folder(
-                    folder, branch, record, self.ctx.abs_path, publish.body.get("name", "")
-                )
+                # The old folder is swapped out and removed; only a failed write removes
+                # the new one, which links ``record``'s files (a successful one removes
+                # none of them, so its package is not walked again).
+                if (folder / sp.BRANCH_FOLDERS[branch]).exists():
+                    removing(current)
+                try:
+                    sp.write_stable_folder(
+                        folder, branch, record, self.ctx.abs_path, publish.body.get("name", "")
+                    )
+                except BaseException:
+                    unlinked.add(record.id)
+                    raise
             except Exception as exc:  # a file held open (Windows), a share gone away
                 LOG.warning("could not refresh %s of %s: %s", branch, publish_id, exc)
                 problems.append(f"{sp.BRANCH_FOLDERS[branch]}: {exc}")
-        if self._write_protect():
+        if self._write_protect() and unlinked:
             # Removing a hard link to a read-only file makes Windows clear the attribute,
-            # which every link shares: protect the packages again.
-            for version in self.ctx.index.publish_versions(publish_id):
+            # which every link shares: protect the packages whose links were removed again
+            # (all of them when a removed folder did not say which it held).
+            # Deleted ones too: a deleted version's links go when live drops off it.
+            for version in self.ctx.index.publish_versions(publish_id, include_deleted=True):
+                if None not in unlinked and version.id not in unlinked:
+                    continue
                 try:
                     problems.extend(protect_tree(self.package_dir(version)))
                 except Exception as exc:  # noqa: BLE001
@@ -1046,19 +1145,30 @@ class Publishing:
         pinned_number: int | None = None,
         *,
         via: str = "live",
+        refresh: bool = True,
     ) -> Record | None:
         """The publish version consumers get: ``pinned_number`` if given, else by ``via``.
 
         ``via="live"``: the live pointer when it names a publish version of this
         publish that is not deleted, otherwise the highest-numbered one that is
         not deleted. ``via="promoted"``: the promoted publish version, or None
-        when none is promoted (or it was deleted since).
+        when none is promoted (or it was deleted since). ``refresh=False`` skips
+        catching the index up, for a caller that just did (one refresh for many
+        resolves).
         """
         if via not in RESOLVE_VIA:
             raise ValueError(f"via must be one of {RESOLVE_VIA}")
         self.ctx.authorize(principal, "read", publish_id)
         self.ctx.get(publish_id, "publish")
-        self.ctx.index.refresh()
+        if refresh:
+            self.ctx.index.refresh()
+        return self._resolve_current(publish_id, pinned_number, via=via)
+
+    def _resolve_current(
+        self, publish_id: str, pinned_number: int | None = None, *, via: str = "live"
+    ) -> Record | None:
+        """``resolve`` from the index as it is: no refresh, no authorization (the caller
+        refreshed and checked once for many lookups). The pointer is still read."""
         if pinned_number is not None:
             for record in self.ctx.index.publish_versions(publish_id, include_deleted=True):
                 if int(record.body.get("number", 0)) == pinned_number:
@@ -1097,12 +1207,34 @@ class Publishing:
                 out.append(found)
         return out
 
-    def out_of_date(self, record_id: str, principal: Principal) -> list[OutOfDate]:
+    def out_of_date(
+        self,
+        record_id: str,
+        principal: Principal,
+        *,
+        live: dict[str, Record | None] | None = None,
+    ) -> list[OutOfDate]:
         """Inputs of ``record_id`` that are not their publish's current live publish version
-        (or, for a work version brought in unprotected, its work's newest)."""
+        (or, for a work version brought in unprotected, its work's newest).
+
+        The index is refreshed once, before the first publish is resolved, and each
+        input publish's live pointer read once. ``live``: a dict shared by the calls of
+        one listing, which keeps the publish versions resolved so far; once it holds one,
+        the listing has refreshed."""
+        if live is None:
+            live = {}
+        refreshed = bool(live)
         stale = []
         for used in self.inputs_of(record_id, principal):
-            current = self.resolve(used.parent_id or "", principal)
+            publish_id = used.parent_id or ""
+            self.ctx.authorize(principal, "read", publish_id)
+            self.ctx.get(publish_id, "publish")
+            if publish_id not in live:
+                if not refreshed:
+                    self.ctx.index.refresh()
+                    refreshed = True
+                live[publish_id] = self._resolve_current(publish_id)
+            current = live[publish_id]
             if current is None or current.id != used.id:
                 stale.append(OutOfDate(input=used, current=current))
         # Work versions brought in unprotected (TM5-166): behind when their work moved on.

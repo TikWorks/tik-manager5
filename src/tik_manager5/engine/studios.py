@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import threading
 import time
 from dataclasses import dataclass, field
@@ -81,9 +82,10 @@ class KnownStudio:
 
 @dataclass
 class KnownStudios:
-    """The studios this person knows on this machine (``studios.json``), most recent first.
-    A studio is added only after its folder opened and its uid was read, never per keystroke
-    as TM4's recent commons list was."""
+    """The studios this person knows on this machine (``studios.json``), most recently opened
+    (Locate, ``tik studio``, the sidecar) or added first; an automatic choice keeps a known
+    studio's place and last_seen. A studio is added only after its folder opened and its uid
+    was read, never per keystroke as TM4's recent commons list was."""
 
     entries: list[KnownStudio] = field(default_factory=list)
     path: Path | None = None
@@ -113,25 +115,46 @@ class KnownStudios:
     def save(self) -> None:
         target = self.path or known_studios_path()
         target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.with_name(target.name + ".tmp")
+        # A temp file of its own: the hub, each DCC and tik save at the same time.
+        tmp = target.with_name(f".{target.name}.{secrets.token_hex(6)}.tmp")
         doc = {"studios": [e.to_dict() for e in self.entries]}
-        tmp.write_text(json.dumps(doc, indent=2), encoding="utf-8")
-        os.replace(tmp, target)
+        try:
+            tmp.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+            os.replace(tmp, target)
+        except BaseException:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            raise
 
     def find(self, uid: str) -> KnownStudio | None:
         return next((e for e in self.entries if e.uid == uid), None)
 
-    def remember(self, studio: Studio) -> KnownStudio | None:
+    def remember(self, studio: Studio, *, touch: bool = True) -> KnownStudio | None:
         """Add or refresh a studio that just opened (its uid read from its folder); it moves
-        to the top. Nothing is saved for a folder that is not a studio."""
+        to the top. Nothing is saved for a folder that is not a studio.
+
+        ``touch=False`` is for an automatic choice (:func:`choose_studio`): a known studio
+        keeps its place and its ``last_seen``, and only a new studio or a changed name or
+        folder is saved. Two engines choosing two studios in turn would otherwise reorder
+        and rewrite studios.json on every choice, and each write clears the other engine's
+        cached studio choice (keyed on the file's mtime)."""
         uid = studio.uid
         if not uid:
             return None
-        entry = self.find(uid) or KnownStudio(uid)
+        before = [e.to_dict() for e in self.entries]
+        known = self.find(uid)
+        entry = known or KnownStudio(uid)
         entry.name = studio.name
         entry.folders[current_system()] = str(studio.folder)
-        entry.last_seen = time.strftime("%Y-%m-%d %H:%M")
-        self.entries = [entry] + [e for e in self.entries if e.uid != uid]
+        if touch or known is None:
+            entry.last_seen = time.strftime("%Y-%m-%d %H:%M")
+            self.entries = [entry] + [e for e in self.entries if e.uid != uid]
+        if [e.to_dict() for e in self.entries] == before:
+            # Nothing changed: studios.json keeps its mtime, so the engine's cached studio
+            # choice (keyed on it) stays valid.
+            return entry
         try:
             self.save()
         except OSError:
@@ -238,16 +261,19 @@ def choose_studio(
     principal: Principal,
     host: str,
     *,
-    known: KnownStudios | None = None,
     fresh: bool = False,
 ) -> StudioChoice:
     """The studio a project uses (see the module docstring). Reads only, except that a
-    studio found through the binding's roots hint joins the known studios."""
+    studio found through the binding's roots hint, or a known or default studio that
+    accepted the project, joins (or refreshes) the known studios; ``TIK_STUDIO`` never does.
+    The known studios are read again just before that save: the probes can take seconds,
+    and another process (the hub's Locate studio, ``tik studio``) may add one meanwhile."""
     override = os.environ.get(STUDIO_ENV, "").strip()
     default = _default_folder()
-    known = known if known is not None else KnownStudios.load()
+    known = KnownStudios.load()
+    saved = [default] + [e.folder() for e in known.entries]
     folders: list[str] = []
-    for folder in [override, default] + [e.folder() for e in known.entries]:
+    for folder in [override] + saved:
         if folder and folder not in folders:
             folders.append(folder)
 
@@ -266,7 +292,9 @@ def choose_studio(
             except (OSError, TikError):
                 accepted = False
             if accepted:
-                known.remember(studio)
+                if folder != override or folder in saved:
+                    # TIK_STUDIO is process-only: its folder is never saved.
+                    KnownStudios.load(known.path).remember(studio, touch=False)
                 return StudioChoice(
                     studio, "accepted", binding, refused=_refused(override_studio, studio)
                 )
@@ -290,7 +318,7 @@ def choose_studio(
                 continue
             studio = studio_at(folder)
             if _uid_of(studio) == uid:
-                known.remember(studio)
+                KnownStudios.load(known.path).remember(studio, touch=False)
                 return StudioChoice(
                     studio, "bound", binding, refused=_refused(override_studio, studio)
                 )

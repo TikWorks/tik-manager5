@@ -66,7 +66,7 @@ def _summary(library: WorkflowLibrary, name: str) -> dict[str, Any]:
         "hash": workflow.hash if workflow is not None and not errors else None,
         "errors": len(errors),
         "warnings": len(problems) - len(errors),
-        "path": str(library.path(name)),
+        "path": str(library.file_path(name)),
     }
 
 

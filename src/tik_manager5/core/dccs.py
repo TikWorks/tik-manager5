@@ -4,10 +4,9 @@ TM4 kept DCC names, scene extensions and licence formats in several places that 
 apart (Nuke Indie's ``.nkind`` was missing from some). Here each DCC is one ``DccSpec``:
 its id (what a work's ``dcc`` holds), the name people read, the scene extensions it saves
 (preferred first), the licence variants of them (``.hipnc``, ``.nknc``, ``.nkind``),
-other names works carry for it (TM4 wrote "Max"), the oldest Python its integration
-runs in, and the bridge handler that drives it. The engine (``works.dcc_for_file``), the
-hub (``tik_manager5_hub.dccs``), the installer's detection and the bridge's
-``handler_for`` all read this table.
+other names works carry for it (TM4 wrote "Max"), and the bridge handler that drives it.
+The engine (``works.dcc_for_file``), the hub (``tik_manager5_hub.dccs``), the
+installer's detection and the bridge's ``handler_for`` all read this table.
 
 Standard library only, Python 3.9 syntax: the bridge imports it inside DCCs.
 """
@@ -38,8 +37,6 @@ class DccSpec:
     licence_extensions: tuple[str, ...] = ()
     #: Other names a work's ``dcc`` carries for it, lower case.
     aliases: tuple[str, ...] = ()
-    #: The oldest Python its integration runs in (``"3.10"``).
-    min_python: str = "3.9"
     #: ``module:Class`` of the bridge handler.
     handler: str = ""
 
@@ -131,7 +128,6 @@ DCC_SPECS: tuple[DccSpec, ...] = (
         "zbrush",
         "ZBrush",
         (".zpr", ".ztl"),
-        min_python="3.11",
         handler="tik_bridge.handlers.zbrush:ZBrushHandler",
     ),
     # Affinity runs no Python: its handler runs in Tik Manager's own (TM5-98).

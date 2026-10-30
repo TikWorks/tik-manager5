@@ -34,7 +34,6 @@ class VersionInfoActions:
         dialog = InfoDialog(
             info, title, parent=self, dcc=str(work.get("dcc") or ""), came_from=came_from
         )
-        self.info_dialog = dialog
         dialog.exec()
         return dialog
 

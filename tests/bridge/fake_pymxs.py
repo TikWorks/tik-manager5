@@ -387,7 +387,10 @@ def make_pymxs(year=2025):
     rt.completeRedraw = lambda: None
     rt.gw = types.SimpleNamespace(getViewportDib=lambda: Bitmap(1600, 900))
     rt.bitmap = lambda w, h, color=None: Bitmap(w, h)
-    rt.copy = lambda source, target: None
+    rt.copies = []  # (source size, target size) of each bitmap copy
+    rt.copy = lambda source, target: rt.copies.append(
+        ((source.width, source.height), (target.width, target.height))
+    )
     rt.pasteBitmap = lambda *a: None
     rt.close = lambda bitmap: None
 
@@ -432,7 +435,15 @@ def make_pymxs(year=2025):
         notificationParam=lambda: types.SimpleNamespace(mainMenuBar=rt.menu_bar),
     )
     rt.menuMan = make_menu_man()
-    rt.pathConfig = types.SimpleNamespace(getDir=lambda name: "C:/max/scripts")
+    # The project folder: 3ds Max reads a relative asset path from under it.
+    rt.project_folder = "C:/max/projects/default"
+    rt.pathConfig = types.SimpleNamespace(
+        getDir=lambda name: "C:/max/scripts",
+        getCurrentProjectFolder=lambda: rt.project_folder,
+        setCurrentProjectFolder=lambda path: setattr(rt, "project_folder", path),
+        isAbsolutePath=os.path.isabs,
+        convertPathToAbsolute=lambda path: os.path.join(rt.project_folder, path),
+    )
 
     module = types.ModuleType("pymxs")
     module.runtime = rt

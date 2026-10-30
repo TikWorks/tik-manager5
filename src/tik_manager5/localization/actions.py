@@ -72,16 +72,22 @@ def mark_lost(engine: Engine, record_id: str, reason: str = "") -> Record:
     return write_storage(engine, record_id, value, "mark_lost")
 
 
-def unsent_versions(engine: Engine, host: str | None = None) -> list[Record]:
+def unsent_versions(
+    engine: Engine, host: str | None = None, *, refresh: bool = True
+) -> list[Record]:
     """Every version saved on a machine (``host``, else any) and never sent, oldest number
-    first per work: for the Unsent Work report and Mark every unsent version as lost."""
-    engine.refresh()
+    first per work: for the Unsent Work report and Mark every unsent version as lost.
+    ``refresh=False`` for a caller that just caught the engine up."""
+    if refresh:
+        engine.refresh()
     out = []
     for kind in VERSION_KINDS:
         for record in engine.index.records(kind):
-            if engine.index.is_deleted(record.id):
+            # The in-memory checks first: most versions are at the studio, and is_deleted
+            # is a query per version on the cache index.
+            if not unsent(engine, record) or (host is not None and record.host != host):
                 continue
-            if unsent(engine, record) and (host is None or record.host == host):
+            if not engine.index.is_deleted(record.id):
                 out.append(record)
     return sorted(out, key=lambda r: (r.parent_id or "", int(r.body.get("number", 0))))
 
@@ -117,11 +123,15 @@ def request_send(engine: Engine, record_id: str, note: str = "") -> Record:
     )
 
 
-def sync_requests(engine: Engine, owner: str | None = None) -> list[dict[str, Any]]:
+def sync_requests(
+    engine: Engine, owner: str | None = None, *, refresh: bool = True
+) -> list[dict[str, Any]]:
     """Pending Ask to Send requests: on versions still unsent, of ``owner`` (else anyone),
     ``{record_id, kind, number, work_id, host,
-    owner, by, at, note}``, by work and number (never by clock)."""
-    engine.refresh()
+    owner, by, at, note}``, by work and number (never by clock). ``refresh=False`` for a
+    caller that just caught the engine up."""
+    if refresh:
+        engine.refresh()
     out = []
     for kind in VERSION_KINDS:
         for record in engine.index.records(kind):

@@ -182,6 +182,11 @@ def _json(raw: bytes) -> Any:
         return None
 
 
+def entities_of(snapshot, kind: str) -> list:
+    """The entities of one kind in a ``TrackerSnapshot``."""
+    return [e for e in snapshot.entities if e.entity == kind]
+
+
 # ftrack ---------------------------------------------------------------------------------
 
 FTRACK_USER = "arda"

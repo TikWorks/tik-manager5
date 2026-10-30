@@ -161,3 +161,69 @@ def test_hooks_load_from_the_project_plugin_folder(engine, shot, tmp_path):
     assert engine.hook_messages == ["stamped"]
     (entry,) = engine.index.value(record.id, "hooks")["ran"]
     assert entry["scope"] == "project"
+
+
+class NoCopies(Hook):
+    records = ("work_version",)
+    actions = ("new_work_version",)
+
+    def pre(self, event):
+        SEEN.append(event)
+        if "copy" in str(event.info.get("notes", "")):
+            self.veto("no copies")
+
+
+def test_copied_in_and_continued_versions_run_the_hooks(engine, shot, tmp_path):
+    _use(engine, SaveLog)
+    source = tmp_path / "brief.txt"
+    source.write_text("brief")
+    _work, copied, _ = engine.create_work_from_file(shot["category"].id, "brief", source)
+    continued = engine.continue_from(copied.id, "again")
+    assert [(e.phase, e.record.id) for e in SEEN] == [("post", copied.id), ("post", continued.id)]
+    for record in (copied, continued):
+        assert engine.index.value(record.id, "hooks")["action"] == "new_work_version"
+
+
+def test_a_pre_hook_vetoes_continue_from_before_the_number_is_claimed(engine, shot):
+    first = engine.new_work_version(shot["work"].id, FakeSceneHandler())
+    _use(engine, NoCopies)
+    with pytest.raises(Veto, match="no copies"):
+        engine.continue_from(first.id, "a copy")
+    assert len(engine.children(shot["work"].id, "work_version")) == 1
+    assert SEEN[0].phase == "pre" and SEEN[0].info["work_id"] == shot["work"].id
+
+
+class HoudiniOnly(Hook):
+    records = ("work_version",)
+    actions = ("new_work_version",)
+    dcc = "houdini"
+
+    def pre(self, event):
+        SEEN.append(event)
+        self.veto("houdini only")
+
+
+def test_a_pre_hook_for_another_dcc_skips_a_file_copied_in(engine, shot, tmp_path):
+    _use(engine, HoudiniOnly, NoCopies)
+    source = tmp_path / "layout.ma"
+    source.write_text("maya")
+    work, first, created = engine.create_work_from_file(shot["category"].id, "layout", source)
+    assert created and work.body["dcc"] == "maya"
+    assert [(e.phase, e.dcc, e.info["work"]) for e in SEEN] == [("pre", "maya", "layout")]
+    SEEN.clear()
+    with pytest.raises(Veto, match="no copies"):
+        engine.create_work_from_file(shot["category"].id, "layout", source, notes="a copy")
+    (event,) = SEEN
+    assert event.target_id == work.id and event.info["work_id"] == work.id
+    assert event.dcc == "maya" and event.info["category"]
+    assert len(engine.children(work.id, "work_version")) == 1
+
+
+def test_a_vetoed_copy_in_creates_no_work(engine, shot, tmp_path):
+    _use(engine, NoCopies)
+    source = tmp_path / "brief.txt"
+    source.write_text("brief")
+    before = engine.children(shot["category"].id, "work")
+    with pytest.raises(Veto, match="no copies"):
+        engine.create_work_from_file(shot["category"].id, "brief", source, notes="a copy")
+    assert engine.children(shot["category"].id, "work") == before

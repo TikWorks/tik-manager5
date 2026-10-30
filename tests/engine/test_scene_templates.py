@@ -46,7 +46,7 @@ def test_templates_come_from_project_studio_and_user_in_that_order(engine, shot,
         ("user:light_rig.hip", "houdini", ""),  # one label, another DCC: no clash
     ]
     assert found[0].description == "The show's rig"
-    maya = list_templates(engine.project_root, studio, dcc="maya", include_shadowed=False)
+    maya = [t for t in list_templates(engine.project_root, studio, dcc="maya") if not t.shadowed_by]
     assert [t.label for t in maya] == ["light_rig", "turntable"]
     assert len(list_templates(engine.project_root, studio, dcc="standalone")) == 5
     anim = list_templates(engine.project_root, studio, category_label="Animation")
@@ -75,3 +75,22 @@ def test_create_work_from_template(engine, shot, folders, monkeypatch):
     assert not created and again.body["number"] == 2
     with pytest.raises(ValueError, match="no scene template"):
         engine.create_work_from_template(shot["category"].id, "user:gone.ma")
+
+
+def test_a_sidecar_is_read_only_when_the_folder_holds_one(tmp_path, folders, monkeypatch):
+    from pathlib import Path
+
+    studio, user, put = folders
+    put(user, "a.ma")
+    put(user, "b.nk", sidecar={"label": "Comp"})
+    read = []
+    real_read = Path.read_text
+
+    def read_text(self, *args, **kwargs):
+        read.append(self.name)
+        return real_read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    found = {t.id: t.label for t in list_templates(None, None)}
+    assert found == {"user:a.ma": "a", "user:b.nk": "Comp"}
+    assert read == ["b.nk.template.json"]  # no failed open for a.ma's

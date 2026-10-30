@@ -88,9 +88,10 @@ def test_every_dcc_menu_comes_from_one_actions_table():
 class _FakeCmds:
     """Just enough of maya.cmds for the hotkey commands."""
 
-    def __init__(self, hotkey_set, taken=()):
+    def __init__(self, hotkey_set, taken=None):
         self.set = hotkey_set
-        self.taken = set(taken)
+        # As Maya: keyString -> the bound nameCommand's annotation; Shift is upper case.
+        self.taken = dict(taken or {})
         self.runtime: dict = {}
         self.hotkeys: list = []
 
@@ -113,10 +114,14 @@ class _FakeCmds:
         return name
 
     def hotkeyCheck(self, keyString, ctl, alt):  # noqa: N802
-        return "Other" if keyString in self.taken else ""
+        return self.taken.get(keyString, "")
 
     def hotkey(self, name, **keys):
         self.hotkeys.append((name, keys["keyShortcut"]))
+        letter = keys["keyShortcut"]
+        self.taken[letter.upper() if keys.get("shiftModifier") else letter] = next(
+            kw["label"] for n, kw in self.runtime.items() if n + "NameCommand" == name
+        )
 
 
 def test_maya_offers_runtime_commands_and_binds_free_keys(monkeypatch):
@@ -140,6 +145,29 @@ def test_maya_offers_runtime_commands_and_binds_free_keys(monkeypatch):
         "TikManager5_publish",
     ]
     assert locked.runtime["TikManager5_publish"]["commandLanguage"] == "python"
-    studio = _FakeCmds("Studio", taken={"v"})
+    # Ctrl+Alt+Shift+V is the artist's; plain Ctrl+Alt+T is another chord.
+    studio = _FakeCmds("Studio", taken={"V": "Artist Tool", "t": "Other"})
     assert install(studio) == ["Ctrl+Alt+Shift+T", "Ctrl+Alt+Shift+P"]  # V is taken
     assert install(studio) == ["Ctrl+Alt+Shift+T", "Ctrl+Alt+Shift+P"]  # again: replaced
+
+
+def test_maya_drag_and_drop_puts_the_engine_on_this_sessions_path(monkeypatch):
+    import sys
+    import types
+
+    from tik_bridge import maya_setup
+    from tik_bridge.maya_setup import dragAndDropMe, menu
+
+    engine = maya_setup.engine_src_dir()
+    assert engine  # the tests run from a TM5 checkout
+    cmds = types.SimpleNamespace(confirmDialog=lambda **kw: None)
+    maya = types.ModuleType("maya")
+    maya.cmds = cmds
+    monkeypatch.setitem(sys.modules, "maya", maya)
+    monkeypatch.setitem(sys.modules, "maya.cmds", cmds)
+    monkeypatch.setattr(maya_setup, "install_module", lambda: "/modules/TikManager5.mod")
+    monkeypatch.setattr(menu, "install", lambda: None)
+    monkeypatch.setattr(sys, "path", [p for p in sys.path if p != engine])
+    dragAndDropMe.onMayaDroppedPythonFile()
+    # The new shelf works before the next Maya start, when the .mod file takes over.
+    assert engine in sys.path

@@ -30,6 +30,31 @@ def test_publish_opens_the_scene_and_publishes_it(project, handler, capsys):
     assert pv.body["notes"] == "farm" and pv.body["work_version_id"] == saved.id
 
 
+def test_a_publish_without_dcc_opens_the_project_once(project, handler, capsys, monkeypatch):
+    """With no ``--dcc`` the work's DCC is read from the project, from the same engine the
+    publish then goes on with: one full read of the share, not two."""
+    from tik_bridge import session as session_module
+
+    session = Session(project["engine"], handler, launcher=lambda *a: None, hub_finder=lambda: None)
+    saved = start(session, project).work_version
+    opened = []
+    real_open = session_module.open_engine
+
+    def counting_open(*args, **kwargs):
+        opened.append(args)
+        return real_open(*args, **kwargs)
+
+    fresh = FakeHandler()
+    monkeypatch.setattr(session_module, "open_engine", counting_open)
+    monkeypatch.setattr(batch, "start_dcc", lambda dcc: lambda: None)
+    monkeypatch.setattr(batch, "_handler", lambda dcc, spec: fresh)
+    argv = ["publish", "--project", str(project["root"]), "--work-version", saved.id]
+    code = batch.main(argv + ["--user", "arda"])
+    result = _result(capsys)
+    assert code == 0, result
+    assert result["ok"] and result["dcc"] == fresh.name and len(opened) == 1
+
+
 def test_blender_arguments_come_after_the_double_dash(project, handler, capsys):
     session = Session(project["engine"], handler, launcher=lambda *a: None, hub_finder=lambda: None)
     saved = start(session, project).work_version

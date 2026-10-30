@@ -167,6 +167,16 @@ def test_exports_without_a_publish_set(trigger, tmp_path):
     assert trigger.host.session.built == 1 and rig.read_text() == "maya binary"
     assert trigger.cmds.saved == [(str(rig), "mayaBinary")]
     assert trigger.cmds.scene == "/maya/scene.ma"  # the Maya scene keeps its name
+    assert trigger.cmds.type == "mayaAscii" and trigger.cmds.modified  # and its state
+
+    # An untitled scene is exported: never renamed to the publish file, nor to nothing.
+    trigger.cmds.scene = ""
+    untitled = tmp_path / "rig_untitled.mb"
+    handler.build_rig(str(untitled))
+    assert untitled.read_text() == "maya binary"
+    assert trigger.cmds.exported == [(str(untitled), "mayaBinary")]
+    assert trigger.cmds.scene == "" and trigger.cmds.modified
+    assert len(trigger.cmds.saved) == 1
 
 
 def test_exports_copy_what_the_publish_set_holds(trigger, tmp_path):

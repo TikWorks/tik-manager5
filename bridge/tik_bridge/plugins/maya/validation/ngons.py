@@ -16,13 +16,9 @@ def ngon_faces(mesh):
 
     selection = OpenMaya.MSelectionList()
     selection.add(mesh)
-    faces = OpenMaya.MItMeshPolygon(selection.getDagPath(0))
-    found = []
-    while not faces.isDone():
-        if faces.polygonVertexCount() > 4:
-            found.append(faces.index())
-        faces.next()
-    return found
+    # One bulk call per mesh instead of stepping through every face in Python.
+    counts, _ = OpenMaya.MFnMesh(selection.getDagPath(0)).getVertices()
+    return [face for face, count in enumerate(counts) if count > 4]
 
 
 class Ngons(Validator):

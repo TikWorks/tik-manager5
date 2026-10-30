@@ -58,5 +58,5 @@ class Fbx(Extractor):
                 frames = None
         target = _frames.output_file(self, output_dir, context, ".fbx")
         dcc = _blender.handler(context)
-        _blender.run(self.label, lambda: dcc.export_fbx(target.as_posix(), objects, frames))
+        _blender.run(self.label, lambda: dcc.export_fbx(str(target), objects, frames))
         return [self.element(target)]

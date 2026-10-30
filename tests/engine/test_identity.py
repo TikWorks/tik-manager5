@@ -71,7 +71,8 @@ def test_people_are_unique_bound_renamed_and_deactivated(studio):
     assert renamed.id == anil.id and people.lookup("Anil Y.").id == anil.id
     gone = people.deactivate(anil.id)
     assert not gone.active and gone.display_name == "Anil Y. (inactive)"
-    assert people.by_login("anil") is None and people.label_of(anil.id) == "Anil Y. (inactive)"
+    assert people.by_login("anil") is None
+    assert people.get(anil.id).display_name == "Anil Y. (inactive)"
     assert people.reactivate(anil.id).active
     assert not people.unbind_login(ece.id, "ece").logins
     # Arda founded the studio: a person with the owner grant (decision 0013).
@@ -101,6 +102,10 @@ def test_resolve_person_newcomer_login_and_requests(studio):
         resolve(None, requested="anil", login="ece", mode="enforced", service=False)
     # Asking to be who you are is fine everywhere.
     assert resolve(studio, requested="anil", login="anil", mode="enforced").source == "person"
+    for asked in ("ece", "ECE", "login:ece"):
+        for mode in ("open", "guardrails", "enforced"):
+            own = resolve(studio, requested=asked, login="ece", mode=mode, service=False)
+            assert own.source == "newcomer" and own.principal.id == "login:ece" and own.assured
     # A service person may act for someone (the farm), and says so.
     acting = resolve(studio, requested="Anil", login="farmsvc", mode="enforced", service=True)
     assert acting.principal.id == anil.id and acting.acting_for == farm.id

@@ -19,6 +19,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+from tik_manager5.core.files import bundle_files
 from tik_manager5.core.ids import new_id
 from tik_manager5.core.records import Record
 from tik_manager5.engine.auth import is_me
@@ -79,7 +80,7 @@ def record_preview(
 ) -> Record:
     """Hash what a preview run wrote (``elements``: ``(role, path)``, files or folders of
     image sequences, inside ``folder``) and record it on the version."""
-    from tik_manager5.engine.publishing import hash_file
+    from tik_manager5.engine.publishing import _hash_bytes, hash_file
 
     record = engine.ctx.get(version_id)
     action = preview_action(record, engine.principal)
@@ -92,10 +93,11 @@ def record_preview(
             continue
         if root not in path.parents and path != root:
             raise ValueError(f"{path} is not inside the preview folder {root}")
-        for single in sorted(path.rglob("*")) if path.is_dir() else [path]:
-            if not single.is_file():
-                continue
-            sha, size = hash_file(single)
+        if path.is_dir():  # the listing says what is a file: no stat each
+            hashed = [(single, _hash_bytes(single)) for single in bundle_files(path)]
+        else:
+            hashed = [(path, hash_file(path))] if path.is_file() else []
+        for single, (sha, size) in hashed:
             files.append(
                 {"path": engine.ctx.rel_path(single), "role": role, "sha256": sha, "size": size}
             )
@@ -118,10 +120,11 @@ def previews_of(index, record: Record) -> list[dict[str, Any]]:
     sequences, modified, settings}``. ``movies`` are the files a player plays; each
     ``sequences`` entry is one image sequence (``pattern``, ``first_file``, ``first``,
     ``last``, ``count``...) or a single image, paths relative to the project root."""
+    from tik_manager5.engine.history import newest_first
     from tik_manager5.engine.sequences import find_sequences
 
     out = []
-    for annotation in index.annotations(record.id, PREVIEW):
+    for annotation in newest_first(index, record.id, PREVIEW):  # ``at`` is shown only
         value = annotation.body.get("value")
         if not isinstance(value, dict) or not isinstance(value.get("files"), list):
             continue
@@ -157,7 +160,6 @@ def previews_of(index, record: Record) -> list[dict[str, Any]]:
                 "modified": bool(value.get("modified")),
             }
         )
-    out.sort(key=lambda e: (e["at"], e["annotation_id"]), reverse=True)
     return out
 
 

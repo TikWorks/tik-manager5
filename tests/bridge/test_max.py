@@ -30,7 +30,7 @@ from tik_manager5.plugins import (
     run_ingest,
 )
 
-from .fake_pymxs import Base, make_pymxs
+from .fake_pymxs import Base, Bitmap, make_pymxs
 
 BRIDGE = Path(__file__).resolve().parents[2] / "bridge"
 
@@ -162,10 +162,41 @@ def test_ingest_stamps_and_inventory(rt, tmp_path):
     assert abc.children[0].baseObject.source.endswith("v2/anim.abc")
     assert handler.replace_input(xrefs[0], str(tmp_path / "v3" / "set.max"))
     assert xrefs[0].baseObject.filename.endswith("v3/set.max")
+    # An XRef object parented under an XRef stamp keeps reading its own file.
+    child = rt.add("lamp", parent=xrefs[0], base=Base("XRefObject", filename="/o/lamp.max"))
+    assert handler.replace_input(xrefs[0], str(tmp_path / "v4" / "set.max"))
+    assert xrefs[0].baseObject.filename.endswith("v4/set.max")
+    assert child.baseObject.filename == "/o/lamp.max"
+    # An XRef object from the same file under the stamp follows it (XRef'd hierarchies).
+    leg = rt.add(
+        "leg", parent=xrefs[0], base=Base("XRefObject", filename=str(tmp_path / "v4" / "set.max"))
+    )
+    assert handler.replace_input(xrefs[0], str(tmp_path / "v5" / "set.max"))
+    assert xrefs[0].baseObject.filename.endswith("v5/set.max")
+    assert leg.baseObject.filename.endswith("v5/set.max")
+    assert child.baseObject.filename == "/o/lamp.max"
+    # An Alembic from another file parented under an Alembic stamp keeps its own file.
+    other = rt.add("other", parent=abc, base=Base("AlembicObject", source="/o/other.abc"))
+    assert handler.replace_input(abc, str(tmp_path / "v3" / "anim.abc"))
+    assert abc.children[0].baseObject.source.endswith("v3/anim.abc")
+    assert other.baseObject.source == "/o/other.abc"
+    rt.delete(other)
     assert handler.replace_input(merged, "/x.max") is False
+    assert handler.replace_input(abc, "/x.max") is False  # never an Alembic at a .max
+    assert abc.children[0].baseObject.source.endswith("v3/anim.abc")
+
+    # A merged .max keeps the XRef and Alembic objects it holds pointing at their files.
+    cache = rt.add("cache", parent=merged, base=Base("AlembicObject", source="/c/anim.abc"))
+    prop = rt.add("prop", parent=merged, base=Base("XRefObject", filename="/o/prop.max"))
+    handler.write_ingest_info(merged, {"role": "source", "mode": "import"})
+    assert handler.replace_input(merged, str(tmp_path / "v2" / "prop.max")) is False
+    assert cache.baseObject.source == "/c/anim.abc"
+    assert prop.baseObject.filename == "/o/prop.max"
 
     handler.select_nodes([merged])
-    assert [n.name for n in rt.selection] == ["set_root", "chair"]
+    assert [n.name for n in rt.selection] == ["set_root", "chair", "cache", "prop"]
+    handler.select_nodes([merged, rt.getNodeByName("chair"), merged])  # each node once
+    assert [n.name for n in rt.selection] == ["set_root", "chair", "cache", "prop"]
     handler.remove_input(merged)
     assert rt.getNodeByName("chair") is None and rt.selection == []
 
@@ -305,6 +336,7 @@ def test_export_failures_and_skips(registry, rt, tmp_path):
 def test_preview_captures_each_camera_and_puts_the_view_back(registry, rt, tmp_path):
     scene(rt)
     rt.add("side cam", kind="camera")
+    rt.gw.getViewportDib = lambda: Bitmap(1400, 900)  # not the preview's aspect
     settings = {"start_frame": 1, "end_frame": 2, "convert": False}
     plugin, context, out = make(registry, "extractor", "preview", tmp_path, settings=settings)
     assert plugin.default_settings()["cameras"] == ["shotCam", "side cam"]
@@ -320,6 +352,10 @@ def test_preview_captures_each_camera_and_puts_the_view_back(registry, rt, tmp_p
         ("side_cam.0002.jpg", "side cam", 2),
     ]
     assert rt.captures[0][3] == (1920, 1080)
+    # The 1400x900 viewport is fitted into the frame at its own aspect, never stretched.
+    assert rt.copies and all(
+        abs(src[0] / src[1] - dst[0] / dst[1]) < 0.01 for src, dst in rt.copies
+    )
     assert rt.view.camera is None and rt.view.type == "view_persp_user"
     assert rt.view.tm == "user tm" and rt.sliderTime.frame == 12
     assert [n.name for n in rt.selection] == ["hero_body"]
@@ -351,7 +387,7 @@ def check(registry, name, tmp_path, **fields):
     return plugin.run(context)
 
 
-def test_validators(registry, rt, tmp_path):
+def test_validators(registry, rt, tmp_path, monkeypatch):
     result = check(registry, "fps", tmp_path, metadata={"fps": 24})
     assert result.message == "The scene runs at 30 fps; the metadata says 24."
     assert result.fix().passed and rt.frameRate == 24
@@ -374,6 +410,35 @@ def test_validators(registry, rt, tmp_path):
     result = check(registry, "missing_files", tmp_path)
     assert result.message == "2 files are missing: gone.png, gone.abc"
     assert result.items == ("cache",)
+
+    # Every object of an XRef'd .max or Alembic import shares one file: stat it once.
+    rt.textures.append(type("Texture", (), {"filename": str(tmp_path / "gone.png")})())
+    rt.add("cache2", base=Base("AlembicObject", source=str(tmp_path / "gone.abc")))
+    stats = []
+    exists = os.path.exists
+    monkeypatch.setattr(os.path, "exists", lambda p: stats.append(p) or exists(p))
+    result = check(registry, "missing_files", tmp_path)
+    assert result.message == "2 files are missing: gone.png, gone.abc"
+    assert result.items == ("cache", "cache2")
+    assert sorted(stats) == sorted({str(tmp_path / "gone.png"), str(tmp_path / "gone.abc")})
+
+
+def test_relative_paths_resolve_against_the_project_folder(registry, rt, tmp_path, monkeypatch):
+    # 3ds Max keeps paths under the project folder relative; Python's cwd is elsewhere.
+    project = tmp_path / "show"
+    (project / "sceneassets").mkdir(parents=True)
+    (project / "sceneassets" / "wood.png").write_bytes(b"png")
+    (project / "cache.abc").write_text("abc")
+    rt.project_folder = str(project)
+    monkeypatch.chdir(tmp_path)
+    rt.textures.append(type("Texture", (), {"filename": "sceneassets/wood.png"})())
+    rt.add("cache", base=Base("AlembicObject", source="cache.abc"))
+    assert check(registry, "missing_files", tmp_path).passed
+    assert MaxHandler().read_input_paths() == [str(project / "cache.abc")]
+
+    (project / "sceneassets" / "wood.png").unlink()
+    result = check(registry, "missing_files", tmp_path)
+    assert result.message == "1 file is missing: wood.png"
 
 
 def test_ingestors(registry, rt, tmp_path):
@@ -409,6 +474,10 @@ def test_menu_on_2025_registers_through_the_menu_manager(rt):
     assert "launch.menu_action('show_hub')" in macro
     events = [c[0] for c in rt.callback_scripts]
     assert events == ["cuiRegisterMenus", *startup.EVENTS]
+    scripts = {c[0]: c[1] for c in rt.callback_scripts}
+    assert scripts["filePostSave"].endswith('startup.on_scene_event(False)"')
+    for event in ("filePostOpen", "systemPostNew", "systemPostReset"):
+        assert scripts[event].endswith('startup.on_scene_event(True)"')
     menu.register_menus()
     (submenu,) = rt.menu_bar.submenus
     assert submenu.title == "Tik Manager"
@@ -432,11 +501,20 @@ def test_menu_on_2024_uses_menu_man(monkeypatch):
 
 def test_scene_events_and_menu_actions(rt, monkeypatch, project, hubs):
     calls = []
-    monkeypatch.setattr(
-        launch.ATTACH, "started", type("S", (), {"notify": lambda s: calls.append(1)})()
-    )
-    startup.on_scene_event()
-    assert calls == [1]
+    started = type(
+        "S",
+        (),
+        {
+            "notify": lambda s: calls.append("notify"),
+            "scene_replaced": lambda s: calls.append("replaced"),
+        },
+    )()
+    monkeypatch.setattr(launch.ATTACH, "started", started)
+    startup.on_scene_event()  # a save: the same scene, what it holds stays
+    assert calls == ["notify"]
+    calls.clear()
+    startup.on_scene_event(True)  # an open, new or reset (TM5-175)
+    assert calls == ["replaced", "notify"]
     monkeypatch.setattr(launch.ATTACH, "started", None)
 
     session = Session(project["engine"], MaxHandler())
@@ -533,6 +611,35 @@ def test_detect_and_install_3dsmax(tmp_path):
     removed = uninstall(host, ["3dsmax"], found, BRIDGE)
     assert [a.status for a in removed] == ["removed"] * 3
     assert not launcher.exists() and not is_installed(host, found[0])
+
+
+def test_install_writes_a_non_ascii_bridge_path_as_unicode(tmp_path, monkeypatch):
+    """On Windows a launcher written in the ANSI code page failed on characters outside it
+    (or could not be compiled as UTF-8); the .ms carries a BOM so 3ds Max reads Unicode."""
+    import builtins
+
+    from tik_bridge import max_setup
+
+    monkeypatch.setattr(max_setup, "open", _ansi_open(builtins.open), raising=False)
+    bridge = "C:/Users/Jos\u00e9 \u015een/bridge"
+    launcher, startup_ms = max_setup.install(str(tmp_path / "scripts"), bridge, "")
+    data = Path(launcher).read_bytes()
+    compile(data, launcher, "exec")
+    assert repr(bridge) in data.decode("utf-8")
+    ms = Path(startup_ms).read_bytes()
+    assert ms.startswith(b"\xef\xbb\xbf")
+    assert launcher in ms.decode("utf-8-sig")
+
+
+def _ansi_open(real_open):
+    """``open`` as on Windows, where a text file with no encoding is in the ANSI code page."""
+
+    def opener(file, mode="r", *args, **kwargs):
+        if "b" not in mode and not args and "encoding" not in kwargs:
+            kwargs["encoding"] = "cp1252"
+        return real_open(file, mode, *args, **kwargs)
+
+    return opener
 
 
 def test_hub_knows_3dsmax_scenes():

@@ -13,7 +13,6 @@ from collections import defaultdict
 from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import timedelta
 from pathlib import Path
 
 from tik_manager5.core.errors import RecordNotReady, SchemaTooNew, TikError
@@ -64,9 +63,9 @@ def cli_principal(user: str | None = None) -> Principal:
     """Who a read-only command names in its store actor: ``--user``, ``TIK_USER``, else the
     login from the process token. Commands that write use :func:`open_engine`, which
     resolves the studio person (decision 0013)."""
-    from tik_manager5.engine.identity import os_login
+    from tik_manager5.engine.identity import USER_ENV, os_login
 
-    name = user or os.environ.get("TIK_USER") or os_login() or "tik"
+    name = user or os.environ.get(USER_ENV) or os_login() or "tik"
     return Principal(name)
 
 
@@ -81,13 +80,13 @@ def open_engine(
     where the project's access mode allows it; elsewhere the command stops with why."""
     from tik_manager5.core.errors import PermissionDenied
     from tik_manager5.engine import Engine
-    from tik_manager5.engine.identity import apply, host_name, login_principal
+    from tik_manager5.engine.identity import USER_ENV, apply, host_name, login_principal
 
     engine = Engine.open(
         project_root, login_principal(), metadata_root=metadata_root, host=host_name()
     )
     try:
-        apply(engine, requested=user or os.environ.get("TIK_USER") or None)
+        apply(engine, requested=user or os.environ.get(USER_ENV) or None)
     except PermissionDenied as exc:
         raise CommandError(str(exc)) from None
     return engine
@@ -181,7 +180,15 @@ def _read_record(store: FileStore, path: Path) -> Record | tuple[str, str]:
     return record
 
 
-def take_inventory(store: FileStore, stale_after: timedelta = timedelta(hours=1)) -> Inventory:
+def _read_pointer(store: FileStore, name: str) -> Pointer | str | None:
+    """The pointer, None when it is gone, or the reason it cannot be read."""
+    try:
+        return store.read_pointer(name)
+    except (TikError, ValueError) as exc:
+        return str(exc)
+
+
+def take_inventory(store: FileStore) -> Inventory:
     inv = Inventory()
     root = store.root
     # Events first: a record written during the walk is then found by the walk.
@@ -214,9 +221,7 @@ def take_inventory(store: FileStore, stale_after: timedelta = timedelta(hours=1)
         numbers = recorded.get(stream_id, set())
         found = {
             (c.number, c.conflicted): c
-            for c in streams.abandoned_claims(
-                store, stream_id, numbers, stale_after=stale_after, claims=claims
-            )
+            for c in streams.abandoned_claims(store, stream_id, numbers, claims=claims)
         }
         for claim in claims:  # the store already judged these abandoned (older than a day)
             if claim.state == ClaimState.ABANDONED and claim.number not in numbers:
@@ -224,19 +229,20 @@ def take_inventory(store: FileStore, stale_after: timedelta = timedelta(hours=1)
         inv.abandoned.extend(found[k] for k in sorted(found))
 
     pointers_dir = root / "pointers"
+    names = []
     for path in _walk_files(pointers_dir):
         if path.suffix != ".json":
             continue
         parts = list(path.relative_to(pointers_dir).parts)
         parts[-1] = parts[-1][: -len(".json")]
-        name = "/".join(decode_component(p) for p in parts)
-        try:
-            pointer = store.read_pointer(name)
-        except (TikError, ValueError) as exc:
-            inv.unreadable_pointers[name] = str(exc)
-            continue
-        if pointer is not None:
-            inv.pointers[name] = pointer
+        names.append("/".join(decode_component(p) for p in parts))
+    # Pointer reads wait on the share too: side by side like the records (TM5-25).
+    with ThreadPoolExecutor(max_workers=16, thread_name_prefix="tik-inventory") as pool:
+        for name, found in zip_equal(names, pool.map(lambda n: _read_pointer(store, n), names)):
+            if isinstance(found, str):
+                inv.unreadable_pointers[name] = found
+            elif found is not None:
+                inv.pointers[name] = found
     return inv
 
 

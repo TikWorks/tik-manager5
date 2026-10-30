@@ -41,6 +41,13 @@ def _open_file_store(root: Path, actor: str) -> StorePort:
     return FileStore(root, actor)
 
 
+def _read_file_store(root: Path, actor: str) -> StorePort:
+    """The store for a dry run: its scans write no packs, so nothing lands on disk."""
+    from tik_manager5.store.fs import FileStore
+
+    return FileStore(root, actor, write_packs=False)
+
+
 def run_import(
     argv: list[str] | None = None,
     *,
@@ -61,7 +68,14 @@ def run_import(
     root = Path(args.metadata_root) if args.metadata_root else Path(args.tm4_path) / ".tik"
 
     if args.dry_run:
-        report = importer.plan()
+        # Against the store an earlier import wrote, so a re-import reports only what is
+        # new. A fresh project has no file store yet: plan without one and create nothing.
+        # An injected store is always read; the folder check only guards the file store.
+        if store_factory:
+            store = store_factory(root, principal)
+        else:
+            store = _read_file_store(root, principal) if root.is_dir() else None
+        report = importer.plan(store)
         print(report.format(), file=out)
         return 2 if not report.counts else 0
 

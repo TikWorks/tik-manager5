@@ -204,6 +204,15 @@ def find_area_root(path: str | os.PathLike[str]) -> tuple[Path, dict[str, Any]] 
     return None
 
 
+def _holds_project(folder: Path) -> bool:
+    """Whether ``folder`` is a project: its ``.tik`` holds a store, not only ``run``."""
+    meta = folder / ".tik"
+    try:
+        return any((meta / name).is_dir() for name in ("records", "events", "claims", "pointers"))
+    except OSError:
+        return False
+
+
 def _inside(child: Path, parent: Path) -> bool:
     try:
         child.relative_to(parent)
@@ -232,7 +241,7 @@ def check_cache_folder(
             )
     if studio_folder and _inside(path, Path(os.path.abspath(studio_folder))):
         problems.append(f"{path} is inside the studio folder. Pick a folder on this machine.")
-    if (path / ".tik").is_dir() or any((p / ".tik").is_dir() for p in path.parents):
+    if any(_holds_project(p) for p in (path, *path.parents)):
         problems.append(f"{path} is inside a Tik Manager project. Pick another folder.")
     lowered = [part.lower() for part in path.parts]
     for part in lowered:

@@ -24,6 +24,129 @@ def test_settings_round_trip_keeps_unknown_keys(tmp_path):
     assert data["python"] == "C:/py/python.exe"
 
 
+def test_two_hubs_saving_keep_each_others_changes(tmp_path):
+    """One hub per DCC plus the standalone one: a hub closing late writes only what it
+    changed, not its stale copy of what another hub saved meanwhile."""
+    from tik_manager5_hub.layout import ui_state
+
+    path = tmp_path / "hub.json"
+    seed = HubSettings.load(path)
+    seed.remember_project("/jobs/old", "id-old")
+    seed.remember_project("/jobs/keep", "id-keep")
+    seed.save()
+    a, b = HubSettings.load(path), HubSettings.load(path)
+    b.remember_project("/jobs/x", "id-x")
+    b.remember_selection("/jobs/x", {"node_id": "n1"})
+    b.theme = "dark"
+    ui_state(b).setdefault("projects", {})["/jobs/x"] = {"splitter": [1, 2]}
+    b.save()
+    a.forget_project("/jobs/old")
+    ui_state(a)["density"] = "compact"
+    ui_state(a).setdefault("projects", {})["/jobs/keep"] = {"splitter": [3, 4]}
+    a.save()
+    again = HubSettings.load(path)
+    assert again.recent_projects == ["/jobs/x", "/jobs/keep"]
+    assert again.selection_for("/jobs/x") == {"node_id": "n1"}
+    assert set(again.project_ids.values()) == {"id-old", "id-keep", "id-x"}
+    assert again.theme == "dark"
+    assert ui_state(again)["density"] == "compact"
+    assert set(ui_state(again)["projects"]) == {"/jobs/x", "/jobs/keep"}
+    # A later save of b does not bring back what a forgot, nor undo a's density.
+    b.remember_project("/jobs/y")
+    b.save()
+    again = HubSettings.load(path)
+    assert again.recent_projects == ["/jobs/y", "/jobs/x", "/jobs/keep"]
+    assert ui_state(again)["density"] == "compact"
+
+
+def test_a_save_keeps_the_order_the_hub_last_used_its_projects_in(tmp_path):
+    """The per-root dicts evict the oldest entry first: a project re-opened since the last
+    save is the newest in the file too, not left where it was first added."""
+    from tik_manager5_hub.settings import MAX_RECENT, _key
+
+    path = tmp_path / "hub.json"
+    settings = HubSettings.load(path)
+    for i in range(3 * MAX_RECENT):
+        settings.remember_project(f"/j/p{i}", f"id{i}")
+        settings.remember_selection(f"/j/p{i}", {"node_id": f"n{i}"})
+    settings.save()
+    settings.remember_project("/j/p0", "id0")
+    settings.remember_selection("/j/p0", {"node_id": "n0"})
+    settings.save()
+    settings = HubSettings.load(path)  # the next day
+    settings.remember_project("/j/new", "new")
+    settings.remember_selection("/j/new", {"node_id": "new"})
+    settings.save()
+    again = HubSettings.load(path)
+    assert again.project_ids[_key("/j/p0")] == "id0"
+    assert again.selection_for("/j/p0") == {"node_id": "n0"}
+    assert _key("/j/p1") not in again.project_ids
+    assert _key("/j/p1") not in again.last_selection
+
+
+def test_a_project_pushed_off_one_hubs_list_stays_when_another_opened_it(tmp_path):
+    """A hub that drops its oldest root for size has not forgotten it: another hub that
+    has just opened that root again keeps it, in the recent list and the per-root dicts."""
+    from tik_manager5_hub.layout import ui_state
+    from tik_manager5_hub.settings import MAX_RECENT
+
+    path = tmp_path / "hub.json"
+    seed = HubSettings.load(path)
+    for i in range(3 * MAX_RECENT - 1, -1, -1):
+        seed.remember_project(f"/p/P{i}")
+        seed.remember_selection(f"/p/P{i}", {"node_id": f"n{i}"})
+        ui_state(seed).setdefault("projects", {})[f"id{i}"] = {"n": i}
+    seed.save()
+    assert seed.recent_projects == [f"/p/P{i}" for i in range(MAX_RECENT)]
+    a, b = HubSettings.load(path), HubSettings.load(path)
+    oldest = f"/p/P{MAX_RECENT - 1}"
+    b.remember_project(oldest)
+    b.remember_selection("/p/P29", {"node_id": "b"})
+    b_projects = ui_state(b)["projects"]
+    b_projects["id29"] = dict(b_projects.pop("id29"), n="b")
+    b.save()
+    a.remember_project("/p/new")  # pushes ``oldest`` off a's list
+    a.remember_selection("/p/new", {"node_id": "new"})  # drops /p/P29, a's oldest
+    a_projects = ui_state(a)["projects"]
+    a_projects["new"] = {"n": "new"}
+    a_projects.pop(next(iter(a_projects)))  # as save_project_layout does past MAX_PROJECTS
+    a.save()
+    again = HubSettings.load(path)
+    assert again.recent_projects == [
+        "/p/new",
+        oldest,
+        *(f"/p/P{i}" for i in range(MAX_RECENT - 2)),
+    ]
+    assert again.selection_for("/p/P29") == {"node_id": "b"}
+    assert again.selection_for("/p/new") == {"node_id": "new"}
+    assert len(again.last_selection) == 3 * MAX_RECENT
+    assert again.selection_for("/p/P28") == {}  # the oldest one nobody used again
+    projects = ui_state(again)["projects"]
+    assert projects["id29"] == {"n": "b"} and projects["new"] == {"n": "new"}
+    assert len(projects) == 3 * MAX_RECENT and "id28" not in projects
+    # A root a hub forgot goes, also when it was not the last on its list.
+    a.forget_project("/p/P3")
+    a.save()
+    assert "/p/P3" not in HubSettings.load(path).recent_projects
+
+
+def test_each_hub_saves_through_its_own_temp_file(tmp_path, monkeypatch):
+    path = tmp_path / "hub.json"
+    written = []
+    real = os.replace
+
+    def replace(src, dst):
+        written.append(os.path.basename(src))
+        real(src, dst)
+
+    monkeypatch.setattr(os, "replace", replace)
+    for pid in (101, 202):
+        monkeypatch.setattr(os, "getpid", lambda pid=pid: pid)
+        HubSettings.load(path).save()
+    assert written == ["hub.json.101.tmp", "hub.json.202.tmp"]
+    assert [p.name for p in tmp_path.iterdir()] == ["hub.json"]
+
+
 def test_unreadable_settings_give_defaults(tmp_path):
     path = tmp_path / "hub.json"
     path.write_text("{ not json")
@@ -38,6 +161,59 @@ def test_pick_version_matches_the_scene_or_refuses():
     assert pick_version(found, "2027").endswith(r"Maya2027\bin\maya.exe")
     assert pick_version(found, None).endswith(r"Maya2027\bin\maya.exe")
     assert pick_version(found, "2024") is None
+    # A path that names no version may be the one wanted: Krita (x64) is not Krita 64.
+    krita = r"C:\Program Files\Krita (x64)\bin\krita.exe"
+    assert pick_version([krita], "5.2.2") == krita
+    assert pick_version(["2027", "2025.3"], "2026") is None  # versioned settings keys
+    # One that names the wanted major wins over one that names none.
+    blender = r"C:\Program Files\Blender Foundation\Blender 4.2\blender.exe"
+    assert pick_version([krita, blender], "4.2.0") == blender
+
+
+def test_a_scene_opens_in_the_cinema_4d_of_its_year():
+    c2023 = r"C:\Program Files\Maxon Cinema 4D 2023\Cinema 4D.exe"
+    c2024 = r"C:\Program Files\Maxon Cinema 4D 2024\Cinema 4D.exe"
+    assert pick_version([c2023, c2024], "2023.2.1") == c2023
+    assert pick_version([c2023, c2024], "2025.0.1") is None
+
+
+def test_a_dcc_whose_path_names_no_version_opens_a_versioned_scene():
+    def resolver(platform, present):
+        import fnmatch
+
+        return DccResolver(
+            platform=platform,
+            env=lambda name: r"C:\Program Files" if name == "ProgramFiles" else None,
+            drives=[],
+            exists=lambda p: p in present,
+            globber=lambda pattern: [p for p in present if fnmatch.fnmatch(p, pattern)],
+        )
+
+    linux = resolver("linux", {"/usr/bin/blender", "/usr/bin/krita"})
+    assert linux.resolve("blender", "4.2.0").path == "/usr/bin/blender"
+    assert linux.resolve("krita", "5.2.2").path == "/usr/bin/krita"
+    c4d = r"C:\Program Files\Maxon Cinema 4D 2024\Cinema 4D.exe"
+    painter = r"C:\Program Files\Adobe\Adobe Substance 3D Painter\Adobe Substance 3D Painter.exe"
+    windows = resolver("win32", {c4d, painter})
+    assert windows.resolve("cinema4d", "2024.1.0").path == c4d
+    assert windows.resolve("substance", "10.1.2").path == painter
+
+
+def test_only_local_fixed_drives_are_searched(monkeypatch):
+    """A mapped network drive that is down stalls every look at it: never probe drives."""
+    import importlib
+    import sys
+
+    from tik_manager5_hub import dccs
+
+    detect = importlib.import_module("tik_manager5.integrations.detect")
+
+    probed = []
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(detect, "windows_fixed_drives", lambda: ["C", "D"])
+    monkeypatch.setattr(os.path, "isdir", lambda p: probed.append(p) or True)
+    assert dccs._fixed_drives() == ["C:", "D:"]
+    assert probed == []
 
 
 def test_maya_on_another_drive_is_found():
@@ -97,6 +273,57 @@ def test_smoke_opens_the_project(project, capsys):
     assert main(["--smoke", str(project[0])]) == 0
     out = capsys.readouterr().out
     assert "records in the tree" in out and "smoke ok" in out
+
+
+def test_a_dcc_that_fails_after_connecting_leaves_the_hub_on_its_own(qtbot, tmp_path, monkeypatch):
+    """The warning says the hub opens on its own: it must not then work through the DCC,
+    which may already have a hub attached (TM5-155)."""
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    from tik_manager5_hub import api as api_module
+    from tik_manager5_hub import main_window, settings
+    from tik_manager5_hub.api import HubError
+    from tik_manager5_hub.app import main
+
+    class Dcc:
+        dcc = {"hub_attached": True}
+
+        def raw(self, method, **params):
+            raise HubError("no answer", "DccUnreachable")
+
+    class Local:
+        def hello(self):
+            pass
+
+        def close_project(self):
+            pass
+
+    class Background:
+        def shutdown(self):
+            pass
+
+    built = []
+
+    class Window:
+        def __init__(self, api, hub_settings):
+            built.append(api)
+            self.api = api
+            self.background = Background()
+
+        def __getattr__(self, name):
+            return lambda *args, **kwargs: None
+
+    local = Local()
+    warned = []
+    monkeypatch.setattr(settings, "default_path", lambda: tmp_path / "hub.json")
+    monkeypatch.setattr(api_module, "connect_dcc", lambda runtime_dir: Dcc())
+    monkeypatch.setattr(api_module, "local_api", lambda: local)
+    monkeypatch.setattr(main_window, "MainWindow", Window)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warned.append(args[2]))
+    monkeypatch.setattr(QApplication, "exec", lambda self: 0)
+    assert main(["--runtime-dir", str(tmp_path)]) == 0
+    assert "opens on its own" in warned[0]
+    assert built == [local]
 
 
 def test_subproject_icons_follow_tm4(qtbot):
@@ -200,6 +427,10 @@ def test_versions_in_install_paths():
     assert version_in_path("/opt/hfs20.0.506/bin/houdinifx") == "20.0.506"
     assert version_in_path(r"D:\Blender Foundation\Blender 4.2\blender.exe") == "4.2"
     assert version_in_path("/usr/bin/blender") == ""
+    assert version_in_path(r"C:\Program Files\Maxon Cinema 4D 2023\Cinema 4D.exe") == "2023"
+    assert version_in_path("/opt/Mari7.0v1/mari") == "7.0v1"
+    # A user folder that starts like a DCC name is not a version.
+    assert version_in_path(r"C:\Users\mario2\AppData\Local\Programs\Krita\bin\krita.exe") == ""
 
 
 def test_viewer_for_file_types(tmp_path):
@@ -311,6 +542,20 @@ def test_a_project_found_at_a_new_root_replaces_its_old_entry(tmp_path):
     assert settings.selection_for("E:/archive/a") == {"node_id": "n1"}
     settings.save()
     assert HubSettings.load(tmp_path / "hub.json").project_ids == settings.project_ids
+
+
+def test_the_project_opened_most_recently_is_not_forgotten_first(tmp_path):
+    from tik_manager5_hub.settings import MAX_RECENT, _key
+
+    settings = HubSettings.load(tmp_path / "hub.json")
+    settings.remember_project("D:/jobs/daily", "daily")
+    for i in range(3 * MAX_RECENT - 1):
+        settings.remember_project(f"D:/jobs/p{i}", f"id{i}")
+        settings.remember_project("D:/jobs/daily", "daily")  # opened every day
+    settings.remember_project("D:/jobs/new", "new")  # one root too many
+    assert _key("D:/jobs/daily") in settings.project_ids
+    assert _key("D:/jobs/p0") not in settings.project_ids
+    assert settings.remember_project("E:/archive/daily", "daily") == [_key("D:/jobs/daily")]
 
 
 def test_ingest_provenance_and_the_latest_version_read_plainly():
@@ -443,3 +688,44 @@ def test_only_a_real_fork_is_called_one():
         "Saved from a publish version (Work from Publish)."
     )
     assert origin_text({}, 1, numbers) == ""
+
+
+def test_the_inventory_refresh_waits_for_a_running_scene_call(qtbot):
+    """Refresh stayed clickable during an update: its answer re-enabled every row button
+    while the DCC was still updating."""
+    from types import SimpleNamespace
+
+    from PySide6.QtWidgets import QPushButton
+
+    from tik_manager5_hub.views.inventory_dialog import InventoryDialog
+
+    jobs = []
+
+    class Background:
+        def run(self, fetch, done, failed):
+            jobs.append((fetch, done))
+
+    stale = {
+        "publish_version_id": "pv",
+        "label": "model_Model_main (Model)",
+        "known": True,
+        "number": 1,
+        "nodes": ["model_GRP"],
+        "out_of_date": True,
+        "live_number": 2,
+        "versions": [{"id": "pv", "number": 1}, {"id": "pv2", "number": 2}],
+    }
+    answer = {"ok": True, "message": "Updated.", "inputs": [stale], "updates": 1}
+    dialog = InventoryDialog(SimpleNamespace(call=lambda method, **p: answer, dcc={}), Background())
+    qtbot.addWidget(dialog)
+    dialog.show_inventory({"inputs": [stale], "updates": 1})
+    assert dialog.refresh_button.isEnabled()
+    dialog.findChild(QPushButton, "update:pv").click()
+    assert not dialog.refresh_button.isEnabled() and not dialog.update_all.isEnabled()
+    pending = len(jobs)
+    dialog.refresh_button.click()
+    assert len(jobs) == pending  # no second scene call starts
+    while jobs:
+        fetch, done = jobs.pop(0)
+        done(fetch())
+    assert dialog.refresh_button.isEnabled()

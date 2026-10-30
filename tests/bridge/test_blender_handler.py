@@ -175,6 +175,47 @@ def test_stamps_round_trip_and_ingest(bpy, tmp_path):
         handler.ingest("/x/a.obj", "x", 1)
 
 
+def test_referencing_a_linked_file_again_reuses_its_library(bpy, tmp_path):
+    """Blender gives back the collections a file already linked; linking them into the
+    scene again raised "already in collection" and the ingest failed."""
+    handler = BlenderHandler()
+    rig = str(tmp_path / "SOURCE_rig_v004.blend")
+    (library,) = handler.ingest(rig, "pub-rig", 4, mode="reference")
+    (again,) = handler.ingest(rig, "pub-rig", 4, mode="reference")
+    assert again is library
+    assert [lib for lib in bpy.data.libraries if lib.filepath == rig] == [library]
+    linked = [c for c in bpy.data.collections if c.library is library]
+    assert len(linked) == 1
+    assert bpy.context.scene.collection.children.items.count(linked[0]) == 1
+    assert library[STAMP_ID_PROP] == "pub-rig" and library[STAMP_NUMBER_PROP] == 4
+
+
+def test_unc_paths_never_reach_blender_as_blend_relative(bpy, monkeypatch):
+    """Blender reads ``//...`` as relative to the open file: a UNC path handed to it as
+    ``//server/share/...`` pointed into the work file's folder."""
+    import ntpath
+
+    from tik_bridge.handlers import blender as blender_handler
+
+    assert blender_handler._native("//nas/x/rig.blend") == "/nas/x/rig.blend"
+    assert blender_handler._native("/a/b.blend") == "/a/b.blend"
+
+    monkeypatch.setattr(blender_handler, "os", types.SimpleNamespace(name="nt", path=ntpath))
+    unc = r"\\nas\projects\show\rig_v002.blend"
+    assert blender_handler._native("//nas/projects/show/rig_v002.blend") == unc
+    library = Library("rig_v001.blend", r"\\nas\projects\show\rig_v001.blend")
+    assert BlenderHandler().replace_input(library, unc)
+    assert library.filepath == unc and library.reloads == 1
+
+    # A remap onto a UNC root: remap_path gives forward slashes, Blender gets backslashes.
+    moved = Library("tex.blend", "/mnt/projects/show/tex.blend")
+    bpy.data.libraries.append(moved)
+    monkeypatch.setattr(blender_handler, "_REMAP", {"/mnt/projects": r"\\nas\projects"})
+    assert blender_handler._remap_blend() == 1
+    assert moved.filepath == r"\\nas\projects\show\tex.blend"
+    assert moved.reloads == 1
+
+
 def test_session_over_blender_handler(bpy, project):
     handler = BlenderHandler()
     session = Session(project["engine"], handler)
@@ -199,10 +240,11 @@ def test_blender_context_label_and_addon_install(bpy, project, tmp_path, monkeyp
     import ast
 
     from tik_bridge import blender_setup
-    from tik_bridge.blender_setup import actions
+    from tik_bridge.blender_setup import actions, launch
 
     monkeypatch.setenv("TIK_PROJECT_ROOT", str(project["root"]))
     monkeypatch.setattr(actions, "_STATE", dict(actions._STATE))
+    monkeypatch.setattr(launch.ATTACH, "_engines", {})
     handler = BlenderHandler()
     assert actions.context_label(handler, refresh=True) == "Untitled scene"
     session = Session(project["engine"], handler)
@@ -219,6 +261,74 @@ def test_blender_context_label_and_addon_install(bpy, project, tmp_path, monkeyp
     paths = ast.literal_eval(assign.value)
     assert Path(paths[0], "tik_bridge").is_dir()
     assert any(isinstance(n, ast.Assign) and n.targets[0].id == "bl_info" for n in tree.body)
+
+
+def test_addon_install_writes_a_non_ascii_bridge_path_as_utf8(tmp_path, monkeypatch):
+    """Blender compiles the add-on as UTF-8: written in Windows' ANSI code page, a bridge
+    under a non-ASCII user folder failed to install or to load."""
+    import builtins
+
+    from tik_bridge import blender_setup
+
+    monkeypatch.setattr(blender_setup, "open", _ansi_open(builtins.open), raising=False)
+    bridge = "C:/Users/Jos\u00e9 \u015een/bridge"
+    path = blender_setup.install_addon(str(tmp_path / "addons"), bridge, "")
+    data = Path(path).read_bytes()
+    compile(data, path, "exec")
+    assert repr(bridge) in data.decode("utf-8")
+    enabler = blender_setup.install_enabler(str(tmp_path / "startup"))
+    compile(Path(enabler).read_bytes(), enabler, "exec")
+
+
+def _ansi_open(real_open):
+    """``open`` as on Windows, where a text file with no encoding is in the ANSI code page."""
+
+    def opener(file, mode="r", *args, **kwargs):
+        if "b" not in mode and not args and "encoding" not in kwargs:
+            kwargs["encoding"] = "cp1252"
+        return real_open(file, mode, *args, **kwargs)
+
+    return opener
+
+
+def test_blender_panel_shares_the_menu_actions_engine(bpy, project, monkeypatch):
+    from tik_bridge import hub_attach
+    from tik_bridge.blender_setup import actions, launch
+    from tik_bridge.session import EngineUnavailable
+
+    monkeypatch.setenv("TIK_PROJECT_ROOT", str(project["root"]))
+    monkeypatch.setattr(actions, "_STATE", dict(actions._STATE))
+    monkeypatch.setattr(launch.ATTACH, "_engines", {})
+    monkeypatch.setattr(launch, "_LOG", {"messages": []})
+    opened = []
+    real_open = hub_attach.open_engine
+
+    def counting_open(root):
+        opened.append(root)
+        return real_open(root)
+
+    monkeypatch.setattr(hub_attach, "open_engine", counting_open)
+    handler = BlenderHandler()
+    monkeypatch.setattr(launch.ATTACH, "handler_factory", lambda: handler)
+    assert actions.refresh(handler) == "Untitled scene"
+    assert launch.ATTACH.session().engine is actions._STATE["session"].engine
+    assert len(opened) == 1  # one full read of the project, not one each
+
+    # another machine's write (a second Engine on the same root) still shows
+    other = Session(project["engine"], handler)
+    assert other.new_work(project["category"].id, "main", "first").ok
+    assert actions.refresh(handler).startswith("anim / Animation / v001")
+    assert len(opened) == 1
+
+    def unavailable(root):
+        raise EngineUnavailable("no engine here")
+
+    monkeypatch.setattr(launch.ATTACH, "_engines", {})
+    monkeypatch.setattr(hub_attach, "open_engine", unavailable)
+    monkeypatch.setattr(actions, "_STATE", dict(actions._STATE, session=None, root=None))
+    assert actions.make_session(handler) == (None, "no engine here")
+    assert launch._LOG["messages"] == []  # the panel's line says nothing in the console
+    assert launch.ATTACH._engines == {}  # a failure is not kept
 
 
 def test_addon_registers_with_fake_bpy(bpy, monkeypatch):
@@ -256,6 +366,23 @@ def test_addon_registers_with_fake_bpy(bpy, monkeypatch):
         "Publish Scene",
     ]
     assert len(menus) == 1 and len(bpy.app.handlers.load_post) == 1
+    # The hub starts Blender on a scene; loading it must not drop the attach timer.
+    assert addon._attach_on_start in bpy.app.timers.persistent
+
+    # A load (new files too) drops the ingests held for the file before; a save keeps them.
+    from tik_bridge.blender_setup import actions
+
+    calls = []
+    monkeypatch.setattr(actions, "refresh", lambda: calls.append("refresh"))
+    monkeypatch.setattr(launch, "notify", lambda: calls.append("notify"))
+    monkeypatch.setattr(launch, "scene_replaced", lambda: calls.append("replaced"))
+    (on_save,) = bpy.app.handlers.save_post
+    on_save(None)
+    assert calls == ["refresh", "notify"]
+    calls.clear()
+    (on_load,) = bpy.app.handlers.load_post
+    on_load(None)
+    assert calls == ["replaced", "refresh", "notify"]
 
     # The operators report what the attachment said; the dialog's notes reach the action.
     ran, reports = [], []
@@ -273,6 +400,16 @@ def test_addon_registers_with_fake_bpy(bpy, monkeypatch):
 
     addon.unregister()
     assert registered == [] and menus == [] and bpy.app.handlers.load_post == []
+    assert bpy.app.handlers.save_post == []
+
+
+def test_enabler_timer_survives_loading_the_start_up_file(bpy):
+    from tik_bridge import blender_setup
+
+    enabler = {}
+    exec(blender_setup.enabler_text(), enabler)
+    enabler["register"]()
+    assert bpy.app.timers.persistent == [enabler["_enable"]]
 
 
 def test_apply_metadata_sets_fps_range_and_resolution(bpy):

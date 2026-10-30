@@ -282,6 +282,36 @@ def test_open_in_kitsu_links_come_from_the_links_alone(linked, logged_in):
     assert len(logged_in.requests) == requests  # no call to the tracker
 
 
+def test_open_in_kitsu_follows_a_moved_record_to_its_new_parent(linked, logged_in):
+    sync(linked)
+    assets = find(linked, "Assets")
+    task = linked.create_task(assets.id, "Extra", ["Modeling"])
+    category = next(iter(linked.children(task.id)))
+    assert entity_url(linked, task.id) == []  # nothing linked above it
+    sequence = find(linked, "Shots/SQ010")
+    assert entity_url(linked, sequence.id)
+    linked.move(task.id, sequence.id)
+    linked.refresh()
+    assert entity_url(linked, task.id) == entity_url(linked, sequence.id)
+    assert entity_url(linked, category.id) == entity_url(linked, sequence.id)
+
+
+def test_open_in_kitsu_takes_a_task_page_from_its_logical_parent(linked, logged_in):
+    sync(linked)
+    base = f"{logged_in.url}/productions/{logged_in.project['id']}"
+    hero = find(linked, "Assets/Character/Hero")  # linked to a Kitsu asset
+    category = next(iter(linked.children(hero.id)))  # linked to a Kitsu task
+    work = linked.create_work(category.id, "main", "maya")
+    assert f"{base}/assets/tasks/" in entity_url(linked, category.id)[0]["url"]
+    # Under a sequence now, the Kitsu task still opens from its asset's list: its parent
+    # entity is the record right above it, never the new grandparent.
+    linked.move(hero.id, find(linked, "Shots/SQ010").id)
+    linked.refresh()
+    (link,) = entity_url(linked, category.id)
+    assert f"{base}/assets/tasks/" in link["url"] and "/shots/" not in link["url"]
+    assert entity_url(linked, work.id) == [link]
+
+
 def test_flow_and_ftrack_pages():
     assert (
         flow_module.entity_url("https://s.shotgrid.autodesk.com/", "12", "task", "Task:7")

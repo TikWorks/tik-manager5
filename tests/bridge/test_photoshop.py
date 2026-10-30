@@ -139,6 +139,25 @@ def test_ping_is_answered(link):
     sock.close()
 
 
+@pytest.mark.parametrize("size", [0, 1, 3, 4, 5, 125, 126, 65535, 65536, 1 << 20])
+def test_masking_matches_rfc_6455_byte_by_byte(size):
+    payload, mask = os.urandom(size), os.urandom(4)
+    masked = photoshop_link._unmask(payload, mask)
+    assert masked == bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+    assert photoshop_link._unmask(masked, mask) == payload
+    left, right = socket.socketpair()
+    try:
+        sender = threading.Thread(
+            target=left.sendall, args=(photoshop_link.encode_frame(0x2, payload, mask=mask),)
+        )
+        sender.start()
+        assert photoshop_link.read_frame(right) == (True, 0x2, payload)
+        sender.join()
+    finally:
+        left.close()
+        right.close()
+
+
 def test_a_lost_panel_fails_the_waiting_call(link):
     sock, _status, _ = handshake(link.port, link.token)
     assert link.wait_connected(5)
@@ -167,6 +186,33 @@ def test_a_new_panel_replaces_the_old(link):
     assert link.call("info")["version"] == "27.0.0"
     first.close()
     second.close()
+
+
+def test_a_new_panel_fails_the_calls_sent_to_the_old(link):
+    sock, _status, _ = handshake(link.port, link.token)  # never answers
+    assert link.wait_connected(5)
+    errors = []
+
+    def call():
+        started = time.monotonic()
+        try:
+            link.call("layers", timeout=5)
+        except PhotoshopUnavailable as exc:
+            errors.append((str(exc), time.monotonic() - started))
+        except PhotoshopError as exc:
+            errors.append((f"timed out: {exc}", time.monotonic() - started))
+
+    thread = threading.Thread(target=call)
+    thread.start()
+    time.sleep(0.1)
+    ps = FakePhotoshop(link, version="27.0.0")
+    thread.join(5)
+    assert errors and "Open the Tik Manager panel" in errors[0][0]
+    assert errors[0][1] < 2
+    assert link.connected
+    assert link.call("info")["version"] == "27.0.0"
+    ps.close()
+    sock.close()
 
 
 def test_unmasked_client_frames_are_refused(link):
@@ -202,6 +248,24 @@ def test_inputs_live_in_the_documents_xmp():
     assert read_inputs(cleared) == {} and "CreatorTool" in cleared
     with pytest.raises(ValueError, match="no rdf:Description"):
         write_inputs("<x:xmpmeta/>", {"1": {}})
+
+
+def test_inputs_photoshop_wrote_back_as_an_attribute_are_read_and_replaced():
+    packet = (
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="r">'
+        '<rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/"'
+        ' xmlns:tik="http://tikmanager.com/ns/tm5/1.0/" xmp:CreatorTool="Adobe Photoshop 26.1"'
+        ' tik:inputs="{&quot;7&quot;: {&quot;id&quot;: &quot;a&amp;b&quot;,'
+        ' &quot;number&quot;: 3}}"/>'
+        "</rdf:RDF></x:xmpmeta>"
+    )
+    assert read_inputs(packet) == {"7": {"id": "a&b", "number": 3}}
+    rewritten = write_inputs(packet, {"9": {"id": "c"}})
+    assert rewritten.count("tik:inputs") == 2 and "tik:inputs=" not in rewritten  # one element
+    assert rewritten.count("xmlns:tik=") == 1 and 'xmp:CreatorTool="Adobe' in rewritten
+    assert read_inputs(rewritten) == {"9": {"id": "c"}}
+    cleared = write_inputs(packet, {})
+    assert "tik:inputs" not in cleared and read_inputs(cleared) == {}
 
 
 def test_image_options_follow_tm4():
@@ -286,6 +350,45 @@ def test_ingest_stamps_and_inventory(ps, tmp_path):
     assert list(handler.iter_input_stamps()) == []  # deleted by the artist
     with pytest.raises(ValueError, match="mode"):
         handler.ingest(str(texture), "pv", 1, "merge")
+
+
+def test_stamps_and_relinks_fetch_the_xmp_and_layers_once(ps, tmp_path):
+    """The XMP packet can be megabytes and listing layers costs a batchPlay per smart
+    object: a write fetches the XMP once, the inventory once in all, and a relink of a
+    layer the listing found does not list the layers again."""
+    handler = PhotoshopHandler()
+    ps.new_document()
+    layers = []
+    for name in ("a", "b", "c"):
+        layer = handler.ingest(str(tmp_path / (name + ".png")), "pv-" + name, 1, "reference")
+        handler.write_ingest_info(layer, {"mode": "reference", "role": name})
+        layers.append(layer)
+    embedded = handler.ingest(str(tmp_path / "logo.psd"), "pv-logo", 1, "import")
+    del ps.calls[:]
+    handler.write_input_stamp(layers[0], "pv-a", 2)
+    assert ps.calls == ["xmp_get", "xmp_set"]
+    del ps.calls[:]
+    found = {str(node): node for _pv, _n, node in handler.iter_input_stamps()}
+    infos = {name: handler.ingest_info(node) for name, node in found.items()}
+    assert ps.calls.count("xmp_get") == 1
+    assert infos == {
+        "a": {"mode": "reference", "role": "a"},
+        "b": {"mode": "reference", "role": "b"},
+        "c": {"mode": "reference", "role": "c"},
+        "logo": {},
+    }
+    # A write keeps the listed layer's stamp current; a bare layer still reads the XMP.
+    handler.write_ingest_info(found["b"], {"mode": "import"})
+    assert handler.ingest_info(found["b"]) == {"mode": "import"}
+    assert handler.ingest_info(Layer(found["b"].id)) == {"mode": "import"}
+    del ps.calls[:]
+    newer = str(tmp_path / "a_v002.png")
+    assert handler.replace_input(found["a"], newer)
+    assert not handler.replace_input(found["logo"], newer)  # embedded: placed again
+    assert ps.calls.count("layers") == 1  # only the embedded one is looked up
+    assert handler.replace_input(Layer(found["c"].id), newer)  # known by its id alone
+    assert not handler.replace_input(Layer(embedded.id), newer)
+    assert handler.read_input_paths().count(os.path.normpath(newer)) == 2
 
 
 def test_session_over_the_photoshop_handler(ps, project):
@@ -439,9 +542,15 @@ def test_panel_clicks_run_tm4s_actions(ps, link, monkeypatch, project):
     assert "does not know" in ps.received[0]["text"]
 
     notified = []
-    monkeypatch.setattr(host.ATTACH, "notify", lambda: notified.append(1))
-    ps.send({"type": "event", "event": "changed"})
+    monkeypatch.setattr(host.ATTACH, "notify", lambda: notified.append("notify"))
+    monkeypatch.setattr(host.ATTACH, "scene_replaced", lambda: notified.append("replaced"))
+    ps.send({"type": "event", "event": "changed"})  # a save: what the document holds stays
     assert wait_for(lambda: notified)
+    assert notified == ["notify"]
+    notified.clear()
+    ps.send({"type": "event", "event": "changed", "replaced": True})  # TM5-175
+    assert wait_for(lambda: len(notified) == 2)
+    assert notified == ["replaced", "notify"]
 
 
 def test_host_main_serves_until_idle(tmp_path, monkeypatch):
@@ -492,7 +601,7 @@ def test_install_writes_the_panel_and_its_launcher(tmp_path, platform):
     with zipfile.ZipFile(ccx) as archive:
         assert {"manifest.json", "index.html", "index.js", "tik.json"} <= set(archive.namelist())
     if platform == "win32":
-        text = launcher.read_text()
+        text = launcher.read_text(encoding="utf-16")
         assert text.startswith("' Tik Manager 5") and ", 0, False" in text
         assert '""' + python + '""' in text
     else:
@@ -501,8 +610,39 @@ def test_install_writes_the_panel_and_its_launcher(tmp_path, platform):
         assert "LSUIElement" in (launcher / "Contents" / "Info.plist").read_text()
     code = photoshop_setup.launcher_command(python, [str(BRIDGE), "/engine"])[2]
     ast.parse(code, feature_version=(3, 9))
-    removed = photoshop_setup.uninstall(str(folder))
-    assert set(removed) == {str(plugin), str(ccx), str(launcher)}
+
+
+def launcher_paths(code):
+    """What a launcher's ``-c`` code puts on ``sys.path``."""
+    tree = ast.parse(code, feature_version=(3, 9))
+    assign = next(n for n in tree.body if isinstance(n, ast.Assign))
+    return ast.literal_eval(assign.value)
+
+
+def test_an_apostrophe_in_a_path_keeps_the_windows_launcher_valid(tmp_path):
+    bridge = r"C:\Users\O'Brien\tik\bridge"
+    (launcher,) = photoshop_setup.install(
+        str(tmp_path), bridge, "/engine", python="pythonw.exe", platform="win32"
+    )[2:]
+    text = Path(launcher).read_text(encoding="utf-16")
+    code = text.split('""-c"" ""', 1)[1].split('""', 1)[0]  # the VBS keeps no double quote
+    assert launcher_paths(code) == ["C:/Users/O'Brien/tik/bridge", "/engine"]
+    assert '"' not in photoshop_setup.launcher_command("python", [bridge])[2]
+
+
+def test_a_non_ascii_path_keeps_the_windows_launcher_valid(tmp_path):
+    # Windows Script Host reads a .vbs as ANSI or UTF-16, never UTF-8.
+    python = "C:/Users/J\u00fcrgen/AppData/Local/Programs/Python/Python311/pythonw.exe"
+    bridge = "C:/Users/Jos\u00e9/tik/bridge"
+    (launcher,) = photoshop_setup.install(
+        str(tmp_path), bridge, "/engine", python=python, platform="win32"
+    )[2:]
+    raw = Path(launcher).read_bytes()
+    assert raw.startswith(b"\xff\xfe")
+    text = raw.decode("utf-16")
+    assert '""' + python + '""' in text and "\r\r\n" not in text
+    code = text.split('""-c"" ""', 1)[1].split('""', 1)[0]
+    assert launcher_paths(code) == [bridge, "/engine"]
 
 
 def test_launcher_command_starts_the_host(tmp_path):
@@ -524,6 +664,23 @@ def test_register_uses_adobes_installer_when_it_is_there(tmp_path):
     assert seen[0][0] == "upia" and seen[0][1].endswith("install") and seen[0][2] == ccx
     note = photoshop_setup.register(ccx, upia="upia", runner=lambda a: (1, "boom\nsigned?"))
     assert "could not add the panel (signed?)" in note
+
+
+def test_a_hung_or_missing_adobe_installer_is_a_note_not_a_crash(tmp_path):
+    ccx = str(tmp_path / "tik_manager5.ccx")
+
+    def hangs(args):
+        raise subprocess.TimeoutExpired(args, 300)
+
+    def gone(args):
+        raise FileNotFoundError(2, "No such file", args[0])
+
+    for runner in (hangs, gone):
+        note = photoshop_setup.register(ccx, upia="upia", runner=runner)
+        assert "could not add the panel" in note and "double-click" in note
+        assert photoshop_setup.unregister(upia="upia", runner=runner) == (
+            "Remove the panel in Creative Cloud."
+        )
 
 
 def photoshop_host(tmp_path):
@@ -675,8 +832,6 @@ def test_the_panels_javascript_over_the_real_link(link, tmp_path):
         assert "selectionModifier" not in selects[0] and "selectionModifier" in selects[1]
         handler.remove_input(logo)
         assert [layer.name for layer in handler.layers()][-1] == "plate"
-        handler.alert("Published.")
-        assert {"alert": "Published."} in panel.entries()
         with pytest.raises(PhotoshopError, match="does not know explode"):
             link.call("explode")
         with pytest.raises(PhotoshopError, match="cannot find"):
@@ -697,6 +852,32 @@ def test_the_panels_javascript_over_the_real_link(link, tmp_path):
         time.sleep(0.6)
         got.clear()
         panel.do("event select")  # the same document: a layer was selected, no change
+        panel.do("event save")
+        assert wait_for(lambda: got)
+        time.sleep(0.6)
+        assert got == [{"type": "event", "event": "changed"}]
+
+        # Another document is the open one: the held ingests are dropped (TM5-175).
+        got.clear()
+        panel.do("doc other.psd")
+        panel.do("event select")
+        assert wait_for(lambda: got)
+        assert got == [{"type": "event", "event": "changed", "replaced": True}]
+        # A new layer in the same document keeps the held ingests.
+        got.clear()
+        panel.do("event make")
+        assert wait_for(lambda: got)
+        time.sleep(0.6)
+        assert got == [{"type": "event", "event": "changed"}]
+        # A new document drops them, and a select in it afterwards does not again.
+        got.clear()
+        panel.do("doc new.psd")
+        panel.do("event make")
+        assert wait_for(lambda: got)
+        time.sleep(0.6)
+        assert got == [{"type": "event", "event": "changed", "replaced": True}]
+        got.clear()
+        panel.do("event select")
         panel.do("event save")
         assert wait_for(lambda: got)
         time.sleep(0.6)

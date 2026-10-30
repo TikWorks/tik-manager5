@@ -12,8 +12,9 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEventLoop, Qt, QTimer
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QDialog,
     QFileDialog,
@@ -131,6 +132,8 @@ class NewProjectDialog(_Dialog):
         self.adopt_folder = adopt_folder
         self.background = background
         self.created: dict[str, Any] | None = None
+        #: A tracker project's create is running in the background: the dialog stays open.
+        self.creating = False
         self.templates: list[dict[str, Any]] = []
         #: ``{tracker, label, url, project}`` when the project is made from a tracker one.
         self.tracker_source: dict[str, Any] | None = None
@@ -275,8 +278,11 @@ class NewProjectDialog(_Dialog):
         self.body.addWidget(scroll)
         self._add_studio_choice()
 
-        self.name.textChanged.connect(self.recheck)
-        self.parent_folder.textChanged.connect(self.recheck)
+        # The check stats folders on the share: once typing pauses, not on every key.
+        self._check_timer = QTimer(self, singleShot=True, interval=250)
+        self._check_timer.timeout.connect(self.recheck)
+        self.name.textChanged.connect(lambda _text: self._check_timer.start())
+        self.parent_folder.textChanged.connect(lambda _text: self._check_timer.start())
         self.ok_button.clicked.connect(self.create)
         self._load_templates()
         self.set_tracker_source(None)
@@ -378,7 +384,14 @@ class NewProjectDialog(_Dialog):
             before is not None and self.name.text() == before["project"]["name"]
         ):
             self.name.setText(project["name"])
-        for key, value in (project.get("metadata") or {}).items():
+        self._fill_from_tracker()
+
+    def _fill_from_tracker(self) -> None:
+        """Fill the empty settings boxes from the tracker project started from, if any."""
+        chosen = getattr(self, "tracker_source", None)
+        if chosen is None:
+            return
+        for key, value in (chosen["project"].get("metadata") or {}).items():
             edit = self.settings.get(key)
             if edit is not None and not edit.text().strip():
                 self.set_metadata_text(key, str(value))
@@ -434,6 +447,7 @@ class NewProjectDialog(_Dialog):
         # The template's values start in the boxes, as TM4's New Project showed them.
         for key in self.settings:
             self.set_metadata_text(key, str(metadata.get(key, "")))
+        self._fill_from_tracker()  # where the template sets nothing, as when picked first
         parents: dict[int, QTreeWidgetItem] = {}
         for row in template.get("preview", []):
             depth = int(row.get("depth", 0))
@@ -483,6 +497,9 @@ class NewProjectDialog(_Dialog):
             return {"ok": False, "problem": exc.message, "project_root": None}
 
     def recheck(self, *_args) -> None:
+        self._check_timer.stop()
+        if self.creating:
+            return  # a background create is running: OK stays off until it answers
         checked = self.check()
         if checked is None:
             self.folder.setText("Type a name and pick where it goes.")
@@ -497,6 +514,10 @@ class NewProjectDialog(_Dialog):
         self.show_problem("" if checked.get("ok") else str(checked.get("problem") or ""))
 
     def create(self) -> None:
+        if self.creating:
+            return
+        if self._check_timer.isActive():
+            self.recheck()  # what was typed last, not the check before it
         if not self.ok_button.isEnabled():
             return
         template = self.selected_template()
@@ -510,26 +531,29 @@ class NewProjectDialog(_Dialog):
             k: v for k, v in metadata.items() if v or k in ((template or {}).get("metadata") or {})
         }
         extra = {"folder": self.adopt_folder} if self.adopt_folder else {}
+        params = dict(
+            parent_folder=self.parent_folder.text().strip(),
+            name=self.name.text().strip(),
+            template=template["id"] if template else None,
+            metadata=metadata,
+            personal=self.studio is not None and not self.studio_bind.isChecked(),
+            tracker=None
+            if self.tracker_source is None
+            else {
+                "tracker": self.tracker_source["tracker"],
+                "url": self.tracker_source["url"],
+                "project_id": self.tracker_source["project"]["id"],
+                "drives_structure": self.tracker_owns.isChecked(),
+            },
+            **extra,
+        )
         self.ok_button.setEnabled(False)
+        if self.background is not None and self.tracker_source is not None:
+            self._create_in_background(params)
+            return
         self.setCursor(Qt.CursorShape.WaitCursor)
         try:
-            self.created = self.api.raw(
-                "project.create",
-                parent_folder=self.parent_folder.text().strip(),
-                name=self.name.text().strip(),
-                template=template["id"] if template else None,
-                metadata=metadata,
-                personal=self.studio is not None and not self.studio_bind.isChecked(),
-                tracker=None
-                if self.tracker_source is None
-                else {
-                    "tracker": self.tracker_source["tracker"],
-                    "url": self.tracker_source["url"],
-                    "project_id": self.tracker_source["project"]["id"],
-                    "drives_structure": self.tracker_owns.isChecked(),
-                },
-                **extra,
-            )
+            self.created = self.api.raw("project.create", **params)
         except HubError as exc:
             self.show_problem(exc.message)
             self.ok_button.setEnabled(True)
@@ -537,6 +561,53 @@ class NewProjectDialog(_Dialog):
         finally:
             self.unsetCursor()
         self.accept()
+
+    def _create_in_background(self, params: dict[str, Any]) -> None:
+        """A tracker project is synced once before ``project.create`` answers, which can
+        take long on a big show or a slow server: run it off the UI thread."""
+
+        def finish() -> None:
+            self.creating = False
+            self.cancel_button.setEnabled(True)
+            self.unsetCursor()
+
+        def done(result: dict[str, Any]) -> None:
+            finish()
+            self.created = result
+            self.accept()
+
+        def failed(exc: BaseException) -> None:
+            finish()
+            # The inputs stay editable while it runs: check what they say now, so OK and
+            # the folder match them, then keep the failure in view.
+            self.recheck()
+            self.show_problem(exc.message if isinstance(exc, HubError) else str(exc))
+
+        self.creating = True
+        self.cancel_button.setEnabled(False)
+        self.show_problem("")
+        label = self.tracker_source.get("label", self.tracker_source["tracker"])
+        self.folder.setText(f"Creating the project and syncing with {label}...")
+        self.setCursor(Qt.CursorShape.WaitCursor)
+        self.background.run(lambda: self.api.raw("project.create", **params), done, failed)
+
+    def reject(self) -> None:
+        # Cancel, Esc and the close box wait for the create: the project is being written.
+        if self.creating:
+            return
+        super().reject()
+
+    def wait_created(self, timeout_s: float = 60.0) -> bool:
+        """Process events until a background create has answered (tests and scripts).
+        True when the project was created."""
+        import time
+
+        app = QApplication.instance()
+        end = time.monotonic() + timeout_s
+        while self.creating and time.monotonic() < end:
+            app.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 20)
+            time.sleep(0.005)
+        return self.created is not None
 
 
 # Save as Template --------------------------------------------------------------------------
@@ -604,25 +675,33 @@ class ImportTM4Dialog(_Dialog):
     ``project_root`` is where the TM5 project is (the TM4 folder itself)."""
 
     POLL_MS = 150
+    #: Polls in a row that may fail (a slow read, a busy sidecar) before giving up.
+    POLL_RETRIES = 10
 
-    def __init__(self, api, folder: str = "", parent=None):
+    def __init__(self, api, folder: str = "", parent=None, background=None):
         super().__init__(parent, "Import TM4 Project", "Import")
         self.api = api
+        # The preview reads the whole TM4 project, so with a ``Background`` it runs off the
+        # UI thread; ``_preview_token`` drops an answer for an older folder or preview.
+        self.background = background
+        self._preview_token = 0
+        self.previewing = False
         self.preview_result: dict[str, Any] | None = None
         self.imported: dict[str, Any] | None = None
         self.project_root = ""
         self._job: str | None = None
+        self._poll_failures = 0
         self.setMinimumWidth(700)
         self.body.addWidget(_section("TM4 project folder"))
         row = QHBoxLayout()
         self.folder = QLineEdit(folder)
         self.folder.setPlaceholderText("The folder holding tikDatabase")
-        browse = QPushButton("Browse...")
-        browse.clicked.connect(self._browse)
+        self.browse_button = QPushButton("Browse...")
+        self.browse_button.clicked.connect(self._browse)
         self.preview_button = QPushButton("Preview")
         self.preview_button.clicked.connect(self.run_preview)
         row.addWidget(self.folder, 1)
-        row.addWidget(browse)
+        row.addWidget(self.browse_button)
         row.addWidget(self.preview_button)
         self.body.addLayout(row)
         self.body.addWidget(
@@ -669,15 +748,33 @@ class ImportTM4Dialog(_Dialog):
         self._folder_changed()
 
     def _browse(self) -> None:
+        if self._timer.isActive():
+            return  # an import is running: the folder cannot change under it
         folder = QFileDialog.getExistingDirectory(self, "TM4 project folder", self.folder.text())
         if folder:
             self.folder.setText(folder)
             self.run_preview()
 
     def _folder_changed(self, *_args) -> None:
+        self._preview_token += 1  # a preview of the old folder lands nowhere
+        if self.previewing:
+            self.summary.setText("")  # nothing is reading any more
+        self.previewing = False
         self.preview_result = None
         self.ok_button.setEnabled(False)
         self.preview_button.setEnabled(bool(self.folder.text().strip()))
+
+    def done(self, result: int) -> None:  # noqa: A003 - QDialog's name
+        self._preview_token += 1  # a preview still running lands nowhere
+        self._timer.stop()  # a closed dialog never polls in the background
+        super().done(result)
+
+    def reject(self) -> None:
+        # Cancel, Esc and the close box wait for a running import: it cannot be stopped,
+        # and closing early would lose the project it opens and its summary.
+        if self._timer.isActive():
+            return
+        super().reject()
 
     def _clear(self) -> None:
         for layout in (self.tiles, self.problem_rows):
@@ -697,15 +794,61 @@ class ImportTM4Dialog(_Dialog):
         self.problems.setVisible(False)
 
     def run_preview(self) -> bool:
-        """``tm4.preview``: what an import would bring over. True when it can import."""
+        """``tm4.preview``: what an import would bring over. True when it can import.
+
+        With a ``Background`` the preview runs off the UI thread and this returns False at
+        once; the answer fills the dialog when it comes (``wait_preview`` waits for it)."""
         self._clear()
         self.show_problem("")
-        try:
-            result = self.api.raw("tm4.preview", tm4_path=self.folder.text().strip())
-        except HubError as exc:
-            self.show_problem(exc.message)
-            self.ok_button.setEnabled(False)
-            return False
+        self._preview_token += 1
+        token, path = self._preview_token, self.folder.text().strip()
+        if self.background is None:
+            try:
+                result = self.api.raw("tm4.preview", tm4_path=path)
+            except HubError as exc:
+                return self._preview_failed(exc)
+            return self._show_preview(result)
+
+        def answered(result):
+            if token == self._preview_token:
+                self._preview_finished()
+                self._show_preview(result)
+
+        def refused(exc):
+            if token == self._preview_token:
+                self._preview_finished()
+                self._preview_failed(exc)
+
+        self.previewing = True
+        self.ok_button.setEnabled(False)
+        self.preview_button.setEnabled(False)
+        self.summary.setText("Reading the TM4 project...")
+        self.background.run(lambda: self.api.raw("tm4.preview", tm4_path=path), answered, refused)
+        return False
+
+    def _preview_finished(self) -> None:
+        self.previewing = False
+        self.summary.setText("")
+        self.preview_button.setEnabled(bool(self.folder.text().strip()))
+
+    def _preview_failed(self, exc: BaseException) -> bool:
+        self.show_problem(exc.message if isinstance(exc, HubError) else str(exc))
+        self.ok_button.setEnabled(False)
+        return False
+
+    def wait_preview(self, timeout_s: float = 60.0) -> bool:
+        """Process events until a background preview has answered (tests and scripts).
+        True when the folder can be imported."""
+        import time
+
+        app = QApplication.instance()
+        end = time.monotonic() + timeout_s
+        while self.previewing and time.monotonic() < end:
+            app.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 20)
+            time.sleep(0.005)
+        return bool(self.preview_result and self.preview_result.get("can_import"))
+
+    def _show_preview(self, result: dict[str, Any]) -> bool:
         self.preview_result = result
         to_create = result.get("to_create") or {}
         found = result.get("found") or {}
@@ -779,20 +922,30 @@ class ImportTM4Dialog(_Dialog):
         self.ok_button.setEnabled(False)
         self.preview_button.setEnabled(False)
         self.folder.setEnabled(False)
+        self.browse_button.setEnabled(False)
         self.show_problem("")
         try:
             status = self.api.raw("tm4.import", tm4_path=self.folder.text().strip())
         except HubError as exc:
             self.show_problem(exc.message)
-            self.folder.setEnabled(True)
-            self.preview_button.setEnabled(True)
+            self._import_ended()
             return
         self._job = status["job"]
+        self.cancel_button.setEnabled(False)  # the import cannot be stopped
+        self._poll_failures = 0
         self.project_root = status.get("project_root") or self.folder.text().strip()
         self.progress.show()
         self.progress_text.show()
         self._show_progress(status)
         self._timer.start()
+
+    def _import_ended(self) -> None:
+        """The import failed or the wait gave up: the folder can be changed and tried again."""
+        self._job = None
+        self.folder.setEnabled(True)
+        self.browse_button.setEnabled(True)
+        self.preview_button.setEnabled(True)
+        self.cancel_button.setEnabled(True)
 
     def _show_progress(self, status: dict[str, Any]) -> None:
         total, done = int(status.get("total") or 0), int(status.get("done") or 0)
@@ -808,9 +961,16 @@ class ImportTM4Dialog(_Dialog):
         try:
             status = self.api.raw("tm4.import_status", job=self._job)
         except HubError as exc:
+            # The job keeps running in the sidecar: one failed poll is not its end. An
+            # unknown job (InvalidParams: the sidecar restarted) is.
+            self._poll_failures += 1
+            if exc.type != "InvalidParams" and self._poll_failures < self.POLL_RETRIES:
+                return
             self._timer.stop()
             self.show_problem(exc.message)
+            self._import_ended()
             return
+        self._poll_failures = 0
         self._show_progress(status)
         if status.get("state") == "running":
             return
@@ -818,8 +978,7 @@ class ImportTM4Dialog(_Dialog):
         if status.get("state") == "failed":
             error = status.get("error") or {}
             self.show_problem(str(error.get("message") or "The import stopped."))
-            self.folder.setEnabled(True)
-            self.preview_button.setEnabled(True)
+            self._import_ended()
             return
         self.imported = status
         self.accept()

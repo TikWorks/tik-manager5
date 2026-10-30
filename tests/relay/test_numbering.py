@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import http.server
 import json
 import socket
+import threading
 
 import pytest
 
 from tik_manager5.engine import Engine, Numbering, Principal
 from tik_manager5.engine.errors import WrongKind
+from tik_manager5.relay.client import RelayClient
 from tik_manager5.relay.errors import RelayRejected, RelaySecretMissing, RelayUnreachable
 from tik_manager5.relay.local import LocalRelaySettings
 from tik_manager5.store.fs.conflicts import claim_filename
@@ -106,6 +109,40 @@ def test_a_local_claim_file_in_the_way_is_skipped(project, relay, settings):
     assert status == {"stream": work.id, "last": 2, "claimed": 1, "abandoned": 1}
 
 
+def test_a_stream_whose_chain_does_not_reach_the_project_still_uses_the_relay(
+    project, relay, settings, monkeypatch
+):
+    """A sync folder that brought a work's record before its task: the lineage stops short
+    of the project record, and the claim still goes through the relay, never claim files
+    alone."""
+    engine, work = project["engine"], project["work"]
+    _use_relay(project, relay, settings)
+    index = engine.index
+    real_lineage = index.lineage
+
+    def short(record_id):
+        return [r for r in real_lineage(record_id) if r != project["project"].id]
+
+    monkeypatch.setattr(index, "lineage", short)
+    assert Numbering.project_of(index, work.id) == project["project"].id
+    claim = engine.ctx.claim_next(work.id, "token", ARDA.id)
+    assert _claim_doc(project["root"], work.id, claim.number)["extra"]["relay"] == "issued"
+
+
+def test_project_of_is_none_only_without_a_project_record():
+    class Empty:
+        def lineage(self, record_id):
+            return [record_id]
+
+        def find(self, record_id):
+            return None
+
+        def records(self, kind=None):
+            return []
+
+    assert Numbering.project_of(Empty(), "w1") is None
+
+
 def test_unreachable_relay_fails_clearly_and_writes_nothing(project, relay, settings):
     engine, work = project["engine"], project["work"]
     _use_relay(project, relay, settings)
@@ -118,6 +155,54 @@ def test_unreachable_relay_fails_clearly_and_writes_nothing(project, relay, sett
     assert engine.store.highest_claimed(work.id) == 0  # no silent fallback to claim files
     assert not (project["root"] / "anim").exists()  # and no scene file
     assert engine.relay_status().state == "unreachable"
+
+
+@pytest.fixture
+def foreign_json():
+    """Something at the relay's address that answers every POST 200 with a JSON object that
+    is not a relay's answer; set ``reply`` to choose the object."""
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        reply: dict = {}
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            raw = json.dumps(Handler.reply).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield Handler, f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize(
+    "reply", [{}, {"number": None}, {"number": "x"}, {"number": True}, {"number": 0}]
+)
+def test_a_json_reply_without_a_number_is_not_a_relay(
+    project, relay, settings, foreign_json, reply
+):
+    handler, url = foreign_json
+    handler.reply = reply
+    with pytest.raises(RelayUnreachable, match="not like a Tik relay"):
+        RelayClient(url, "p", "s", retries=0).claim("s", "tok")
+    engine, work = project["engine"], project["work"]
+    _use_relay(project, relay, settings)
+    engine.set_relay(project["project"].id, url)
+    with pytest.raises(RelayUnreachable, match="could not get a version number"):
+        engine.new_work_version(work.id, FakeSceneHandler())
+    assert engine.store.highest_claimed(work.id) == 0
 
 
 def test_offline_mode_claims_with_files_and_the_relay_catches_up(project, relay, settings):
@@ -199,7 +284,5 @@ def test_settings_file_and_environment(tmp_path):
         assert path.stat().st_mode & 0o077 == 0  # only its user can read the secret
     env = LocalRelaySettings(path, env={"TIK_RELAY_SECRET": "farm", "TIK_RELAY_OFFLINE": "1"})
     assert env.for_project("other") == type(env.for_project("other"))("farm", True)
-    settings.forget("p")
-    assert settings.for_project("p").secret is None
     path.write_text("not json", encoding="utf-8")
     assert settings.for_project("p").secret is None  # a broken file is ignored, not fatal

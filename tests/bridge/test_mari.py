@@ -145,8 +145,9 @@ def test_ingest_stamps_and_geometry_versions(mari, tmp_path):
     newer = tmp_path / "body_v002.abc"
     assert handler.replace_input(node, str(newer))
     geo = mari.current.geos[0]
-    assert geo.versionNames() == ["body_v001", "body_v002"]
-    assert geo.currentVersion().name == "body_v002"
+    folder = tmp_path.name
+    assert geo.versionNames() == ["body_v001", "body_v002_" + folder]
+    assert geo.currentVersion().name == "body_v002_" + folder
     assert handler.read_input_paths()[0] == str(newer)
     assert not handler.replace_input(image, str(newer))
     handler.select_nodes([added])
@@ -168,6 +169,30 @@ def test_ingest_stamps_and_geometry_versions(mari, tmp_path):
         handler.ingest(str(mesh), "pv", 1, "merge")
     mari.current.meta["tik_inputs"] = "not json"
     assert handler._inputs() == {}
+
+
+def test_replace_input_adds_a_version_per_publish_version(mari, tmp_path):
+    """Every publish version keeps the same file name in its own v<NNN> folder: each one
+    becomes its own geometry version, and a LIVE folder adds a fresh one every time."""
+    handler = MariHandler()
+    meshes = []
+    for folder in ("v001", "v002", "v003", "LIVE"):
+        (tmp_path / folder).mkdir()
+        meshes.append(tmp_path / folder / "chair.obj")
+        meshes[-1].write_text("obj")
+    node = handler.ingest(str(meshes[0]), "pv-chair", 1)
+    geo = mari.current.geos[0]
+    assert handler.replace_input(node, str(meshes[1]))
+    assert handler.replace_input(node, str(meshes[2]))
+    assert handler.read_input_paths() == [str(meshes[2])]
+    assert handler.replace_input(node, str(meshes[1]))  # back to v002: reused
+    assert handler.read_input_paths() == [str(meshes[1])]
+    assert geo.versionNames() == ["chair", "chair_v002", "chair_v003"]
+    assert handler.replace_input(node, str(meshes[3]))
+    assert handler.replace_input(node, str(meshes[3]))
+    assert geo.versionNames()[3:] == ["chair_LIVE", "chair_LIVE_2"]
+    assert geo.currentVersion().name == "chair_LIVE_2"
+    assert handler.read_input_paths() == [str(meshes[3])]
 
 
 def test_stamps_travel_with_the_backup(mari, tmp_path):
@@ -331,9 +356,14 @@ def test_menu_and_signals(mari, monkeypatch):
     monkeypatch.setattr(launch.ATTACH, "run_action", lambda *a: 1 / 0)
     menu.run("new_version")  # the error is printed, Mari goes on
     notified = []
-    monkeypatch.setattr(launch.ATTACH, "notify", lambda: notified.append(1))
-    mari.connections[1][1]()
-    assert notified == [1]
+    monkeypatch.setattr(launch.ATTACH, "notify", lambda: notified.append("notify"))
+    monkeypatch.setattr(launch.ATTACH, "scene_replaced", lambda: notified.append("replaced"))
+    mari.connections[1][1]()  # saved: what the project holds stays
+    assert notified == ["notify"]
+    notified.clear()
+    mari.connections[0][1]()  # opened: the held ingests are dropped (TM5-175)
+    mari.connections[2][1]()  # closed
+    assert notified == ["replaced", "notify", "replaced", "notify"]
 
 
 def test_new_version_from_the_menu(mari, project, tmp_path, monkeypatch, hubs):
@@ -356,10 +386,6 @@ def test_install_writes_the_script(tmp_path):
     text = Path(path).read_text()
     ast.parse(text, feature_version=(3, 9))
     assert repr(str(BRIDGE).replace("\\", "/")) in text and "_tik_menu.install()" in text
-    assert mari_setup.uninstall(str(scripts)) == [path]
-    other = scripts / "tik_manager5.py"
-    other.write_text("# mine\n")
-    assert mari_setup.uninstall(str(scripts)) == [] and other.is_file()
 
 
 def test_detect_and_install_mari(tmp_path):
@@ -377,6 +403,10 @@ def test_detect_and_install_mari(tmp_path):
     assert is_installed(host, found)
     removed = uninstall(host, ["mari"], [found], BRIDGE)
     assert [a.status for a in removed] == ["removed"] and not is_installed(host, found)
+    other = home / "Documents" / "Mari" / "Scripts" / "tik_manager5.py"
+    other.write_text("# mine\n")  # never removes a file it did not write
+    assert [a.status for a in uninstall(host, ["mari"], [found], BRIDGE)] == ["not installed"]
+    assert other.is_file()
 
 
 def test_hub_knows_mari_files():

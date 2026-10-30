@@ -55,13 +55,24 @@ def _users(blocks) -> list:
     cache."""
     from tik_bridge.handlers.blender import cache_files
 
+    blocks = set(blocks)
+    # A material shared by many objects has its node tree walked once.
+    by_material = {}
+
+    def material_uses(material) -> bool:
+        if material not in by_material:
+            tree = getattr(material, "node_tree", None)
+            by_material[material] = any(
+                getattr(n, "image", None) in blocks for n in getattr(tree, "nodes", ())
+            )
+        return by_material[material]
+
     names = []
     for obj in _blender._layer_objects():
-        used = list(cache_files([obj]))
-        for slot in getattr(obj, "material_slots", ()):
-            tree = getattr(getattr(slot, "material", None), "node_tree", None)
-            used.extend(getattr(n, "image", None) for n in getattr(tree, "nodes", ()))
-        if any(u is not None and u in blocks for u in used):
+        if any(c in blocks for c in cache_files([obj])) or any(
+            material_uses(getattr(slot, "material", None))
+            for slot in getattr(obj, "material_slots", ())
+        ):
             names.append(obj.name)
     return names
 

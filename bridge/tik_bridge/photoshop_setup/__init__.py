@@ -40,7 +40,6 @@ __all__ = [
     "install",
     "launcher_command",
     "register",
-    "uninstall",
     "unregister",
 ]
 
@@ -88,9 +87,15 @@ def _host_python(python: Optional[str], windows: bool) -> str:
     return python
 
 
+def _py_literal(path: str) -> str:
+    """``path`` as a single quoted Python literal with ``/`` separators. It never holds a
+    double quote, which the Windows launcher could not keep (``O'Brien`` stays valid)."""
+    return "'%s'" % str(path).replace("\\", "/").replace("'", "\\'")
+
+
 def launcher_command(python: str, paths: Sequence[str]) -> List[str]:
     """``python -c ...``: put the bridge (and engine) on ``sys.path``, run the host."""
-    listed = ", ".join(repr(str(p).replace("\\", "/")) for p in paths)
+    listed = ", ".join(_py_literal(p) for p in paths)
     code = (
         "import sys; sys.path[:0] = [%s]; "
         "from tik_bridge.photoshop_setup import host; sys.exit(host.main())" % listed
@@ -108,6 +113,14 @@ def _vbs_text(command: Sequence[str]) -> str:
             "",
         ]
     )
+
+
+def _write_vbs(path: str, command: Sequence[str]) -> None:
+    """Write :func:`_vbs_text` to ``path`` as UTF-16 with a BOM. Windows Script Host reads
+    a ``.vbs`` in the ANSI code page or as UTF-16, never as UTF-8, so a non-ASCII Python or
+    bridge path (a user folder with an accent) would otherwise start nothing."""
+    with open(path, "w", encoding="utf-16", newline="") as handle:
+        handle.write(_vbs_text(command))
 
 
 def _write_mac_app(folder: str, command: Sequence[str]) -> str:
@@ -161,8 +174,7 @@ def install(
     command = launcher_command(_host_python(python, windows), paths)
     if windows:
         launcher = os.path.join(folder, WINDOWS_LAUNCHER)
-        with open(launcher, "w", encoding="utf-8") as handle:
-            handle.write(_vbs_text(command))
+        _write_vbs(launcher, command)
     else:
         launcher = _write_mac_app(folder, command)
     link = link_file or photoshop_link.link_path()
@@ -182,21 +194,6 @@ def install(
         for name in sorted(os.listdir(plugin)):
             archive.write(os.path.join(plugin, name), name)
     return [plugin, ccx, launcher]
-
-
-def uninstall(folder: Optional[str] = None) -> List[str]:
-    """Remove what :func:`install` wrote; return what was removed."""
-    folder = folder or default_folder()
-    removed = []
-    for name in ("plugin", CCX_FILE, WINDOWS_LAUNCHER, MAC_LAUNCHER):
-        path = os.path.join(folder, name)
-        if os.path.isdir(path):
-            shutil.rmtree(path)
-            removed.append(path)
-        elif os.path.isfile(path):
-            os.remove(path)
-            removed.append(path)
-    return removed
 
 
 def find_upia(platform: Optional[str] = None) -> Optional[str]:
@@ -223,7 +220,12 @@ def _upia(verb: str, target: str, upia: Optional[str], runner: Optional[Runner])
     if upia is None:
         return None
     flag = ("/" if sys.platform.startswith("win") else "--") + verb
-    return (runner or _run)([upia, flag, target])
+    try:
+        return (runner or _run)([upia, flag, target])
+    except (OSError, subprocess.SubprocessError) as exc:
+        # UPIA hangs while Creative Cloud updates or is signed out (TimeoutExpired); a
+        # failure here must not stop the install of the DCCs after Photoshop
+        return 1, str(exc) or exc.__class__.__name__
 
 
 def register(ccx: str, upia: Optional[str] = None, runner: Optional[Runner] = None) -> str:

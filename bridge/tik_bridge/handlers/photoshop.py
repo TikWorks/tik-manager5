@@ -3,8 +3,8 @@
 Nothing here runs inside Photoshop: the handler lives in Tik Manager's own Python
 (``tik_bridge.photoshop_setup.host``) and asks the UXP panel to do each scene step. The
 panel's side is a handful of generic calls (``info``, ``save``, ``open``, ``thumbnail``,
-``place``, ``layers``, ``select``, ``delete``, ``relink``, ``xmp_get``, ``xmp_set``,
-``alert``); what to save and with which options is decided here, so it is tested here.
+``place``, ``layers``, ``select``, ``delete``, ``relink``, ``xmp_get`` and ``xmp_set``);
+what to save and with which options is decided here, so it is tested here.
 
 Ingest places a published image or document as a smart object, linked (Reference: the
 scene inventory relinks it in place to a new version) or embedded (Import). The input
@@ -20,6 +20,7 @@ Python 3.9 syntax.
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import re
@@ -31,6 +32,7 @@ from tik_bridge import photoshop_link
 from tik_bridge.handlers.base import DccHandler
 
 __all__ = [
+    "DOCUMENT_EXTENSIONS",
     "IMAGE_EXTENSIONS",
     "Layer",
     "PhotoshopHandler",
@@ -41,11 +43,13 @@ __all__ = [
 
 #: What the Image extract and ingest handle.
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".tga", ".exr", ".bmp")
-#: Documents Photoshop saves (and the Source ingest places).
+#: Documents Photoshop saves (the Source extract writes and the Source ingest places).
 DOCUMENT_EXTENSIONS = (".psd", ".psb")
 
 TIK_NS = "http://tikmanager.com/ns/tm5/1.0/"
 _INPUTS = re.compile(r"<tik:inputs>(.*?)</tik:inputs>", re.DOTALL)
+#: Photoshop serializes a simple property as an attribute of rdf:Description.
+_INPUTS_ATTR = re.compile(r"""\s+tik:inputs\s*=\s*(["'])(.*?)\1""", re.DOTALL)
 _DESCRIPTION = re.compile(r"<rdf:Description\b([^>]*?)(/?)>", re.DOTALL)
 _EMPTY_XMP = (
     '<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>\n'
@@ -64,10 +68,15 @@ _EMPTY_XMP = (
 def read_inputs(xmp: Optional[str]) -> Dict[str, Dict[str, Any]]:
     """``{layer id: {"id", "number", "ingest"}}`` from a document's XMP."""
     found = _INPUTS.search(xmp or "")
-    if not found:
-        return {}
+    if found:
+        value = unescape(found.group(1))
+    else:
+        found = _INPUTS_ATTR.search(xmp or "")
+        if not found:
+            return {}
+        value = html.unescape(found.group(2))
     try:
-        inputs = json.loads(unescape(found.group(1)))
+        inputs = json.loads(value)
     except ValueError:
         return {}
     return inputs if isinstance(inputs, dict) else {}
@@ -75,7 +84,10 @@ def read_inputs(xmp: Optional[str]) -> Dict[str, Dict[str, Any]]:
 
 def write_inputs(xmp: Optional[str], inputs: Mapping[str, Any]) -> str:
     """``xmp`` with its ``tik:inputs`` replaced (added when missing, removed when empty)."""
-    text = _INPUTS.sub("", xmp or "") if xmp and xmp.strip() else _EMPTY_XMP
+    if xmp and xmp.strip():
+        text = _INPUTS_ATTR.sub("", _INPUTS.sub("", xmp))
+    else:
+        text = _EMPTY_XMP
     if not inputs:
         return text
     found = _DESCRIPTION.search(text)
@@ -159,6 +171,8 @@ class Layer:
         #: The file a linked smart object reads ("" for any other layer).
         self.link = link
         self.missing = bool(missing)
+        #: Its input stamp, as the listing that yielded it read it (``None``: not read).
+        self.stamp = None  # type: Optional[Dict[str, Any]]
 
     @classmethod
     def from_json(cls, data: Mapping[str, Any]) -> "Layer":
@@ -188,7 +202,7 @@ class PhotoshopHandler(DccHandler):
     process serves."""
 
     name = "photoshop"
-    formats = [".psd", ".psb"]
+    formats = list(DOCUMENT_EXTENSIONS)
     #: What it does (TM5-155; tests/bridge/test_capabilities.py keeps it true).
     CAPABILITIES = frozenset({"thumbnail", "ingest", "resolution"})
     thumbnails_enabled = True
@@ -282,11 +296,18 @@ class PhotoshopHandler(DccHandler):
         """Every layer of the active document, groups' layers included."""
         return [Layer.from_json(item) for item in self.call("layers") or []]
 
-    def _inputs(self) -> Dict[str, Dict[str, Any]]:
-        return read_inputs(self.call("xmp_get"))
+    def _read(self) -> Tuple[str, Dict[str, Dict[str, Any]]]:
+        """The document's XMP and the stamps in it, from one fetch (the packet can be
+        megabytes)."""
+        xmp = self.call("xmp_get")
+        return xmp, read_inputs(xmp)
 
-    def _set_inputs(self, inputs: Mapping[str, Any]) -> None:
-        self.call("xmp_set", xmp=write_inputs(self.call("xmp_get"), inputs))
+    def _inputs(self) -> Dict[str, Dict[str, Any]]:
+        return self._read()[1]
+
+    def _set_inputs(self, inputs: Mapping[str, Any], xmp: str) -> None:
+        """Write ``inputs`` into ``xmp``, the packet :meth:`_read` just returned."""
+        self.call("xmp_set", xmp=write_inputs(xmp, inputs))
 
     def iter_input_stamps(self):
         try:
@@ -301,24 +322,34 @@ class PhotoshopHandler(DccHandler):
         for layer in layers:  # document order; stamps of deleted layers are skipped
             stamp = inputs.get(str(layer.id)) or {}
             if stamp.get("id"):
+                layer.stamp = stamp
                 yield str(stamp["id"]), _int(stamp.get("number")), layer
 
     def write_input_stamp(self, node, publish_version_id: str, number: int) -> None:
-        inputs = self._inputs()
+        xmp, inputs = self._read()
         stamp = dict(inputs.get(str(node.id)) or {})
         stamp.update(id=str(publish_version_id), number=int(number))
         inputs[str(node.id)] = stamp
-        self._set_inputs(inputs)
+        self._set_inputs(inputs, xmp)
+        if isinstance(node, Layer):
+            node.stamp = stamp
 
     def write_ingest_info(self, node, info: Mapping[str, Any]) -> None:
-        inputs = self._inputs()
+        xmp, inputs = self._read()
         stamp = dict(inputs.get(str(node.id)) or {})
         stamp["ingest"] = dict(info)
         inputs[str(node.id)] = stamp
-        self._set_inputs(inputs)
+        self._set_inputs(inputs, xmp)
+        if isinstance(node, Layer):
+            node.stamp = stamp
 
     def ingest_info(self, node) -> dict:
-        info = (self._inputs().get(str(node.id)) or {}).get("ingest")
+        # A layer from iter_input_stamps carries the stamp that listing read: the
+        # inventory asks for every layer's, and each fetch is the whole XMP packet.
+        stamp = getattr(node, "stamp", None)
+        if not isinstance(stamp, dict):
+            stamp = self._inputs().get(str(node.id)) or {}
+        info = stamp.get("ingest")
         return dict(info) if isinstance(info, dict) else {}
 
     def read_input_paths(self) -> List[str]:
@@ -333,16 +364,19 @@ class PhotoshopHandler(DccHandler):
 
     def remove_input(self, node) -> None:
         self.call("delete", ids=[node.id])
-        inputs = self._inputs()
+        xmp, inputs = self._read()
         if inputs.pop(str(node.id), None) is not None:
-            self._set_inputs(inputs)
+            self._set_inputs(inputs, xmp)
 
     def replace_input(self, node, abs_path: str) -> bool:
         """Relink a linked smart object to ``abs_path`` (its transforms and masks stay).
         An embedded one cannot be repathed: the inventory places the new version again."""
-        current = next((layer for layer in self.layers() if layer.id == node.id), None)
-        if current is None or not current.link:
-            return False
+        if not getattr(node, "link", ""):
+            # The node's link comes from the listing that found it (iter_input_stamps, in
+            # the same request); only a layer known by its id alone is looked up.
+            current = next((layer for layer in self.layers() if layer.id == node.id), None)
+            if current is None or not current.link:
+                return False
         self.call("relink", id=node.id, path=os.fspath(abs_path))
         return True
 
@@ -365,9 +399,6 @@ class PhotoshopHandler(DccHandler):
         layer = self.place(abs_path, linked=mode == "reference")
         self.write_input_stamp(layer, publish_version_id, number)
         return layer
-
-    def alert(self, message: str) -> None:
-        self.call("alert", text=message)
 
 
 def _int(value: Any) -> int:

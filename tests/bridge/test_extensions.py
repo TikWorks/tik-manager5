@@ -11,7 +11,7 @@ import pytest
 from tik_bridge import extensions
 from tik_bridge.dcc_host import DccHost
 from tik_bridge.handlers.base import FrameRanges
-from tik_bridge.session import Session
+from tik_bridge.session import ActionResult, Session
 from tik_manager5.plugins import Extension, ExtensionContext, PluginRegistry
 from tik_manager5.plugins.folders import load_plugin_folders, plugin_folders
 from tik_manager5.sidecar.client import SidecarClient
@@ -173,6 +173,57 @@ def test_the_tools_menu_lists_builtin_and_studio_tools_for_this_dcc(project, stu
     assert not {e["name"]: e for e in plain["extensions"]}["apply_project_settings"]["enabled"]
 
 
+TOUCHY_TOOLS = """
+from tik_manager5.plugins import Extension
+
+
+def touch(context):
+    seen = "touched" in context.metadata or context.metadata["look"]["seen"]
+    context.metadata["touched"] = True
+    context.metadata["look"]["seen"] = True
+    return "saw another tool's change" if seen else ""
+
+
+class TouchyOne(Extension):
+    name = "touchy_one"
+    label = "Touchy One"
+    dcc = "maya"
+    available = staticmethod(touch)
+
+    def run(self, context):
+        return "ok"
+
+
+class TouchyTwo(TouchyOne):
+    name = "touchy_two"
+    label = "Touchy Two"
+"""
+
+
+def test_the_tools_menu_reads_the_scene_metadata_and_settings_once(project, studio, monkeypatch):
+    """One listing reads the open work's metadata and the plugin settings once for all of
+    its tools, and each tool still gets a metadata of its own to change."""
+    (studio / "plugins" / "maya" / "extension" / "touchy.py").write_text(TOUCHY_TOOLS)
+    session = _session(project, ToolHandler())
+    assert session.new_work(project["category"].id, "main").ok
+    project["engine"].set_metadata(project["shot"].id, "look", {"grade": "warm", "seen": False})
+    project["engine"].set_setting("plugins", "count_nodes", {"suffix": "joints"})
+    calls = {"metadata": 0, "plugin_layers": 0}
+    for name in calls:
+        real = getattr(session, name)
+
+        def counted(*args, _name=name, _real=real):
+            calls[_name] += 1
+            return _real(*args)
+
+        monkeypatch.setattr(session, name, counted)
+    listed = extensions.list_extensions(session)
+    rows = {e["name"]: e for e in listed["extensions"]}
+    assert len(rows) > 3 and calls == {"metadata": 1, "plugin_layers": 1}
+    assert rows["touchy_one"]["enabled"] and rows["touchy_two"]["enabled"]
+    assert rows["set_fps"]["enabled"] and rows["count_nodes"]["enabled"]
+
+
 def test_apply_project_settings_previews_then_sets_handles_and_rolls(project):
     handler = ToolHandler()
     session = _session(project, handler)
@@ -245,7 +296,9 @@ def test_mayas_reload_all_references_skips_unloaded_ones(monkeypatch):
         ls=lambda type=None: {"reference": ["heroRN", "camRN", "sharedReferenceNode"]}.get(
             type, ["cacheShape"] if type == "gpuCache" else []
         ),
-        referenceQuery=lambda node, isLoaded=True: node != "camRN",
+        referenceQuery=lambda node, isLoaded=False, isNodeReferenced=False: (
+            False if isNodeReferenced else node != "camRN"
+        ),
         file=lambda loadReference=None: calls.append(("load", loadReference)),
         gpuCache=lambda nodes, edit=True, refresh=True: calls.append(("gpu", tuple(nodes))),
     )
@@ -260,6 +313,66 @@ def test_mayas_reload_all_references_skips_unloaded_ones(monkeypatch):
     info = registry.get("extension", "reload_references", "maya")
     tool = info.plugin()
     assert tool.available(ExtensionContext()) == ""
+    assert tool.run(ExtensionContext()) == "Reloaded 1 reference and 1 GPU cache."
+    assert calls == [("gpu", ("cacheShape",)), ("load", "heroRN")]
+
+
+def test_mayas_reload_all_references_without_the_gpucache_plugin(monkeypatch):
+    calls = []
+    references = []
+
+    def ls(type=None):  # as Maya: gpuCache is unknown while its plug-in is not loaded
+        if type == "gpuCache":
+            raise RuntimeError("Unknown object type: gpuCache")
+        return list(references) if type == "reference" else []
+
+    cmds = types.SimpleNamespace(
+        ls=ls,
+        referenceQuery=lambda node, isLoaded=False, isNodeReferenced=False: not isNodeReferenced,
+        file=lambda loadReference=None: calls.append(("load", loadReference)),
+    )
+    maya = types.ModuleType("maya")
+    maya.cmds = cmds
+    monkeypatch.setitem(sys.modules, "maya", maya)
+    monkeypatch.setitem(sys.modules, "maya.cmds", cmds)
+    from tik_bridge.plugins import builtin_folders
+
+    registry = PluginRegistry()
+    load_plugin_folders(registry, builtin_folders("maya"), "maya")
+    tool = registry.get("extension", "reload_references", "maya").plugin()
+    assert tool.available(ExtensionContext()) == "The scene has no references or GPU caches."
+    references.append("heroRN")
+    assert tool.available(ExtensionContext()) == ""
+    assert tool.run(ExtensionContext()) == "Reloaded 1 reference."
+    assert calls == [("load", "heroRN")]
+
+
+def test_mayas_reload_all_references_leaves_nested_ones_to_their_parent(monkeypatch):
+    calls = []
+    nested = {"hero:modelRN"}
+
+    def reference_query(node, isLoaded=False, isNodeReferenced=False):
+        return node in nested if isNodeReferenced else True
+
+    cmds = types.SimpleNamespace(
+        ls=lambda type=None: {
+            "reference": ["heroRN", "hero:modelRN", "sharedReferenceNode"],
+            "gpuCache": ["cacheShape"],
+        }.get(type, []),
+        referenceQuery=reference_query,
+        file=lambda loadReference=None: calls.append(("load", loadReference)),
+        gpuCache=lambda nodes, edit=True, refresh=True: calls.append(("gpu", tuple(nodes))),
+    )
+    maya = types.ModuleType("maya")
+    maya.cmds = cmds
+    monkeypatch.setitem(sys.modules, "maya", maya)
+    monkeypatch.setitem(sys.modules, "maya.cmds", cmds)
+    from tik_bridge.plugins import builtin_folders
+
+    registry = PluginRegistry()
+    load_plugin_folders(registry, builtin_folders("maya"), "maya")
+    tool = registry.get("extension", "reload_references", "maya").plugin()
+    # Reloading heroRN reloads the model inside it: it is not read a second time.
     assert tool.run(ExtensionContext()) == "Reloaded 1 reference and 1 GPU cache."
     assert calls == [("gpu", ("cacheShape",)), ("load", "heroRN")]
 
@@ -294,3 +407,42 @@ def test_the_hub_lists_and_runs_tools_through_the_dcc(tmp_path, project, studio)
         assert reloaded["ok"] and handler.reloaded == ["heroRN"]
     finally:
         host.stop()
+
+
+def test_update_all_inputs_leaves_out_inputs_the_scene_no_longer_stamps(project, monkeypatch):
+    """A tracked input whose stamp is gone (merged or deleted, TM5-175) has nothing to
+    update: the tool neither offers nor tries it."""
+    session = _session(project, ToolHandler())
+    entries = [
+        {
+            "publish_version_id": "pv1",
+            "number": 1,
+            "live_number": 2,
+            "label": "model",
+            "out_of_date": True,
+            "in_scene": False,
+        },
+    ]
+    monkeypatch.setattr(session, "inventory", lambda: list(entries))
+    tried = []
+
+    def update_input(pv_id):
+        tried.append(pv_id)
+        return ActionResult("update", True, "Updated.")
+
+    monkeypatch.setattr(session, "update_input", update_input)
+    rows = {e["name"]: e for e in extensions.list_extensions(session)["extensions"]}
+    assert rows["update_all_inputs"]["reason"] == "Every input is up to date."
+    entries.append(
+        {
+            "publish_version_id": "pv2",
+            "number": 3,
+            "live_number": 5,
+            "label": "rig",
+            "out_of_date": True,
+            "in_scene": True,
+        }
+    )
+    done = extensions.run_extension(session, "update_all_inputs")
+    assert done.ok and done.message == "Updated 1 input."
+    assert tried == ["pv2"]

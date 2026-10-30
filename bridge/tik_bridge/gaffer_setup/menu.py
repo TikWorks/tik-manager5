@@ -27,14 +27,27 @@ def run(name: str, application, menu) -> None:
         print("Tik Manager: %s failed: %s" % (name, exc))
 
 
+def _scene_replaced() -> None:
+    """The ingests held for the script before never came into this one (TM5-175). A
+    script saved under a new name holds none under its new name either."""
+    launch.scene_replaced()
+    launch.notify()
+
+
 def watch(script) -> None:
     """Notify the hub when ``script`` is saved under a new name or loaded."""
 
     def plug_set(plug):
         if plug.getName() == "fileName":
-            launch.notify()
+            _scene_replaced()
 
     script.plugSetSignal().connect(plug_set, scoped=False)
+
+
+def _script_added(child) -> None:
+    """A new script window: watch it; it is a new, untitled script."""
+    watch(child)
+    _scene_replaced()
 
 
 def install(application) -> None:
@@ -49,6 +62,6 @@ def install(application) -> None:
     scripts = application.root()["scripts"]
     for script in scripts.children():
         watch(script)
-    scripts.childAddedSignal().connect(lambda _parent, child: watch(child), scoped=False)
+    scripts.childAddedSignal().connect(lambda _parent, child: _script_added(child), scoped=False)
     # Launched from the hub (TM5-174): serve it, so it attaches to this Gaffer on its own.
     launch.ATTACH.attach_on_start()

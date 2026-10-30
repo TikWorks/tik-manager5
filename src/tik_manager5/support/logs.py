@@ -5,7 +5,10 @@ process writes its own file in the user's Tik folder, beside the local cache
 (``%LOCALAPPDATA%\\Tik\\logs`` on Windows, ``~/Library/Caches/Tik/logs`` on macOS,
 ``~/.cache/tik/logs`` elsewhere; ``TIK_LOG_DIR`` overrides it): ``hub.jsonl``,
 ``sidecar.jsonl`` and one per DCC (``maya.jsonl``, ``houdini.jsonl``...), so DCCs never
-fight over one file. A file is rotated at 2 MB and five old ones are kept.
+fight over one file. A file is rotated at 2 MB and five old ones are kept. Two processes
+of one kind (two Maya sessions) share their file, told apart by ``session`` and ``pid``;
+while the other one holds it open (Windows refuses the rename), rotation waits and is
+tried again a minute later, and lines keep going to the current file.
 
 Each line is one JSON object::
 
@@ -30,13 +33,13 @@ import logging.handlers
 import os
 import re
 import sys
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 __all__ = [
-    "LEVELS",
     "LOG_DIR_ENV",
     "LOGGERS",
     "SESSION_ID",
@@ -55,14 +58,14 @@ __all__ = [
 ]
 
 LOG_DIR_ENV = "TIK_LOG_DIR"
-#: The ``general.log_level`` choices.
-LEVELS = ("debug", "info", "warning", "error")
 #: The loggers that write to the file; never the root logger.
 LOGGERS = ("tik_manager5", "tik_manager5_hub", "tik_bridge")
 #: This process's run, on every line.
 SESSION_ID = uuid.uuid4().hex[:12]
 MAX_BYTES = 2_000_000
 BACKUPS = 5
+#: Seconds before a rotation another process blocked is tried again.
+ROTATE_RETRY = 60.0
 _SAFE = re.compile(r"[^a-z0-9_-]")
 _STATE: dict[str, Any] = {"handler": None, "process": "", "file": None}
 
@@ -116,6 +119,78 @@ class JsonLinesFormatter(logging.Formatter):
         return json.dumps(out, default=str, ensure_ascii=False)
 
 
+class _SharedRotatingFileHandler(logging.handlers.RotatingFileHandler):
+    """A rotating file that another process of the same kind may hold open.
+
+    On Windows the rename fails while it does. The stock handler then drops the record,
+    prints a traceback and tries again on every later record, so every line was lost.
+    Here the file is moved aside first, before the old ones are shifted (so a refused
+    rotation costs no old file); when that is refused, lines keep going to the current
+    file and rotation is tried again after ``ROTATE_RETRY`` seconds. When shifting the
+    old files is refused after the move, the moved file stays as ``<file>.rotating``
+    and the next attempt finishes that rotation first, so its lines are never lost.
+    Another process's ``.rotating`` is left alone unless it is older than
+    ``ROTATE_RETRY`` (abandoned), so two processes never shift the old files twice.
+    """
+
+    _retry_at = 0.0
+    _pending = False  # this process left "<file>.rotating" behind
+
+    def shouldRollover(self, record: logging.LogRecord) -> bool:
+        if time.monotonic() < self._retry_at:
+            return False
+        return bool(super().shouldRollover(record))
+
+    def doRollover(self) -> None:
+        if self.backupCount <= 0:
+            super().doRollover()
+            return
+        if self.stream:
+            self.stream.close()
+            self.stream = None  # reopened by the next record
+        moving = self.baseFilename + ".rotating"
+        if os.path.exists(moving):
+            # An earlier rotation stopped after moving the file aside: finish it (the
+            # current file rotates at a later one) rather than overwrite its lines. Only
+            # one this process left, or one abandoned (a crash, a back-off); a fresh one
+            # is another process rotating right now and must not be shifted twice.
+            if not self._pending and not self._abandoned(moving):
+                self._retry_at = time.monotonic() + ROTATE_RETRY
+                return
+        else:
+            try:
+                os.replace(self.baseFilename, moving)
+            except FileNotFoundError:
+                return  # another process just rotated it
+            except OSError:
+                self._retry_at = time.monotonic() + ROTATE_RETRY
+                return
+        try:
+            for i in range(self.backupCount - 1, 0, -1):
+                source = self.rotation_filename(f"{self.baseFilename}.{i}")
+                if os.path.exists(source):
+                    os.replace(source, self.rotation_filename(f"{self.baseFilename}.{i + 1}"))
+            first = self.rotation_filename(self.baseFilename + ".1")
+            if os.path.exists(first):
+                os.remove(first)
+            self.rotate(moving, first)
+        except OSError:
+            # An old file is held open (a diagnostics bundle, an editor): ".rotating"
+            # waits on disk and the next attempt finishes it.
+            self._pending = True
+            self._retry_at = time.monotonic() + ROTATE_RETRY
+            return
+        self._pending = False
+
+    @staticmethod
+    def _abandoned(path: str) -> bool:
+        # Same machine, same file: its age says only whether anyone still works on it.
+        try:
+            return time.time() - os.path.getmtime(path) > ROTATE_RETRY
+        except OSError:
+            return False
+
+
 def setup(
     process: str,
     level: Any = "info",
@@ -130,7 +205,7 @@ def setup(
     target = log_file(process, directory)
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        handler = logging.handlers.RotatingFileHandler(
+        handler = _SharedRotatingFileHandler(
             target, maxBytes=max_bytes, backupCount=backups, encoding="utf-8", delay=True
         )
     except OSError:

@@ -95,9 +95,29 @@ def _remap_blend(*_args) -> int:
             path = getattr(block, "filepath", "")
             mapped = remap_path(path, _REMAP) if path else path
             if mapped != path:
+                mapped = _native(mapped)  # remap_path gives forward slashes
                 block.filepath = mapped
                 changed += 1
+                if kind == "libraries":  # a library is only read again when reloaded
+                    try:
+                        block.reload()
+                    except Exception as exc:  # still unreadable: the other paths go on
+                        print("tik_bridge: could not reload library %s: %s" % (mapped, exc))
     return changed
+
+
+def _native(path) -> str:
+    """An absolute path as Blender should get it: Blender reads any path that starts
+    with ``//`` as relative to the open ``.blend``, so a UNC path keeps its backslashes
+    on Windows (``\\\\server\\share``, never ``//server/share``) and extra leading
+    slashes are dropped elsewhere. Only for paths TM5 builds, never for ``//`` relative
+    paths read back from Blender."""
+    text = str(path)
+    if os.name == "nt":
+        return os.path.normpath(text)
+    if text.startswith("//"):
+        return "/" + text.lstrip("/")
+    return text
 
 
 def _bpy():
@@ -311,7 +331,7 @@ class BlenderHandler(DccHandler):
                 image_settings.media_type = "IMAGE"
             image_settings.file_format = _IMAGE_FORMATS.get(ext, "JPEG")
             image_settings.color_mode = "RGB"
-            render.filepath = abs_path
+            render.filepath = _native(abs_path)
             render.use_file_extension = True
             render.resolution_x = width * THUMBNAIL_SUPERSAMPLE
             render.resolution_y = height * THUMBNAIL_SUPERSAMPLE
@@ -368,7 +388,7 @@ class BlenderHandler(DccHandler):
                 image_settings.media_type = "IMAGE"
             image_settings.file_format = _PREVIEW_FORMATS[file_format]
             image_settings.color_mode = "RGB"
-            render.filepath = pattern
+            render.filepath = _native(pattern)
             render.use_file_extension = True
             render.resolution_x, render.resolution_y = int(width), int(height)
             render.resolution_percentage = 100
@@ -507,8 +527,12 @@ class BlenderHandler(DccHandler):
 
     def select_nodes(self, nodes) -> None:
         objects = []
+        seen = set()
         for node in nodes:
-            objects.extend(o for o in self.input_objects(node) if o not in objects)
+            for o in self.input_objects(node):
+                if o not in seen:
+                    seen.add(o)
+                    objects.append(o)
         select_objects(objects)
 
     def remove_input(self, node) -> None:
@@ -526,13 +550,17 @@ class BlenderHandler(DccHandler):
 
     def replace_input(self, node, abs_path: str) -> bool:
         """Point a linked library, or the Alembic / USD cache an import reads, at
-        ``abs_path`` and reload it; the artist's overrides and modifiers stay. Appended
-        and FBX imports cannot be repathed."""
-        path = str(abs_path).replace("\\", "/")
+        ``abs_path`` and reload it; the artist's overrides and modifiers stay. Caches are
+        repathed only when ``abs_path`` is itself an Alembic / USD file: appended
+        ``.blend`` and FBX imports cannot be repathed."""
+        path = _native(abs_path)
         if _is_library(node):
             node.filepath = path
             node.reload()
             return True
+        ext = os.path.splitext(path)[1].lower()
+        if ext != ".abc" and ext not in USD_EXTENSIONS:
+            return False  # an appended .blend's caches read other files
         caches = cache_files(self.input_objects(node))
         if not caches:
             return False
@@ -550,13 +578,17 @@ class BlenderHandler(DccHandler):
         return collection
 
     def link_blend(self, abs_path: str):
-        """Link a ``.blend``'s collections into the scene (TM4). Returns its Library."""
+        """Link a ``.blend``'s collections into the scene (TM4). Returns its Library; a
+        file that is already linked keeps its Library and collections."""
         bpy = _bpy()
         with bpy.data.libraries.load(str(abs_path), link=True) as (data_from, data_to):
             data_to.collections = list(data_from.collections)
+        children = bpy.context.scene.collection.children
         for collection in data_to.collections:
-            if collection is not None:
-                bpy.context.scene.collection.children.link(collection)
+            # Linking a child twice raises; compare datablocks, not names (a local and a
+            # linked collection can share a name).
+            if collection is not None and not any(c == collection for c in children):
+                children.link(collection)
         target = os.path.normcase(os.path.abspath(str(abs_path)))
         for library in bpy.data.libraries:
             path = bpy.path.abspath(library.filepath)
@@ -645,7 +677,7 @@ class BlenderHandler(DccHandler):
         with selected(objects):
             call_operator(
                 "wm.alembic_export",
-                filepath=str(abs_path),
+                filepath=_native(abs_path),
                 selected=True,
                 start=int(start),
                 end=int(end),
@@ -666,7 +698,7 @@ class BlenderHandler(DccHandler):
                 scene.frame_start, scene.frame_end = int(frames[0]), int(frames[1])
             call_operator(
                 "export_scene.fbx",
-                filepath=str(abs_path),
+                filepath=_native(abs_path),
                 use_selection=True,
                 apply_unit_scale=True,
                 bake_space_transform=True,
@@ -684,7 +716,7 @@ class BlenderHandler(DccHandler):
                 scene.frame_start, scene.frame_end = int(frames[0]), int(frames[1])
             call_operator(
                 "wm.usd_export",
-                filepath=str(abs_path),
+                filepath=_native(abs_path),
                 selected_objects_only=True,
                 export_animation=bool(frames),
                 export_uvmaps=True,
@@ -704,7 +736,7 @@ class BlenderHandler(DccHandler):
         call_operator(
             "wm.save_as_mainfile",
             viewport=False,
-            filepath=str(abs_path),
+            filepath=_native(abs_path),
             copy=True,
             relative_remap=True,
         )
@@ -713,12 +745,8 @@ class BlenderHandler(DccHandler):
 # -- helpers the handler and the plugins share --------------------------------------------------
 
 
-def _abspath(path: str, library=None) -> str:
-    bpy = _bpy()
-    found = (
-        bpy.path.abspath(path, library=library) if library is not None else bpy.path.abspath(path)
-    )
-    return os.path.normpath(os.path.abspath(found))
+def _abspath(path: str) -> str:
+    return os.path.normpath(os.path.abspath(_bpy().path.abspath(path)))
 
 
 def _is_library(node) -> bool:
@@ -772,15 +800,18 @@ def _selected_objects() -> list:
 
 
 def select_objects(objects) -> None:
-    """Select exactly ``objects`` (the first becomes active); objects outside the view
-    layer are skipped."""
+    """Select exactly ``objects`` (the first in the view layer becomes active); objects
+    outside the view layer are skipped."""
     for obj in _view_layer_objects():
         _select(obj, False)
     for obj in objects:
         _select(obj, True)
     layer = getattr(_bpy().context, "view_layer", None)
     if objects and layer is not None:
-        layer.objects.active = objects[0]
+        in_layer = _view_layer_objects()
+        first = next((o for o in objects if o in in_layer), None)
+        if first is not None:
+            layer.objects.active = first
 
 
 def _select(obj, state: bool) -> None:

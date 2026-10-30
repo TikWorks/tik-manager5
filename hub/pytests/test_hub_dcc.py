@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QLabel, QMenu, QPushButton
+from PySide6.QtWidgets import QCheckBox, QLabel, QMenu, QPushButton
 
 from tik_manager5_hub.views.preview_cameras import PreviewCameras
 from tik_manager5_hub.views.works_panel import ITEM_ROLE, WorksPanel
@@ -493,6 +493,45 @@ def test_ingest_chosen_pieces_of_a_bundle(maya_window, qtbot, monkeypatch):
     assert "image_plane True shotCam.1001-1003#.jpg" in log
 
 
+def test_closing_the_bundle_dialog_stops_its_queue(qtbot):
+    from PySide6.QtCore import Qt
+
+    from tik_manager5_hub.views.bundle_dialog import BundleDialog
+
+    class Background:  # holds each job: the DCC is still bringing a piece in
+        def __init__(self):
+            self.jobs = []
+
+        def run(self, fetch, done, failed):
+            self.jobs.append((fetch, done))
+
+    class Api:
+        def __init__(self):
+            self.calls = []
+
+        def call(self, method, **params):
+            self.calls.append((method, params["piece"]))
+            return {"ok": True, "message": "Imported"}
+
+    api, background = Api(), Background()
+    pieces = {name: {"path": f"{name}.1001-1003#.jpg"} for name in ("a", "b", "c")}
+    element = {"role": "preview", "path": "preview", "pieces": pieces}
+    ingestors = [{"name": "plane", "label": "Image Plane", "modes": ["import"]}]
+    dialog = BundleDialog(api, background, {"id": "v1"}, element, ingestors, "Maya")
+    qtbot.addWidget(dialog)
+    changed = []
+    dialog.changed.connect(lambda: changed.append(True))
+    for row in dialog.rows.values():
+        row["tick"].setCheckState(Qt.CheckState.Checked)
+    dialog.ingest_ticked()
+    dialog.reject()  # closed while the first piece is in the DCC
+    while background.jobs:
+        fetch, done = background.jobs.pop(0)
+        done(fetch())
+    assert api.calls == [("dcc.import", "a")]
+    assert not dialog._busy and changed == [True]
+
+
 def test_a_refused_scene_action_shows_why():
     from tik_manager5_hub.actions import _ok, scene_details
     from tik_manager5_hub.api import HubError
@@ -717,6 +756,33 @@ def test_a_hub_the_dcc_opened_closes_when_the_dcc_dies(qtbot, settings, tmp_path
         win.background.shutdown()
 
 
+def test_a_broken_dcc_reply_is_dcc_unreachable(tmp_path):
+    """A DCC that hangs up mid-reply is reported as gone (DccUnreachable), not as a raw
+    exception the hub does not expect."""
+    import socket
+    import threading
+
+    from tik_manager5.sidecar.discovery import write_discovery
+    from tik_manager5_hub.api import HubError, connect_dcc
+
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+
+    def serve():
+        conn, _ = listener.accept()
+        with conn:
+            conn.recv(65536)
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{")
+        listener.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    write_discovery(tmp_path, {"port": listener.getsockname()[1], "token": "t", "pid": 0})
+    with pytest.raises(HubError) as info:
+        connect_dcc(str(tmp_path), timeout=10)
+    assert info.value.type == "DccUnreachable"
+
+
 def test_dcc_gone_needs_the_process_to_be_gone():
     import os
 
@@ -762,6 +828,38 @@ def test_a_scene_change_refreshes_without_blocking_the_window(maya_window, qtbot
     window.api.raw = real_raw
 
 
+def test_live_updates_read_the_tree_and_the_dcc_off_the_window_thread(maya_window, qtbot):
+    """Every event others write (and every tracker sync) reloads: the tree and the DCC's
+    state are read on a worker, so a busy share or a busy Maya does not stall the window."""
+    import threading
+
+    window, _info, _runtime = maya_window
+    real_call, real_raw = window.api.call, window.api.raw
+    threads = {}
+
+    def call(method, **params):
+        threads.setdefault(method, threading.current_thread())
+        return real_call(method, **params)
+
+    def raw(method, **params):
+        threads.setdefault(method, threading.current_thread())
+        return {**real_raw(method, **params), "scene": "saved-by-the-update.ma"}
+
+    window.api.call, window.api.raw = call, raw
+    try:
+        window._reload_timer.timeout.emit()
+        qtbot.waitUntil(
+            lambda: (window.dcc_state or {}).get("scene") == "saved-by-the-update.ma",
+            timeout=10000,
+        )
+        window.settle()
+    finally:
+        window.api.call, window.api.raw = real_call, real_raw
+    assert threads["project.tree"] is not threading.main_thread()
+    assert threads["dcc.state"] is not threading.main_thread()
+    assert window.status_text.text() != "Refreshing..." and window.refresh_button.isEnabled()
+
+
 def test_work_version_menu_puts_import_reference_under_for_testing(maya_window):
     window, info, _runtime = maya_window
     window.reveal(info["hero_model_category_id"], info["hero_model_work_id"])
@@ -790,3 +888,316 @@ def _version_action(window, text):
         except RuntimeError:  # a submenu Python owned, already gone
             continue
     raise AssertionError(f"no {text!r} in the version menu")
+
+
+def test_create_preview_sends_the_cameras_read_on_the_ui_thread(window, monkeypatch):
+    """Found: the worker making the preview read the camera list widget itself, which the
+    artist could still tick and untick while it ran."""
+    from PySide6.QtWidgets import QDialog
+
+    from tik_manager5_hub.views.dialogs import FormDialog
+
+    window._dcc_state = {"context": {"label": "anim v001", "work_id": "w1"}}
+    sent = {}
+
+    def call(method, **params):
+        if method == "dcc.preview_options":
+            return {
+                "ok": True,
+                "cameras": ["camA", "camB"],
+                "selected": ["camA", "camB"],
+                "start_frame": 1,
+                "end_frame": 10,
+                "resolution": [1920, 1080],
+            }
+        assert method == "dcc.create_preview"
+        sent.update(params)
+        return {"ok": True}
+
+    monkeypatch.setattr(window.api, "call", call)
+    jobs = []
+    monkeypatch.setattr(
+        window.background, "run", lambda fn, done=None, failed=None: jobs.append(fn)
+    )
+    seen = {}
+
+    def run(dialog):
+        cameras = dialog.findChild(PreviewCameras)
+        dialog._on_ok()
+        seen["locked"] = not cameras.isEnabled()
+        cameras.set_checked("camA", False)  # what the user does while it runs
+        seen["held"] = not dialog.ok_button.isEnabled()
+        jobs.pop()()
+        return QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(FormDialog, "exec", run)
+    window.create_preview()
+    assert seen["locked"] and seen["held"]
+    assert sent["cameras"] == ["camA", "camB"]
+
+
+def test_the_checks_table_is_drawn_once_per_validate_and_per_poll(qtbot, monkeypatch):
+    """Validate All and a batch of progress events redraw the checks table once each."""
+    from tik_manager5_hub.views.publish_window import PublishWindow
+
+    class Api:
+        events: list = []
+
+        def call(self, method, **params):
+            assert method == "dcc.publish_progress"
+            return {"running": True, "events": self.events[params["since"] :]}
+
+    class Background:
+        def run(self, work, done, failed):
+            pass  # the answer never comes back: only the drawing is looked at
+
+    names = [f"check{i}" for i in range(5)]
+    win = PublishWindow(Api(), Background())
+    qtbot.addWidget(win)
+    win.show_plan(
+        {
+            "ok": True,
+            "work_name": "hub",
+            "category": "Animation",
+            "expected_number": 1,
+            "work_version": 1,
+            "validations": [
+                {
+                    "plugin": n,
+                    "label": n.title(),
+                    "state": "unavailable" if n == "check4" else "not run",
+                    "fixable": False,
+                    "selectable": False,
+                    "ignorable": True,
+                }
+                for n in names
+            ],
+        }
+    )
+    drawn = []
+    fill = win._fill_checks
+    monkeypatch.setattr(win, "_fill_checks", lambda: (drawn.append(1), fill()))
+
+    win.validate()
+    assert len(drawn) == 1
+    assert [win.checks[n]["state"] for n in names] == ["running"] * 4 + ["unavailable"]
+
+    Api.events = [
+        {"kind": "validator", "plugin": n, "state": s, "message": f"{n} {s}"}
+        for n in names[:4]
+        for s in ("running", "failed" if n == "check1" else "ok")
+    ] + [{"kind": "extractor", "plugin": "source", "state": "running"}]
+    win._poll()
+    assert len(drawn) == 2 and len(win.events) == 9
+    badges = [win.table.cellWidget(row, 1).text() for row in range(win.table.rowCount())]
+    from tik_manager5_hub.views.publish_window import STATES
+
+    expected = ["ok", "failed", "ok", "ok", "unavailable"]
+    assert badges == [STATES.get(s, (s, ""))[0] for s in expected]
+    assert win.table.item(1, 2).text() == "check1 failed"
+
+    win._poll()  # nothing new: nothing redrawn
+    assert len(drawn) == 2
+
+
+def _publish_plan(**extra):
+    plan = {
+        "ok": True,
+        "work_name": "hub",
+        "category": "Animation",
+        "expected_number": 1,
+        "work_version": 1,
+        "validations": [
+            {
+                "plugin": n,
+                "label": n.title(),
+                "state": "failed",
+                "fixable": True,
+                "selectable": False,
+                "ignorable": True,
+            }
+            for n in ("first", "second")
+        ],
+    }
+    plan.update(extra)
+    return plan
+
+
+class _HeldBackground:
+    """Keeps each call's callbacks instead of running it: the call is in flight."""
+
+    def __init__(self):
+        self.calls = []
+
+    def run(self, work, done, failed):
+        self.calls.append((done, failed))
+
+
+def _row_controls(win):
+    out = []
+    for row in range(win.table.rowCount()):
+        out += win.table.cellWidget(row, 3).findChildren(QPushButton)
+        out += win.table.cellWidget(row, 4).findChildren(QCheckBox)
+    return out
+
+
+def test_the_rows_cannot_start_a_second_call_while_one_runs(qtbot):
+    """Run, Fix, Select and Ignore on every row are off while validate or fix runs, and
+    back on when the call ends (or fails)."""
+    from tik_manager5_hub.views.publish_window import PublishWindow
+
+    background = _HeldBackground()
+    win = PublishWindow(object(), background)
+    qtbot.addWidget(win)
+    win.show_plan(_publish_plan())
+    assert any(c.isEnabled() for c in _row_controls(win))
+
+    win.validate()
+    assert win._busy and not any(c.isEnabled() for c in _row_controls(win))
+    background.calls[-1][1](RuntimeError("the DCC went away"))
+    assert not win._busy and any(c.isEnabled() for c in _row_controls(win))
+
+    win.show_plan(_publish_plan())
+    win.fix("first")
+    assert not any(c.isEnabled() for c in _row_controls(win))  # nor the other row's Fix
+    background.calls[-1][0]({"checks": [{"plugin": "first", "state": "ok"}]})
+    second = win.table.cellWidget(1, 3).findChildren(QPushButton)
+    assert [b.text() for b in second if b.isEnabled()] == ["Run", "Fix"]
+
+
+def test_a_failed_validate_or_fix_puts_the_checks_back(qtbot):
+    """A validate or fix that fails (the DCC stops answering) ran nothing: the checks it
+    marked running go back to what they were, so Fix, Fix All and Ignore come back on
+    and the window still says what blocks the publish."""
+    from tik_manager5_hub.views.publish_window import PublishWindow
+
+    def check_back(win):
+        assert win.checks["first"]["state"] == "failed"
+        assert win.blocking() == ["First", "Second"]
+        assert win.table.cellWidget(0, 1).text() != "Running..."
+        fix = win.table.cellWidget(0, 3).findChildren(QPushButton)
+        assert "Fix" in [b.text() for b in fix if b.isEnabled()]
+        assert win.table.cellWidget(0, 4).findChild(QCheckBox).isEnabled()
+        assert win.fix_all_button.isEnabled()
+
+    background = _HeldBackground()
+    win = PublishWindow(object(), background)
+    qtbot.addWidget(win)
+    win.show_plan(_publish_plan())
+    win.checks["second"]["state"] = "warning"
+    win.validate()
+    assert win.checks["second"]["state"] == "running"
+    background.calls[-1][1](RuntimeError("the DCC went away"))
+    assert win.checks["second"]["state"] == "warning"
+    win.checks["second"]["state"] = "failed"
+
+    for start in (lambda: win.validate(), lambda: win.fix("first"), win.fix_all):
+        win.show_plan(_publish_plan())
+        start()
+        assert win.checks["first"]["state"] == "running"
+        background.calls[-1][1](RuntimeError("the DCC went away"))
+        check_back(win)
+
+
+def test_a_reload_with_nothing_to_publish_turns_publish_off(qtbot):
+    """After a failed publish the plan is read again; when the scene is no work version
+    any more, Publish, Validate All and Fix All go off and the old checks go."""
+    from tik_manager5_hub.views.publish_window import PublishWindow
+
+    background = _HeldBackground()
+    win = PublishWindow(object(), background)
+    qtbot.addWidget(win)
+    win.show_plan(_publish_plan())
+    win.notes.setPlainText("A first pass.")
+    buttons = (win.publish_button, win.validate_button, win.fix_all_button)
+    assert all(b.isEnabled() for b in buttons)
+
+    win.load()
+    background.calls[-1][0]({"ok": False, "message": "No scene open."})
+    assert win.header.text() == "Nothing to publish"
+    assert not any(b.isEnabled() for b in buttons)
+    assert win.table.rowCount() == 0
+
+
+def test_typing_notes_does_not_plan_again(maya_window, dialogs, monkeypatch):
+    """The dry-run plan depends on the work or category, the name and the format, never
+    the notes: typing notes asks the sidecar nothing, pressing OK plans afresh."""
+    window, info, _runtime = maya_window
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    calls = []
+    real = window.api.call
+
+    def counting(method, **params):
+        calls.append(method)
+        return real(method, **params)
+
+    monkeypatch.setattr(window.api, "call", counting)
+    seen = {}
+
+    def type_notes(dialog, method, edit_key=None):
+        dialog.recheck()
+        asked = calls.count(method)
+        assert asked >= 1
+        text = dialog.plan_text.text()
+        for char in "Typed one key at a time":
+            dialog.fields["notes"].insertPlainText(char)
+        assert calls.count(method) == asked
+        assert dialog.plan_text.text() == text
+        if edit_key:  # the name changes the plan: one more ask
+            dialog.fields[edit_key].setText("other")
+            assert calls.count(method) == asked + 1
+            asked += 1
+        dialog.ok_button.pressed.emit()
+        dialog.recheck()
+        seen[method] = calls.count(method) - asked
+
+    def ingest(dialog):
+        type_notes(dialog, "work_versions.plan_next")
+
+    dialogs.answers = [{"_before": ingest}]
+    window.ingest_version()
+    window.settle()
+    assert seen["work_versions.plan_next"] == 1
+
+    def save(dialog):
+        type_notes(dialog, "work_versions.plan_new", "name")
+
+    dialogs.answers = [{"name": "typed", "_before": save}]
+    window.save_new_work()
+    window.settle()
+    assert seen["work_versions.plan_new"] == 1
+
+
+def test_a_refused_plan_is_asked_again(maya_window, dialogs, monkeypatch):
+    """A plan the sidecar refuses (the work is deleted, say) disables OK, so it is not
+    kept: the next keystroke, notes included, asks again and can find it fixed."""
+    window, info, _runtime = maya_window
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    calls = []
+    real = window.api.call
+
+    def refusing(method, **params):
+        if method == "work_versions.plan_next":
+            calls.append(method)
+            if len(calls) == 1:
+                return {"ok": False, "problem": "The work is deleted: restore it first."}
+        return real(method, **params)
+
+    monkeypatch.setattr(window.api, "call", refusing)
+    seen = {}
+
+    def ingest(dialog):
+        calls.clear()
+        dialog.recheck()
+        seen["refused"] = dialog.ok_button.isEnabled()
+        dialog.fields["notes"].insertPlainText("a")
+        dialog.fields["notes"].insertPlainText("b")
+        seen["asked"] = len(calls)
+        seen["ok"] = dialog.ok_button.isEnabled()
+
+    dialogs.answers = [{"_before": ingest}]
+    window.ingest_version()
+    window.settle()
+    assert seen == {"refused": False, "asked": 2, "ok": True}

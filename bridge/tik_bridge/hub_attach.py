@@ -20,7 +20,7 @@ from __future__ import annotations
 import os
 import sys
 import time
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Dict, Optional
 
 from tik_bridge import session as _session
 from tik_bridge.session import EngineUnavailable, Session, find_project_root, open_engine
@@ -130,6 +130,9 @@ class HubAttach:
         self.started = None
         self.hub = None
         self.dialog = None
+        # project root -> its Engine, opened (a full read of the project) once per DCC
+        # session; each action's ``refresh`` catches it up with other machines' writes
+        self._engines: Dict[str, Any] = {}
 
     # -- the sidecar and the hub ---------------------------------------------------------
 
@@ -185,6 +188,12 @@ class HubAttach:
         """Tell an attached hub the scene changed (the scene callbacks call this)."""
         if self.started is not None:
             self.started.notify()
+
+    def scene_replaced(self) -> None:
+        """Tell the sidecar the DCC opened a scene or started a new one (the scene
+        callbacks call this before :meth:`notify`)."""
+        if self.started is not None:
+            self.started.scene_replaced()
 
     def hub_running(self) -> bool:
         return self.hub is not None and self.hub.poll() is None
@@ -250,13 +259,22 @@ class HubAttach:
 
     # -- TM4's shelf actions ----------------------------------------------------------------
 
+    def engine_for(self, root: str):
+        """The Engine on ``root``, opened once per DCC session and shared by every caller
+        (the menu actions and Blender's panel). Raises ``EngineUnavailable``."""
+        key = os.path.normcase(os.path.abspath(root))
+        engine = self._engines.get(key)
+        if engine is None:  # only an engine that opened is kept: a failure retries
+            engine = self._engines[key] = open_engine(root)
+        return engine
+
     def session(self) -> Optional[Session]:
         """A ``Session`` on the open scene's project, or None when it is not in one."""
         root = self.project_root()
         if not root:
             return None
         try:
-            return Session(open_engine(root), self.handler_factory())
+            return Session(self.engine_for(root), self.handler_factory())
         except EngineUnavailable as exc:
             self.tell(str(exc))
             return None

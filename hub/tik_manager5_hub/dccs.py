@@ -13,7 +13,6 @@ from __future__ import annotations
 import glob
 import os
 import re
-import string
 import subprocess
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -21,10 +20,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from tik_manager5.core import dccs as _registry
-from tik_manager5.plugins.folders import PLUGIN_PATH_ENV
 
 __all__ = [
-    "DISPLAY_NAMES",
     "KNOWN_DCCS",
     "DccExecutable",
     "DccResolver",
@@ -33,8 +30,6 @@ __all__ = [
     "executable_key",
     "normalise_dcc",
     "launch_dcc",
-    "launch_env",
-    "open_in_dcc",
     "open_with_viewer",
     "reveal",
     "split_executable_key",
@@ -44,7 +39,6 @@ __all__ = [
 
 #: Every DCC id, from the one table (``tik_manager5.core.dccs``, TM5-155).
 KNOWN_DCCS = _registry.dcc_ids()
-DISPLAY_NAMES = {spec.id: spec.display for spec in _registry.DCC_SPECS}
 
 
 def display_name(dcc: str | None) -> str:
@@ -75,9 +69,13 @@ class DccExecutable:
 
 
 def _fixed_drives() -> list[str]:
+    """Local fixed drives only: probing a mapped network drive that is down can stall the
+    hub for seconds, and globbing install folders on every share is slow."""
     if sys.platform != "win32":
         return []
-    return [f"{letter}:" for letter in string.ascii_uppercase if os.path.isdir(f"{letter}:\\")]
+    from tik_manager5.integrations.detect import windows_fixed_drives
+
+    return [f"{letter}:" for letter in windows_fixed_drives()]
 
 
 class DccResolver:
@@ -279,13 +277,23 @@ def split_executable_key(key: str) -> tuple[str, str]:
 def version_in_path(path: str) -> str:
     """The version an install folder names: ``Maya2027`` -> 2027, ``Houdini 20.5.332`` ->
     20.5.332, ``Nuke15.1v3`` -> 15.1v3, ``Blender 4.2`` -> 4.2, ``3ds Max 2025`` -> 2025,
-    ``Adobe Photoshop 2025`` -> 2025.
-    "" when it names none."""
+    ``Adobe Photoshop 2025`` -> 2025, ``Maxon Cinema 4D 2024`` -> 2024, ``Mari7.0v1`` ->
+    7.0v1. "" when it names none."""
     parts = re.split(r"[\\/]", path)
     for part in [*reversed(parts[:-1]), parts[-1]]:  # folders first, the file name last
-        year = re.match(r"(?:3ds\s?max|adobe photoshop)\s?(\d{4})", part, re.IGNORECASE)
+        year = re.match(
+            r"(?:3ds\s?max|adobe photoshop|maxon cinema 4d|maxon zbrush)\s?(\d{4})",
+            part,
+            re.IGNORECASE,
+        )
         if year:
             return year.group(1)
+        # Only when the version follows the name: a user folder "mario2" is not Mari 2.
+        named = re.match(
+            r"(?:mari|katana|gaffer)[\s-]?(\d+(?:\.\d+)*(?:v\d+)?)", part, re.IGNORECASE
+        )
+        if named:
+            return named.group(1)
         match = re.search(r"(\d+(?:\.\d+)*(?:v\d+)?)", part)
         if match and part.lower().startswith(("maya", "houdini", "hfs", "nuke", "blender")):
             return match.group(1)
@@ -312,6 +320,14 @@ def _version_key(path: str) -> list[int]:
     return [int(n) for n in re.findall(r"\d+", path)]
 
 
+def _candidate_version(candidate: str) -> str:
+    """A bare version (a ``dcc_executables`` key, ``2027``) is its own; a path names its
+    version in its install folder, or none."""
+    if re.fullmatch(r"\d+(?:\.\d+)*(?:v\d+)?", candidate.strip()):
+        return candidate.strip()
+    return version_in_path(candidate)
+
+
 def pick_version(candidates: list[str], preferred_version: str | None) -> str | None:
     """The candidate matching ``preferred_version``, else the newest of its major version,
     else None. Without a preferred version, the newest by the numbers in its path."""
@@ -321,7 +337,12 @@ def pick_version(candidates: list[str], preferred_version: str | None) -> str | 
         matching = [c for c in candidates if wanted.lower() in c.lower()]
         major = re.match(r"\d+", wanted)
         if not matching and major:
-            matching = [c for c in candidates if _version_key(c)[:1] == [int(major.group())]]
+            # The major of the version a candidate names; only when none names it may one that
+            # names no version (/usr/bin/blender, Krita (x64)) be it, as fits() allows for pins.
+            wanted_major = int(major.group())
+            majors = {c: re.match(r"\d+", _candidate_version(c)) for c in candidates}
+            readable = [c for c, m in majors.items() if m and int(m.group()) == wanted_major]
+            matching = readable or [c for c, m in majors.items() if not m]
         if not matching:
             return None
         pool = matching
@@ -330,26 +351,6 @@ def pick_version(candidates: list[str], preferred_version: str | None) -> str | 
 
 def open_arguments(dcc: str, scene: str) -> list[str]:
     return ["-file", scene] if dcc == "maya" else [scene]
-
-
-def launch_env(
-    project_root: str,
-    plugin_dirs: Sequence[str] = (),
-    base: Mapping[str, str] | None = None,
-    dcc: str = "",
-) -> dict[str, str]:
-    """The environment a DCC starts with: ``TIK_PROJECT_ROOT``, and the hub's plugin folders
-    ahead of any ``TIK_PLUGIN_PATH`` already set (the bridge loads them after the user's
-    own plugin folder). ZBrush also gets Tik Manager's ZBrush folder on
-    ``ZBRUSH_PLUGIN_PATH``, where it finds the Tik Manager menu (TM5-98)."""
-    env = dict(os.environ if base is None else base, TIK_PROJECT_ROOT=project_root)
-    folders = [d for d in plugin_dirs if d and d.strip()]
-    if folders:
-        current = env.get(PLUGIN_PATH_ENV, "")
-        env[PLUGIN_PATH_ENV] = os.pathsep.join(folders + ([current] if current else []))
-    if dcc == "zbrush":
-        _add_zbrush_plugin_folder(env)
-    return env
 
 
 def _add_zbrush_plugin_folder(env: dict[str, str]) -> None:
@@ -362,19 +363,6 @@ def _add_zbrush_plugin_folder(env: dict[str, str]) -> None:
     current = [p for p in env.get("ZBRUSH_PLUGIN_PATH", "").split(os.pathsep) if p]
     if folder not in current:
         env["ZBRUSH_PLUGIN_PATH"] = os.pathsep.join([folder] + current)
-
-
-def open_in_dcc(
-    exe: DccExecutable, scene: str, project_root: str, plugin_dirs: Sequence[str] = ()
-) -> subprocess.Popen:
-    """Start ``exe`` on ``scene`` with ``TIK_PROJECT_ROOT`` (and the plugin folders) set."""
-    env = launch_env(project_root, plugin_dirs, dcc=exe.dcc)
-    folder = os.path.dirname(scene)
-    return subprocess.Popen(
-        [exe.path, *open_arguments(exe.dcc, scene)],
-        env=env,
-        cwd=folder if os.path.isdir(folder) else None,
-    )
 
 
 def launch_dcc(

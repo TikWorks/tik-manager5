@@ -423,6 +423,17 @@ def test_categories_listing(session, project):
     assert categories[0].category_id == project["category"].id
 
 
+def test_categories_skip_a_deleted_subproject(session, project):
+    engine = project["engine"]
+    seq_id = project["shot"].parent_id
+    engine.delete(seq_id)  # SEQ01: the shot, task and category under it go with it
+    assert session.categories() == []
+    engine.restore(seq_id)
+    assert [c.label for c in session.categories()] == ["SEQ01 / SH010 / anim / Animation"]
+    engine.delete(project["shot"].id)
+    assert session.categories() == []
+
+
 def test_errors_become_results(session, project):
     result = session.new_work(project["task"].id, "main")  # a task is not a category
     assert not result.ok
@@ -430,13 +441,41 @@ def test_errors_become_results(session, project):
 
 
 def test_find_project_root(tmp_path):
-    (tmp_path / ".tik").mkdir()
+    (tmp_path / ".tik" / "records").mkdir(parents=True)
     deep = tmp_path / "a" / "b"
     deep.mkdir(parents=True)
     scene = deep / "x.ma"
     scene.write_text("")
     assert find_project_root(str(scene)) == str(tmp_path)
     assert find_project_root(None) is None
+
+
+def test_find_project_root_skips_a_tik_with_no_store(tmp_path):
+    """A ~/.tik/run left by an older sidecar does not make the home folder the project."""
+    (tmp_path / ".tik" / "run").mkdir(parents=True)
+    scene = tmp_path / "loose" / "x.ma"
+    scene.parent.mkdir()
+    scene.write_text("")
+    assert find_project_root(str(scene)) is None
+
+
+def test_find_project_root_stats_once_per_level_without_a_tik(tmp_path, monkeypatch):
+    """A level with no ``.tik`` costs one stat, not one per store folder: Houdini and
+    Nuke run this walk on the main thread on every save, often over a share."""
+    (tmp_path / ".tik" / "records").mkdir(parents=True)
+    deep = tmp_path.joinpath(*"abcdefgh")
+    deep.mkdir(parents=True)
+    calls = []
+    real_isdir = session_mod.os.path.isdir
+
+    def counting_isdir(path):
+        calls.append(path)
+        return real_isdir(path)
+
+    monkeypatch.setattr(session_mod.os.path, "isdir", counting_isdir)
+    assert find_project_root(str(deep)) == str(tmp_path)
+    # The start check, one per level below the root, then .tik and records at the root.
+    assert len(calls) == 1 + 8 + 2
 
 
 def test_remote_engine_explains(monkeypatch):
@@ -448,6 +487,55 @@ def test_remote_engine_explains(monkeypatch):
         open_engine("/nowhere")
     monkeypatch.setattr(session_mod, "_python", lambda: (3, 9))
     assert open_engine("/nowhere").project_root is not None  # in process
+
+
+class _NamespaceHandler:
+    def __init__(self):
+        self.calls = []
+
+    def ingest(self, abs_path, publish_version_id, number, mode="reference", namespace=""):
+        self.calls.append({"mode": mode, "namespace": namespace})
+
+
+class _PlainHandler:
+    def __init__(self):
+        self.calls = []
+
+    def ingest(self, abs_path, publish_version_id, number, mode="reference"):
+        self.calls.append({"mode": mode})
+
+
+@pytest.mark.parametrize(
+    "handler, expected",
+    [
+        (_NamespaceHandler(), [{"mode": "reference", "namespace": "hero"}]),
+        (_PlainHandler(), [{"mode": "reference"}]),
+    ],
+)
+def test_handler_ingest_passes_the_namespace_where_it_is_taken(handler, expected):
+    """With no ingestor plugins the handler brings the scene in: the artist's namespace
+    reaches a handler that takes one (Maya's) and is left out for the others."""
+    stand_in = dataclasses.make_dataclass("S", ["handler"])(handler)
+    stand_in._stamped = lambda pv_id: []
+    result = Session._handler_ingest(stand_in, "/x/model.ma", "pv1", 1, "reference", "hero")
+    assert result.ok, result.message
+    assert handler.calls == expected
+
+
+def test_handler_reference_fallback_passes_the_namespace():
+    class Handler:
+        def __init__(self):
+            self.calls = []
+
+        def reference_scene(self, abs_path, namespace=""):
+            self.calls.append(namespace)
+
+    handler = Handler()
+    stand_in = dataclasses.make_dataclass("S", ["handler"])(handler)
+    stand_in._stamped = lambda pv_id: []
+    assert Session._handler_ingest(stand_in, "/x/m.ma", "pv1", 1, "reference", "hero").ok
+    assert Session._handler_ingest(stand_in, "/x/m.ma", "pv1", 1, "reference", "").ok
+    assert handler.calls == ["hero", ""]
 
 
 def test_standalone_handler_session(project, tmp_path):
@@ -548,14 +636,19 @@ def test_session_uses_indexed_scene_lookup(session, project, handler, monkeypatc
     start(session, project)
     calls = []
     real = project["engine"].context_for_path
-    monkeypatch.setattr(project["engine"], "context_for_path", lambda p: calls.append(p) or real(p))
+    monkeypatch.setattr(
+        project["engine"],
+        "context_for_path",
+        lambda p, **kw: calls.append((p, kw)) or real(p, **kw),
+    )
     monkeypatch.setattr(
         project["engine"].index,
         "records",
         lambda *a, **k: pytest.fail("the session must not scan records to find the scene"),
     )
     assert session.context().number == 1
-    assert calls == [handler.scene]
+    # The session refreshed just before: the lookup does not refresh again on a miss.
+    assert calls == [(handler.scene, {"refresh": False})]
 
 
 class FailingRunner(FakeRunner):
@@ -785,6 +878,29 @@ def test_publish_uses_the_selected_workflow(wf_session, project):
     assert [e["role"] for e in result.publish_version.body["elements"]] == ["scene"]
 
 
+def test_the_publish_plan_resolves_workflow_steps_as_the_publish_does(wf_session, project):
+    """A step without a kind is an extractor when one is loaded, and an extractor this DCC
+    does not have is a line in the details, not an error that keeps the window shut."""
+    from tik_manager5.workflows import Step, Workflow, library_for
+
+    library_for(project["engine"]).write(
+        Workflow(
+            name="anim",
+            version=1,
+            steps=(
+                Step("scene", "scene_wf"),
+                Step("check", "ngons_wf"),
+                Step("abc", "alembic", kind="extractor"),
+            ),
+        )
+    )
+    project["engine"].set_metadata(project["shot"].id, "publish_workflow", {"Animation": "anim"})
+    plan = wf_session.publish_plan()
+    assert plan["ok"]
+    assert [e["plugin"] for e in plan["extracts"]] == ["scene_wf"]
+    assert "alembic is not available in maya." in plan["details"]
+
+
 def test_publish_with_a_missing_workflow_says_so(wf_session, project):
     project["engine"].set_metadata(project["shot"].id, "publish_workflow", "nope")
     result = wf_session.publish()
@@ -865,6 +981,21 @@ def test_a_path_python_must_be_able_to_run_the_hub(tmp_path, monkeypatch):
     assert asked == ["/opt/py311/python"]  # the alias is never even run
     monkeypatch.setattr(session, "_python_runs_hub", lambda python: True)
     assert session.find_hub_python(str(tmp_path)) == "/opt/py311/python"
+
+
+def test_a_quoted_hub_command_loses_its_quotes_on_windows(monkeypatch):
+    """Windows paths with spaces are quoted in TIK_HUB_COMMAND: the quotes must not reach
+    the hub's arguments, and the backslashes must stay."""
+    from tik_bridge import session
+
+    launched = []
+    monkeypatch.setattr(session.sys, "platform", "win32")
+    command = r'"C:\Program Files\Py\python.exe" "C:\tik hub\run_hub.py" C:\tik\x'
+    result = session.launch_hub(hub_command=command, launcher=lambda a, e: launched.append(a))
+    assert result.ok
+    assert launched == [[r"C:\Program Files\Py\python.exe", r"C:\tik hub\run_hub.py", r"C:\tik\x"]]
+    monkeypatch.setattr(session.sys, "platform", "linux")
+    assert session.split_command("'/opt/my py/python' -m hub") == ["/opt/my py/python", "-m", "hub"]
 
 
 def test_a_hub_that_fails_to_start_says_why(tmp_path, monkeypatch):
@@ -1086,6 +1217,25 @@ def test_the_context_knows_the_latest_version_and_ingest_records_its_source(
     ingested = session.ingest_version(first.parent_id).work_version
     source = ingested.body["ingested_from"]
     assert source["path"] == str(outside) and len(source["sha256"]) == 64 and source["host"]
+
+
+def test_the_context_reads_only_the_newest_live_version(project, handler):
+    """The context asks the index for the newest live work version instead of listing
+    every version of the work (it runs on every heartbeat); a deleted one is skipped."""
+    engine = project["engine"]
+    session = Session(engine, handler, launcher=lambda args, env: None, hub_finder=lambda: None)
+    first = session.new_work(project["category"].id, "main").work_version
+    second = session.increment_version().work_version
+    third = session.increment_version().work_version
+    engine.delete_version(third.id)
+    session.open_work_version(first.id)
+    asked = []
+    latest = engine.index.latest_work_version
+    engine.index.latest_work_version = lambda work_id: asked.append(work_id) or latest(work_id)
+    ctx = session.context()
+    assert first.parent_id in asked
+    assert ctx.latest_number == 2 and ctx.latest_id == second.id
+    assert ctx.latest_author == second.body["author"] and not ctx.is_latest
 
 
 def test_plugin_settings_stack_with_their_sources_in_the_provenance(wf_session, project):

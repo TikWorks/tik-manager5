@@ -16,24 +16,28 @@ from tik_manager5.plugins import ValidationResult, Validator
 EDGE = 1e-5
 
 
+def _spans_tiles(values) -> bool:
+    return math.floor(min(values) + EDGE) != math.floor(max(values) - EDGE)
+
+
 def crossing_faces(mesh):
     from maya.api import OpenMaya
 
     selection = OpenMaya.MSelectionList()
     selection.add(mesh)
-    faces = OpenMaya.MItMeshPolygon(selection.getDagPath(0))
+    # Bulk calls per mesh instead of stepping through every face in Python.
+    mesh_fn = OpenMaya.MFnMesh(selection.getDagPath(0))
+    all_us, all_vs = (list(values) for values in mesh_fn.getUVs())
+    uv_counts, uv_ids = (list(values) for values in mesh_fn.getAssignedUVs())
     found = []
-    while not faces.isDone():
-        try:
-            us, vs = faces.getUVs()
-        except RuntimeError:  # a face without UVs: missing_uv's business
-            us, vs = [], []
-        if us and (
-            math.floor(min(us) + EDGE) != math.floor(max(us) - EDGE)
-            or math.floor(min(vs) + EDGE) != math.floor(max(vs) - EDGE)
-        ):
-            found.append(faces.index())
-        faces.next()
+    start = 0
+    for face, count in enumerate(uv_counts):
+        ids = uv_ids[start : start + count]
+        start += count
+        if not count:  # a face without UVs: missing_uv's business
+            continue
+        if _spans_tiles([all_us[i] for i in ids]) or _spans_tiles([all_vs[i] for i in ids]):
+            found.append(face)
     return found
 
 

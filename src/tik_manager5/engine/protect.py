@@ -19,7 +19,6 @@ import os
 import shutil
 import stat
 import sys
-from collections.abc import Iterable
 from pathlib import Path
 from typing import Union
 
@@ -31,27 +30,48 @@ WRITE_BITS = stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH
 _PathLike = Union[str, "os.PathLike[str]"]
 
 
-def _files(root: Path) -> Iterable[Path]:
+def _entries(root: Path) -> list[tuple[Path, os.DirEntry | None]]:
+    """Every regular file under ``root`` (or ``root`` itself), sorted, with its scandir
+    entry: the entry already knows the file type and caches its stat, so a package on a
+    share costs one stat per file rather than three. Symlinks are skipped and never
+    followed."""
     if root.is_symlink():
-        return
+        return []
     if root.is_file():
-        yield root
-        return
+        return [(root, None)]
     if not root.is_dir():
-        return
-    for path in sorted(root.rglob("*")):
-        if path.is_file() and not path.is_symlink():
-            yield path
+        return []
+    found: list[tuple[Path, os.DirEntry | None]] = []
+    folders = [str(root)]
+    while folders:
+        try:
+            with os.scandir(folders.pop()) as it:
+                for entry in it:
+                    if entry.is_dir(follow_symlinks=False):
+                        folders.append(entry.path)
+                    elif entry.is_file(follow_symlinks=False):
+                        found.append((Path(entry.path), entry))
+        except OSError:
+            continue  # an unreadable folder, as rglob skips it
+    return sorted(found, key=lambda pair: pair[0])
+
+
+def _mode(path: Path, entry: os.DirEntry | None) -> int:
+    # Not a symlink (``_entries`` skips them), so lstat is stat.
+    return (entry.stat(follow_symlinks=False) if entry is not None else path.stat()).st_mode
+
+
+def _protect_mode(target: Path, mode: int) -> bool:
+    if not mode & WRITE_BITS:
+        return False
+    os.chmod(target, stat.S_IMODE(mode) & ~WRITE_BITS)
+    return True
 
 
 def protect(path: _PathLike) -> bool:
     """Make one file read-only; True when it changed it."""
     target = Path(path)
-    mode = target.stat().st_mode
-    if not mode & WRITE_BITS:
-        return False
-    os.chmod(target, stat.S_IMODE(mode) & ~WRITE_BITS)
-    return True
+    return _protect_mode(target, target.stat().st_mode)
 
 
 def unprotect(path: _PathLike) -> None:
@@ -64,9 +84,9 @@ def protect_tree(root: _PathLike) -> list[str]:
     """Make every file under ``root`` (or ``root`` itself) read-only. Returns the problems;
     never raises, since a share that refuses chmod must not fail a publish."""
     problems: list[str] = []
-    for path in _files(Path(root)):
+    for path, entry in _entries(Path(root)):
         try:
-            protect(path)
+            _protect_mode(path, _mode(path, entry))
         except OSError as exc:
             problems.append(f"{path}: {exc}")
     return problems
@@ -75,9 +95,9 @@ def protect_tree(root: _PathLike) -> list[str]:
 def writable_files(root: _PathLike) -> list[Path]:
     """The files under ``root`` someone can still write (any write bit set)."""
     out = []
-    for path in _files(Path(root)):
+    for path, entry in _entries(Path(root)):
         try:
-            if path.stat().st_mode & WRITE_BITS:
+            if _mode(path, entry) & WRITE_BITS:
                 out.append(path)
         except OSError:
             continue

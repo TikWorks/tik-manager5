@@ -169,6 +169,8 @@ class FakeCmds:
         if kwargs.get("selection"):
             return list(self.selection)
         if kwargs.get("type") == "mesh":
+            if kwargs.get("noIntermediate"):
+                return [m for m, (_, middle) in self.meshes.items() if not middle]
             return list(self.meshes)
         if kwargs.get("type") == "camera":
             return list(self.cameras)
@@ -482,6 +484,7 @@ def test_loaded_maya_plugin_is_not_reloaded(registry, maya, tmp_path):
 
 
 def test_publish_version_in_name_only_when_used(registry, maya, tmp_path):
+    from tik_bridge.plugins import _frames
     from tik_bridge.plugins.maya import _extract
 
     plugin, context, out = make(registry, "alembic", tmp_path, publish_version=3)
@@ -489,7 +492,7 @@ def test_publish_version_in_name_only_when_used(registry, maya, tmp_path):
     plugin.uses_publish_version = True
     assert _extract.output_file(plugin, out, context, ".abc").name == "hero_v003.abc"
     nameless = PluginContext()
-    assert _extract.base_name(plugin, nameless) == "alembic"
+    assert _frames.base_name(plugin, nameless) == "alembic"
 
 
 # -- fbx -----------------------------------------------------------------------------
@@ -667,6 +670,55 @@ def test_stl_writes_one_file_per_mesh(registry, maya, tmp_path):
     assert cmds.selection == ["|keep_me"]
 
 
+def test_stl_collects_each_transform_once_in_order(registry, maya):
+    cmds, _ = maya
+    cmds.meshes = {
+        "|props|body|bodyShape": ("|props|body", False),
+        "|geo|bodyShape": ("|geo|body", False),
+        "|props|body|bodyShape1": ("|props|body", False),
+        "|geo|bodyShapeOrig": ("|geo|body", True),
+        "|cup|cupShape": ("|cup", False),
+    }
+    stl = registry.get("extractor", "stl", "maya").plugin()
+    assert stl.collect() == ["|props|body", "|geo|body", "|cup"]
+
+
+def test_stl_names_differing_only_by_case_get_their_own_files(registry, maya, tmp_path):
+    cmds, _ = maya
+    cmds.meshes = {
+        "|a|BodyShape": ("|a|Body", False),
+        "|b|bodyShape": ("|b|body", False),
+    }
+    plugin, context, out = make(registry, "stl", tmp_path)
+    outcome = extract_with(plugin, out, context)
+    assert outcome.state == "ok", outcome.message
+    (element,) = outcome.elements
+    assert sorted(element.meta["bundle_info"]) == ["Body", "body_1"]
+    assert sorted(p.name.lower() for p in element.path.iterdir()) == ["body.stl", "body_1.stl"]
+    assert (element.path / "body_1.stl").read_text() == "solid |b|body"
+
+
+def test_stl_file_stem_ignores_case():
+    from tik_bridge.plugins.maya.extract.stl import file_stem
+
+    assert file_stem("|x|body", {"Body": {}}) == "body_1"
+    assert file_stem("|a|X", {"x": {}, "X_1": {}}) == "X_2"
+    assert file_stem("|a|ns:Body", {}) == "ns_Body"
+
+
+def test_stl_file_stem_with_kept_casefolded_set_names_the_same():
+    from tik_bridge.plugins.maya.extract.stl import file_stem
+
+    nodes = ["|a|Body", "|b|body", "|c|BODY_1", "|d|body_1", "|e|BODY"]
+    old, new, lowered = {}, {}, set()
+    for node in nodes:
+        old[file_stem(node, old)] = {}
+        stem = file_stem(node, new, lowered)
+        new[stem] = {}
+        lowered.add(stem.casefold())
+    assert list(new) == list(old) == ["Body", "body_1", "BODY_1_1", "body_1_2", "BODY_2"]
+
+
 def test_stl_without_meshes_skips(registry, maya, tmp_path):
     cmds, _ = maya
     cmds.meshes.clear()
@@ -815,6 +867,38 @@ def test_preview_without_cameras_skips(registry, maya, tmp_path):
     cmds.cameras = {k: v for k, v in cmds.cameras.items() if v[1]}
     plugin, context, out = make(registry, "preview", tmp_path)
     assert extract_with(plugin, out, context).state == "skipped"
+
+
+def test_preview_empty_cameras_setting_means_every_camera(registry, maya, tmp_path):
+    cmds, _ = maya
+    plugin = registry.get("extractor", "preview", "maya").plugin()
+    settings = dict(plugin.default_settings(), cameras=[])
+    plugin, context, out = make(registry, "preview", tmp_path, settings=settings)
+    outcome = extract_with(plugin, out, context)
+    assert outcome.state == "ok", outcome.message
+    assert len(cmds.named("playblast")) == 1
+    assert sorted(outcome.elements[0].meta["bundle_info"]) == ["renderCam"]
+
+
+def test_preview_camera_names_differing_only_by_case_get_their_own_frames(registry, maya, tmp_path):
+    cmds, _ = maya
+    cmds.cameras["|shot|RenderCam|RenderCamShape"] = ("|shot|RenderCam", False)
+    plugin = registry.get("extractor", "preview", "maya").plugin()
+    settings = dict(plugin.default_settings(), cameras=[])
+    plugin, context, out = make(registry, "preview", tmp_path, settings=settings)
+    outcome = extract_with(plugin, out, context)
+    assert outcome.state == "ok", outcome.message
+    assert sorted(outcome.elements[0].meta["bundle_info"]) == ["RenderCam_1", "renderCam"]
+    filenames = [call[2]["filename"].rsplit("/", 1)[-1] for call in cmds.named("playblast")]
+    assert sorted(filenames) == ["RenderCam_1", "renderCam"]
+
+
+def test_preview_unique_ignores_case():
+    from tik_bridge.plugins import _preview
+
+    assert _preview.unique("ShotCam", {"shotCam": {}}) == "ShotCam_1"
+    assert _preview.unique("cam", {"cam": {}, "CAM_1": {}}) == "cam_2"
+    assert _preview.unique("Cam", {}) == "Cam"
 
 
 def test_preview_unknown_camera_fails(registry, maya, tmp_path):

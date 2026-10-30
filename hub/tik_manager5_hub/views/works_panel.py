@@ -16,6 +16,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
+import shiboken6
 from PySide6.QtCore import QEvent, QItemSelectionModel, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QMovie, QPainter, QPainterPath
 from PySide6.QtWidgets import (
@@ -279,6 +280,11 @@ def _tip(row: dict[str, Any]) -> str:
     return "\n".join(t for t in (reason, row.get("badge_tip") or "") if t)
 
 
+def _row_tip(row: dict[str, Any]) -> str:
+    """_tip, then where its file is (local work) in a sentence."""
+    return "\n".join(s for s in (_tip(row), str(row.get("tooltip") or "")) if s)
+
+
 def _list(delegate) -> QListWidget:
     view = QListWidget()
     view.setItemDelegate(delegate)
@@ -436,7 +442,8 @@ class WorksPanel(QFrame):
         thumbnails().loaded.connect(self._thumbnail_loaded)
         # An animated thumbnail plays while the mouse is over its row.
         self.versions.setMouseTracking(True)
-        self.versions.viewport().installEventFilter(self)
+        self._versions_viewport = self.versions.viewport()
+        self._versions_viewport.installEventFilter(self)
         self._animated: dict[str, bool] = {}
         columns.addLayout(left, 1)
         columns.addLayout(right, 1)
@@ -679,15 +686,20 @@ class WorksPanel(QFrame):
             if any(w["id"] == select for w in self._all_works):
                 self.clear_filters()  # asked for a work the filter hides: show it
                 shown = self.shown_works()
-        self._fill_works(shown, select)
+        # A reload re-reads the selected work's versions even when it stays selected:
+        # that is where versions other machines wrote come in.
+        self._fill_works(shown, select, force_emit=True)
 
     def clear_filters(self) -> None:
         """Clear the works' filter words and menu filters (the sort stays)."""
         self.work_filter.clear(emit=False)
         self.filters.clear(emit=False)
 
-    def _fill_works(self, works: list[dict[str, Any]], select: str | None = None) -> None:
-        current = select or (self.selected_work() or {}).get("id")
+    def _fill_works(
+        self, works: list[dict[str, Any]], select: str | None = None, force_emit: bool = False
+    ) -> None:
+        previous = (self.selected_work() or {}).get("id")
+        current = select or previous
         self.works.blockSignals(True)
         self.works.clear()
         chosen = None
@@ -702,10 +714,16 @@ class WorksPanel(QFrame):
         if chosen is None and self.works.count():
             chosen = self.works.item(0)
         self._show_titles()
-        if chosen is not None:
-            self.works.setCurrentItem(chosen)
-        else:
+        if chosen is None:
             self.work_selected.emit(None)
+        elif not force_emit and previous is not None and chosen.data(ITEM_ROLE)["id"] == previous:
+            # Refiltering kept the same work: select it quietly, so its versions are not
+            # read again and its files not checked again on every keystroke.
+            self.works.blockSignals(True)
+            self.works.setCurrentItem(chosen)
+            self.works.blockSignals(False)
+        else:
+            self.works.setCurrentItem(chosen)
 
     def set_versions(self, versions: list[dict[str, Any]], select: str | None = None) -> None:
         self._all_versions = list(versions)
@@ -719,10 +737,7 @@ class WorksPanel(QFrame):
         for version in versions:
             item = QListWidgetItem()
             item.setData(ITEM_ROLE, version)
-            # What each badge means, then where its file is (local work) in a sentence.
-            item.setToolTip(
-                "\n".join(s for s in (_tip(version), str(version.get("tooltip") or "")) if s)
-            )
+            item.setToolTip(_row_tip(version))
             self.versions.addItem(item)
             if version["id"] == current:
                 chosen = item
@@ -739,15 +754,27 @@ class WorksPanel(QFrame):
     def _thumbnail_loaded(self, _path: str) -> None:
         self.versions.viewport().update()
 
+    def forget_missing_animations(self) -> None:
+        """Ask again on the next hover about thumbnails that did not play (Refresh): one
+        read while it was still being written or synced may play now."""
+        self._animated = {p: v for p, v in self._animated.items() if v}
+
     def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt's name
-        if watched is self.versions.viewport():
-            if event.type() == QEvent.Type.MouseMove:
+        # Closing the hub deletes the list before its viewport stops sending events
+        # (Windows): never touch a deleted list, or each event prints an error.
+        kind = event.type()
+        if (
+            kind in (QEvent.Type.MouseMove, QEvent.Type.Leave)
+            and watched is self._versions_viewport
+            and shiboken6.isValid(self.versions)
+        ):
+            if kind == QEvent.Type.MouseMove:
                 item = self.versions.itemAt(event.position().toPoint())
                 version = (item.data(ITEM_ROLE) if item is not None else None) or {}
                 self.play_thumbnail(version.get("thumb", version.get("thumbnail_path")))
-            elif event.type() == QEvent.Type.Leave:
+            else:
                 self.play_thumbnail(None)
-        return super().eventFilter(watched, event)
+        return False
 
     def play_thumbnail(self, path: str | None) -> None:
         """Play the animated thumbnail at ``path`` in its row; None stops it. Only a .gif
@@ -765,13 +792,31 @@ class WorksPanel(QFrame):
             self.versions.viewport().update()
         if not path or not path.lower().endswith(ANIMATED):
             return
-        if path not in self._animated:
-            self._animated[path] = is_animated(path)
-        if self._animated[path]:
+        found = self._animated.get(path)
+        if found is None:
+            found = is_animated(path)
+            if found or os.path.exists(path):  # a missing file may still be syncing
+                self._animated[path] = found
+        if found:
             movie = QMovie(path, parent=self)
-            movie.frameChanged.connect(lambda _n: self.versions.viewport().update())
+            movie.frameChanged.connect(lambda _n, p=path: self._repaint_playing(p))
             delegate.playing = (path, movie)
             movie.start()
+
+    def _repaint_playing(self, path: str) -> None:
+        """Repaint only the rows in view showing the animated thumbnail at ``path``, each
+        frame. Rows are looked up again every time, so a refreshed list is safe; rows out of
+        view need no repaint (reading a row copies its whole dict)."""
+        view = self.versions
+        viewport = view.viewport()
+        area = viewport.rect()
+        top = view.indexAt(area.topLeft()).row()
+        bottom = view.indexAt(area.bottomLeft()).row()
+        for i in range(max(top, 0), (bottom if bottom >= 0 else view.count() - 1) + 1):
+            item = view.item(i)
+            version = item.data(ITEM_ROLE) or {}
+            if version.get("thumb", version.get("thumbnail_path")) == path:
+                viewport.update(view.visualItemRect(item))
 
     def update_rows(self, view: QListWidget, change) -> None:
         """Replace each row's item with ``change(item)`` in place: no selection change,
@@ -782,7 +827,7 @@ class WorksPanel(QFrame):
             new = change(old)
             if new is not old and new != old:
                 item.setData(ITEM_ROLE, new)
-                item.setToolTip(_tip(new))
+                item.setToolTip(_row_tip(new))
 
     def selected_work(self) -> dict[str, Any] | None:
         item = self.works.currentItem()

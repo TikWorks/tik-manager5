@@ -7,6 +7,7 @@ Connection failures are retried with the same body, which is safe because
 
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import json
 import time
@@ -70,14 +71,6 @@ class RelayClient:
         self._opener = urllib.request.build_opener(*handlers)
 
     # Calls ---------------------------------------------------------------------------
-    def health(self) -> dict[str, Any]:
-        """``{ok, service, api}`` from the unsigned health call. Raises ``RelayUnreachable``."""
-        request = urllib.request.Request(self.url + "/v1/health", method="GET")
-        doc = self._send(request, retries=0)
-        if doc.get("service") != protocol.SERVICE:
-            raise RelayUnreachable(f"{self.url} answered, but it is not a Tik relay")
-        return doc
-
     def claim(
         self, stream_id: str, owner_token: str, hint: int = 0, request_id: str | None = None
     ) -> int:
@@ -89,7 +82,10 @@ class RelayClient:
             hint=int(hint),
             request_id=request_id or new_id(),
         )
-        return int(doc["number"])
+        number = doc.get("number")
+        if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+            raise RelayUnreachable(f"{self.url} answered, but not like a Tik relay")
+        return number
 
     def abandon(self, stream_id: str, number: int, owner_token: str) -> dict[str, Any]:
         return self._call("abandon", stream=stream_id, number=int(number), owner_token=owner_token)
@@ -133,7 +129,9 @@ class RelayClient:
                     last = exc
                     continue
                 self._raise_refusal(exc)
-            except OSError as exc:  # URLError, timeouts and resets are all OSErrors
+            except (OSError, http.client.HTTPException) as exc:
+                # URLError, timeouts and resets are OSErrors; a reply that is not HTTP at all
+                # (a TLS relay asked over http://, the wrong port) is an HTTPException
                 last = exc
         reason = getattr(last, "reason", last)
         raise RelayUnreachable(f"the relay at {self.url} is not answering ({reason})")
@@ -150,7 +148,7 @@ class RelayClient:
     def _raise_refusal(self, exc: urllib.error.HTTPError) -> None:
         try:
             doc = json.loads(exc.read().decode("utf-8"))
-        except (ValueError, UnicodeDecodeError, OSError):
+        except (ValueError, UnicodeDecodeError, OSError, http.client.HTTPException):
             doc = {}
         if not isinstance(doc, dict):
             doc = {}

@@ -4,7 +4,7 @@ attached to the DCC, and nothing else of the hub."""
 from __future__ import annotations
 
 import pytest
-from PySide6.QtWidgets import QApplication, QDialog
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from tik_manager5_hub import app
 from tik_manager5_hub.scene_dialogs import SceneDialogs, run_scene_dialog
@@ -105,3 +105,136 @@ def test_dialogs_come_up_owned_by_the_dcc(qtbot, maya_api, monkeypatch):
     host.background.shutdown()
     maya_api.dcc = dict(maya_api.dcc, window_handle=None)
     assert not host.own_dialogs()
+
+
+class _FakeDcc:
+    """The sidecar's publish calls, answered at once."""
+
+    def __init__(self, plan):
+        self.plan = plan
+        self.progress = {"running": True, "events": []}
+        self.calls = []
+
+    def call(self, method, **params):
+        self.calls.append((method, params))
+        if method == "dcc.publish_plan":
+            return self.plan
+        if method == "dcc.publish_progress":
+            return self.progress
+        return {"ok": True}
+
+
+class _Now:
+    def run(self, call, done, failed):
+        try:
+            result = call()
+        except Exception as exc:  # noqa: BLE001 - as the real one
+            failed(exc)
+            return
+        done(result)
+
+
+def _publish_window(qtbot, plan):
+    from tik_manager5_hub.views.publish_window import PublishWindow
+
+    api = _FakeDcc(plan)
+    window = PublishWindow(api, _Now())
+    qtbot.addWidget(window)
+    window.load()
+    return window, api
+
+
+PLAN = {
+    "ok": True,
+    "work_name": "SH0010_Animation_main",
+    "category": "Animation",
+    "work_version": 3,
+    "expected_number": 2,
+    "validations": [],
+    "trackers": [],
+    "extracts": [
+        {
+            "plugin": "source",
+            "label": "Source",
+            "optional": False,
+            "settings": {"step": {"type": "float", "default": 1.0}},
+        },
+        {
+            "plugin": "alembic",
+            "label": "Alembic",
+            "optional": True,
+            "settings": {"step": {"type": "float", "default": 1.0}},
+        },
+    ],
+}
+
+
+def _extract_box(window, plugin):
+    from PySide6.QtWidgets import QCheckBox
+
+    return window.extracts.cellWidget(window._extract_row(plugin), 0).findChild(QCheckBox)
+
+
+def test_a_failed_publish_keeps_the_extract_choices(qtbot):
+    window, api = _publish_window(qtbot, PLAN)
+    _extract_box(window, "alembic").setChecked(False)
+    window.extracts.selectRow(window._extract_row("alembic"))
+    window.form.editors[("step",)][0].setText("0.5")
+    window.extracts.selectRow(window._extract_row("source"))
+    window.form.editors[("step",)][0].setText("2")
+    window._finished({"ok": False, "message": "boom"})  # reads the plan again
+    options = window.options()
+    assert options["skip"] == ["alembic"]
+    assert options["settings"] == {"alembic": {"step": 0.5}, "source": {"step": 2.0}}
+    assert window.form.editors[("step",)][0].text() == "2.0"  # the first row, its value
+    # A plan without the alembic forgets it; a required extract is always on.
+    source_only = dict(PLAN, extracts=[dict(PLAN["extracts"][0])])
+    window.show_plan(source_only)
+    assert window.options()["skip"] == [] and set(window.options()["settings"]) == {"source"}
+
+
+def test_a_running_publish_asks_before_closing(qtbot, monkeypatch):
+    window, api = _publish_window(qtbot, PLAN)
+    window.notes.setPlainText("Final")
+    window.show()
+    window.publish()
+    assert window._timer.isActive()
+    asked = []
+
+    def answer(button):
+        def question(*args):
+            asked.append(args[1])
+            return button
+
+        return question
+
+    monkeypatch.setattr(QMessageBox, "question", answer(QMessageBox.StandardButton.No))
+    window.reject()  # Close, Esc and the window's X
+    assert asked and window.isVisible() and window._timer.isActive()
+    api.progress = {"running": False, "events": [], "result": {"ok": True, "message": "Done"}}
+    with qtbot.waitSignal(window.accepted, timeout=1000):
+        window._poll()
+    assert window.result == {"ok": True, "message": "Done"}
+    assert not window.isVisible()
+
+    window, api = _publish_window(qtbot, PLAN)
+    window.notes.setPlainText("Final")
+    window.show()
+    window.publish()
+    monkeypatch.setattr(QMessageBox, "question", answer(QMessageBox.StandardButton.Yes))
+    with qtbot.waitSignal(window.rejected, timeout=1000):
+        window.reject()
+    assert not window.isVisible() and not window._timer.isActive()
+
+
+def test_a_bad_progress_answer_stops_the_polling(qtbot, monkeypatch):
+    window, api = _publish_window(qtbot, PLAN)
+    window.notes.setPlainText("Final")
+    window.show()
+    window.publish()
+    api.progress = None  # not a dict: .get raises AttributeError
+    window._poll()
+    assert not window._timer.isActive() and window.problem.text()
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: pytest.fail("asked"))
+    window.reject()  # nothing runs any more: closes without asking
+    assert not window.isVisible()

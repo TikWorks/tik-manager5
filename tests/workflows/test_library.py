@@ -67,6 +67,18 @@ def test_read_reports_problems(library):
         library.path("../escape")
 
 
+def test_a_misnamed_file_is_listed_as_invalid_not_raised(library):
+    library.write(MODEL)
+    (library.directory / "Model.json").write_text("{}")
+    (library.directory / "backup.old.json").write_text("{}")
+    assert library.names() == ["Model", "backup.old", "model"]
+    for name in ("Model", "backup.old"):
+        workflow, problems = library.read(name)
+        assert workflow is None and [p.code for p in problems] == ["invalid_name"]
+        assert f"{name}.json is not a valid workflow file name" in problems[0].message
+    assert library.read("model")[1] == []
+
+
 def test_refuses_to_write_a_broken_graph(library):
     broken = Workflow(name="x", steps=(Step("a", "a"), Step("a", "b")))
     with pytest.raises(WorkflowError, match="used twice"):

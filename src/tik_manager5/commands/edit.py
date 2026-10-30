@@ -265,6 +265,12 @@ def run_purge(args: argparse.Namespace) -> int:
         raise CommandError(str(exc)) from None
     gone = f", {len(result.missing)} were already gone" if result.missing else ""
     print(f"Purged {_count(len(result.purged), 'record')}: {human(result.freed)} freed{gone}")
+    if result.failed:
+        count = _count(len(result.failed), "file")
+        print(f"{count} could not be removed; purge again, or remove by hand:")
+        for failure in result.failed:
+            print(f"  {failure['path']}: {failure['error']}")
+        return 1
     return 0
 
 

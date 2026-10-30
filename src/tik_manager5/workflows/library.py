@@ -104,13 +104,18 @@ class WorkflowLibrary:
     def path(self, name: str) -> Path:
         if not valid_name(name):
             raise WorkflowError(f"{name!r} is not a workflow name")
+        return self.file_path(name)
+
+    def file_path(self, name: str) -> Path:
+        """Where ``<name>.json`` is, without checking the name (for listing a misnamed file)."""
         return self.directory / (f"{name}.json")
 
     def layout_path(self, name: str) -> Path:
         return self.directory / (f"{name}{LAYOUT_SUFFIX}")
 
     def names(self) -> list[str]:
-        """Workflow file names, sorted. Layout files and stray files are left out."""
+        """Workflow file names, sorted. Layout files and dotfiles are left out; a file whose
+        name is not a workflow name is listed, so :meth:`read` reports it as invalid."""
         if not self.directory.is_dir():
             return []
         out = []
@@ -126,6 +131,14 @@ class WorkflowLibrary:
     def read(self, name: str) -> tuple[Workflow | None, list[Problem]]:
         """The workflow in ``<name>.json`` and the problems found reading it and in its
         graph. Plugins are not checked here (see :func:`tik_manager5.workflows.check_workflow`)."""
+        if not valid_name(name):
+            return None, [
+                Problem(
+                    "invalid_name",
+                    f"{self.file_path(name).name} is not a valid workflow file name: a "
+                    "workflow name is lowercase letters, digits, _ and - (rename the file)",
+                )
+            ]
         path = self.path(name)
         try:
             text = path.read_text(encoding="utf-8")

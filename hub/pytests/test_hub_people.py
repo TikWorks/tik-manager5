@@ -95,6 +95,39 @@ def test_person_chip_and_people_page(qtbot, window, studio_world, login, dialogs
     assert page.table.item(rows["Ece (inactive)"], 4).text() == "Inactive"
 
 
+def test_people_access_and_templates_read_when_shown(qtbot, window, studio_world, monkeypatch):
+    """Settings builds every page on each open and Apply: the pages that read the whole
+    project, hash the plugin files or list the templates do so when shown or searched."""
+    calls: list[str] = []
+    transport = window.api._transport
+
+    def counting(method, params):
+        calls.append(method)
+        return transport(method, params)
+
+    monkeypatch.setattr(window.api, "_transport", counting)
+    heavy = {"principals.seen", "studio.plugins", "project.tree", "project.templates"}
+    dialog = _dialog(qtbot, window, "user/general")
+    assert not heavy & set(calls)
+    dialog.select_page("studio/people")
+    assert calls.count("principals.seen") == 1
+    dialog.select_page("project/access")
+    assert calls.count("project.tree") == 1
+    dialog.select_page("user/templates")
+    assert calls.count("project.templates") == 1
+    assert dialog.pages["project/access"].table.rowCount() > 0
+    assert not {"studio.plugins"} & set(calls)
+
+    # A search reads the pages not shown yet, so it still finds what they hold.
+    dialog = _dialog(qtbot, window, "user/general")
+    found = dialog.search_settings("naming.py")
+    assert "studio/plugin-approval" not in found
+    (studio_world["folder"] / "plugins").mkdir()
+    (studio_world["folder"] / "plugins" / "naming.py").write_text("x = 1\n")
+    dialog = _dialog(qtbot, window, "user/general")
+    assert "studio/plugin-approval" in dialog.search_settings("naming.py")
+
+
 def test_access_tab_greyed_actions_and_read_only_settings(
     qtbot, window, studio_world, login, dialogs
 ):
@@ -132,6 +165,7 @@ def test_access_tab_greyed_actions_and_read_only_settings(
     dialog = _dialog(qtbot, window, "studio/preview")
     preview = dialog.pages["studio/preview"]
     assert not preview.widget().isEnabled()
+    dialog.select_page("studio/people")  # a page reads the sidecar when it is shown
     people = dialog.pages["studio/people"]
     assert not people.add_button.isEnabled() and "Ask arda" in people.add_button.toolTip()
     assert all(not b.isEnabled() for b in people.seen_buttons)
@@ -141,6 +175,8 @@ def test_access_tab_greyed_actions_and_read_only_settings(
 
 
 def test_history_and_plugin_approval(qtbot, window, studio_world, login, dialogs):
+    from PySide6.QtCore import QCoreApplication, QEvent
+
     from tik_manager5_hub.views.history_dialog import HistoryDialog
 
     # Every tree menu offers History...; it lists the creation and each rename.
@@ -157,6 +193,16 @@ def test_history_and_plugin_approval(qtbot, window, studio_world, login, dialogs
     whats = [dialog.table.item(r, 3).text() for r in range(dialog.table.rowCount())]
     assert whats == ["Created", "Renamed"]
     assert dialog.table.item(1, 1).text() == "arda" and dialog.table.item(1, 4).text() == "Shots2"
+    dialog.close()
+
+    # History... from the menu frees its dialog on close (each one stayed under the window).
+    for _ in range(2):
+        window.show_history(node)
+        opened = [d for d in window.findChildren(HistoryDialog) if d.isVisible()]
+        assert len(opened) == 1
+        opened[0].reject()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        assert not [d for d in window.findChildren(HistoryDialog) if d is not dialog]
 
     # A studio plugin waits for approval on Settings > Studio > Plugin approval.
     (studio_world["folder"] / "plugins").mkdir()
@@ -205,3 +251,31 @@ def test_import_a_tm4_commons(qtbot, window, tmp_path, login):
         assert version_meta({"created_by": "Admin"}).startswith("unknown (TM4: Admin)")
     finally:
         set_author_names({})
+
+
+def test_people_page_works_on_the_studio_it_shows(qtbot, window, studio_world, tmp_path):
+    """The open project's studio (X) is not the user's default (Y): the People page lists
+    and changes X, the studio it shows."""
+    other = tmp_path / "y_common"
+    other.mkdir()
+    window.api.raw("studio.init", folder=str(other), name="Studio Y")
+    UserSettings.load().set("general", "studio_folder", str(other))
+    window.open_project(studio_world["root"])
+    window.settle()
+    window.api.call("principals.create", name="Bea", logins=["bea"])
+
+    dialog = _dialog(qtbot, window, "studio/people")
+    page = dialog.pages["studio/people"]
+    assert page.status.get("folder") == str(studio_world["folder"])
+    names = {page.table.item(r, 0).text() for r in range(page.table.rowCount())}
+    assert "Bea" in names
+    page.newcomer_combo.setCurrentIndex(page.newcomer_combo.findData("observer"))
+    page.change_newcomers()
+    roles = {}
+    for name, handle in (("x", window.api.handle), ("y", None)):
+        resolved = window.api.raw("settings.get", handle=handle)
+        item = next(
+            i for i in resolved["items"] if (i["section"], i["key"]) == ("access", "newcomer_role")
+        )
+        roles[name] = (item.get("scopes") or {}).get("studio")
+    assert roles["x"] == "observer" and roles["y"] != "observer"

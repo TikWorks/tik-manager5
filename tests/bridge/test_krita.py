@@ -338,9 +338,34 @@ def test_extension_menu_and_events(krita, monkeypatch):
     krita.window.actions[1].triggered.emit(False)  # an error is printed, Krita goes on
 
     notified = []
-    monkeypatch.setattr(launch.ATTACH, "notify", lambda: notified.append(1))
-    krita.notifier().imageSaved.emit("a.kra")
-    assert notified == [1]
+    monkeypatch.setattr(launch.ATTACH, "notify", lambda: notified.append("notify"))
+    monkeypatch.setattr(launch.ATTACH, "scene_replaced", lambda: notified.append("replaced"))
+    krita.notifier().imageSaved.emit("a.kra")  # what the document holds stays
+    assert notified == ["notify"]
+    notified.clear()
+    krita.notifier().imageCreated.emit(None)  # a new or opened document (TM5-175)
+    krita.notifier().imageClosed.emit("a.kra")
+    assert notified == ["replaced", "notify", "replaced", "notify"]
+
+
+def test_the_handlers_own_documents_keep_the_held_ingests(krita, monkeypatch, tmp_path):
+    # An Import opens and closes its source, a Source extract closes its copy: Krita's
+    # notifier reports both, but the open document is the same one.
+    monkeypatch.setattr(krita.window, "qwindow", lambda: None)
+    extension.register()
+    notified = []
+    monkeypatch.setattr(launch.ATTACH, "notify", lambda: notified.append("notify"))
+    monkeypatch.setattr(launch.ATTACH, "scene_replaced", lambda: notified.append("replaced"))
+    krita.new_document()
+    handler = KritaHandler()
+    plate = tmp_path / "plate.png"
+    plate.write_text("png")
+    handler.ingest(str(plate), "pv-a", 1, "import")
+    handler.ingest(str(plate), "pv-b", 1, "import")
+    handler.save_copy(str(tmp_path / "copy.kra"))
+    assert "replaced" not in notified
+    krita.openDocument(str(plate))  # the artist opens another document
+    assert notified[-2:] == ["replaced", "notify"]
 
 
 def test_new_version_from_the_menu(krita, project, monkeypatch, hubs):
@@ -375,9 +400,6 @@ def test_install_writes_the_plugin_and_enables_it(tmp_path):
     assert "foo=1" in lines and "enable_other=true" in lines
     krita_setup.install(str(pykrita), str(BRIDGE), "/engine", str(kritarc))
     assert kritarc.read_text().count("enable_tik_manager5") == 1
-    removed = krita_setup.uninstall(str(pykrita), str(kritarc))
-    assert set(removed) == {str(desktop), str(init.parent)}
-    assert "enable_tik_manager5" not in kritarc.read_text()
     fresh = tmp_path / "new" / "kritarc"
     krita_setup.enable(str(fresh))
     assert fresh.read_text() == "[python]\nenable_tik_manager5=true\n"

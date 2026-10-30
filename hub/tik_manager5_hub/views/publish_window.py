@@ -24,7 +24,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QInputDialog,
     QLabel,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSplitter,
@@ -65,10 +66,8 @@ POLL_MS = 250
 
 
 class PublishWindow(QDialog):
-    """``api`` is attached to the DCC's sidecar; ``background`` runs the calls. ``published``
-    fires with the publish's DccResult when it worked."""
-
-    published = Signal(dict)
+    """``api`` is attached to the DCC's sidecar; ``background`` runs the calls. On success
+    ``result`` holds the publish's DccResult and the dialog is accepted."""
 
     def __init__(self, api: HubApi, background, parent: QWidget | None = None):
         super().__init__(parent)
@@ -199,7 +198,13 @@ class PublishWindow(QDialog):
 
     # -- calls -----------------------------------------------------------------------------
 
-    def _call(self, method: str, done: Callable[[Any], None], **params: Any) -> None:
+    def _call(
+        self,
+        method: str,
+        done: Callable[[Any], None],
+        on_failed: Callable[[], None] | None = None,
+        **params: Any,
+    ) -> None:
         self._set_busy(True)
 
         def finished(result: Any) -> None:
@@ -207,13 +212,18 @@ class PublishWindow(QDialog):
             done(result)
 
         def failed(exc: BaseException) -> None:
+            if on_failed is not None:
+                on_failed()  # before the busy redraw, so the rows draw what it put back
             self._set_busy(False)
             self.show_problem(exc.message if isinstance(exc, HubError) else str(exc))
 
         self.background.run(lambda: self.api.call(method, **params), finished, failed)
 
     def _set_busy(self, busy: bool) -> None:
+        changed = busy != self._busy
         self._busy = busy
+        if changed and self.checks:
+            self._fill_checks()  # the rows' Run, Fix, Select and Ignore follow the flag
         self._update_buttons()
 
     def load(self) -> None:
@@ -225,6 +235,10 @@ class PublishWindow(QDialog):
         if not plan.get("ok"):
             self.header.setText("Nothing to publish")
             self.show_problem(plan.get("message") or "The scene is not a work version.")
+            # The previous plan's checks and buttons must not stay usable.
+            self.checks = {}
+            self._fill_checks()
+            self._update_buttons()
             return
         self.header.setText(
             f"Publish {plan['work_name']}  ·  {plan['category']}  ·  about publish version "
@@ -243,10 +257,22 @@ class PublishWindow(QDialog):
         self.checks = {c["plugin"]: dict(c) for c in plan.get("validations") or []}
         self._fill_checks()
         self._fill_trackers(plan.get("trackers") or [])
+        # Read again after a failed publish: the extracts turned off and the values set for
+        # this publish stay, as the notes, the reasons and the tracker choice do.
+        self._keep_extract_values()
+        unchecked = {
+            self.extracts.item(row, 1).data(Qt.ItemDataRole.UserRole)
+            for row in range(self.extracts.rowCount())
+            if not self.extracts.cellWidget(row, 0).findChild(QCheckBox).isChecked()
+        }
+        kept = self._extract_values
+        self._shown_extract = None  # clearing the rows must not save the form again
         self.extracts.setRowCount(0)
-        self._extract_values = {}
-        for extract in plan.get("extracts") or []:
-            self._add_extract(extract)
+        extracts = plan.get("extracts") or []
+        planned = {e["plugin"] for e in extracts}
+        self._extract_values = {k: v for k, v in kept.items() if k in planned}
+        for extract in extracts:
+            self._add_extract(extract, checked=extract["plugin"] not in unchecked)
         if self.extracts.rowCount():
             self.extracts.selectRow(0)
         self._update_buttons()
@@ -262,13 +288,28 @@ class PublishWindow(QDialog):
             return ""
         return f"Writes to {found['abs_folder']}" if found.get("ok") else ""
 
+    def _restore(self, before: dict[str, str]) -> None:
+        """Put back the states a failed call marked running: nothing ran."""
+        for name, state in before.items():
+            check = self.checks.get(name)
+            if check is not None and check.get("state") == "running":
+                check["state"] = state
+
+    def _states(self, names: list[str]) -> dict[str, str]:
+        return {n: self.checks[n].get("state") for n in names if n in self.checks}
+
     def validate(self, plugin: str | None = None) -> None:
         names = [plugin] if plugin else list(self.checks)
+        before = self._states(names)
         for name in names:
-            if self.checks.get(name, {}).get("state") != "unavailable":
-                self._set_state(name, "running")
+            check = self.checks.get(name)
+            if check is not None and check.get("state") != "unavailable":
+                check["state"] = "running"
+        if self._busy:
+            self._fill_checks()  # once, not once per check
+        # Else _call's _set_busy(True) redraws the rows, disabled.
         params: dict[str, Any] = {"plugin": plugin} if plugin else {}
-        self._call("dcc.validate", self._checked, **params)
+        self._call("dcc.validate", self._checked, on_failed=lambda: self._restore(before), **params)
 
     def _checked(self, result: dict[str, Any]) -> None:
         if result.get("scene_hash"):
@@ -287,8 +328,9 @@ class PublishWindow(QDialog):
         self._update_buttons()
 
     def fix(self, plugin: str) -> None:
+        before = self._states([plugin])
         self._set_state(plugin, "running")
-        self._call("dcc.fix", self._checked, plugin=plugin)
+        self._call("dcc.fix", self._checked, on_failed=lambda: self._restore(before), plugin=plugin)
 
     def fix_all(self) -> None:
         names = [n for n, c in self.checks.items() if c["state"] == "failed" and c["fixable"]]
@@ -300,8 +342,9 @@ class PublishWindow(QDialog):
                 self._checked(result)
             if names:
                 name = names.pop(0)
+                before = self._states([name])
                 self._set_state(name, "running")
-                self._call("dcc.fix", step, plugin=name)
+                self._call("dcc.fix", step, on_failed=lambda: self._restore(before), plugin=name)
 
         step()
 
@@ -413,36 +456,45 @@ class PublishWindow(QDialog):
         self.status.setText("Publishing...")
 
         def started(answer: dict[str, Any]) -> None:
-            self._set_busy(True)
             self._timer.start()
+            self._set_busy(True)
 
         self._call("dcc.publish_start", started, **options)
 
     def _poll(self) -> None:
         try:
             state = self.api.call("dcc.publish_progress", since=len(self.events))
-        except HubError as exc:
+            changed = False
+            for event in state.get("events") or []:
+                self.events.append(event)
+                changed = self._show_event(event, refresh=False) or changed
+            if changed:
+                self._fill_checks()  # once per batch, not once per event
+            ended = not state.get("running") and state.get("result") is not None
+        except Exception as exc:  # noqa: BLE001 - a bad answer must not keep polling forever
             self._timer.stop()
             self._set_busy(False)
-            self.show_problem(exc.message)
+            self.show_problem(exc.message if isinstance(exc, HubError) else str(exc))
             return
-        for event in state.get("events") or []:
-            self.events.append(event)
-            self._show_event(event)
-        if not state.get("running") and state.get("result") is not None:
+        if ended:
             self._timer.stop()
             self._set_busy(False)
             self._finished(state["result"])
 
-    def _show_event(self, event: dict[str, Any]) -> None:
+    def _show_event(self, event: dict[str, Any], refresh: bool = True) -> bool:
+        """Show one progress event; True when it changed a check. With ``refresh`` off
+        the checks table is left for the caller to redraw once."""
         name, state = event.get("plugin", ""), event.get("state", "")
+        changed = False
         if event.get("kind") == "validator" and name in self.checks:
             check = self.checks[name]
             check["state"] = "ignored" if event.get("ignored") else state
             if "message" in event:
                 check["message"] = event["message"]
                 check["detail"] = event.get("detail", "")
-            self._fill_checks()
+            changed = True
+            if refresh:
+                self._fill_checks()
         elif event.get("kind") == "extractor":
             row = self._extract_row(name)
             if row >= 0:
@@ -453,13 +505,13 @@ class PublishWindow(QDialog):
                 item.setToolTip(event.get("detail") or event.get("message") or "")
                 self.extracts.setItem(row, 2, item)
         self.status.setText(f"{name}: {STATES.get(state, (state, ''))[0]}")
+        return changed
 
     def _finished(self, result: dict[str, Any]) -> None:
         self.result = result
         lines = [str(d) for d in result.get("details") or [] if d]
         if result.get("ok"):
             self.status.setText(result.get("message") or "Published.")
-            self.published.emit(result)
             self.accept()
             return
         self.show_problem("\n".join([result.get("message") or "The publish failed."] + lines))
@@ -551,11 +603,11 @@ class PublishWindow(QDialog):
             self.checks[plugin]["state"] = state
             self._fill_checks()
 
-    def _add_extract(self, extract: dict[str, Any]) -> None:
+    def _add_extract(self, extract: dict[str, Any], checked: bool = True) -> None:
         row = self.extracts.rowCount()
         self.extracts.insertRow(row)
         box = QCheckBox(extract["label"])
-        box.setChecked(True)
+        box.setChecked(checked or not extract.get("optional"))  # a required one is always on
         box.setEnabled(bool(extract.get("optional")))
         box.setToolTip(
             (extract.get("description") or "")
@@ -614,9 +666,28 @@ class PublishWindow(QDialog):
         shortest = max(1, int(getattr(self, "notes_min", 0) or 0))  # TM5-158
         self.publish_button.setEnabled(ready and len(self.notes.toPlainText().strip()) >= shortest)
 
+    def reject(self) -> None:
+        """Close, Esc and the window's X ask first while a publish runs in the DCC: closing
+        stops the polling, and the hub would never hear how the publish ended."""
+        if self._timer.isActive() and not _close_while_publishing(self):
+            return
+        super().reject()
+
     def done(self, code: int) -> None:  # noqa: D401 - Qt's name
         self._timer.stop()
         super().done(code)
+
+
+def _close_while_publishing(parent: QWidget) -> bool:
+    """Ask before closing on a publish still running in the DCC; True to close anyway."""
+    answer = QMessageBox.question(
+        parent,
+        "Close while publishing?",
+        "The publish is still running in the DCC. Close anyway? The hub will not show how it ends.",
+        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        QMessageBox.StandardButton.No,
+    )
+    return answer == QMessageBox.StandardButton.Yes
 
 
 def _with_defaults(schema: dict[str, Any], values: dict[str, Any]) -> None:

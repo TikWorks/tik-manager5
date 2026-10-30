@@ -11,11 +11,15 @@ imported.
 
 from __future__ import annotations
 
+import logging
+import sqlite3
 import threading
 from typing import Any
 
 from tik_manager5.sidecar.api import HANDLE, Param, SidecarApi, _engine, method, record_dict
 from tik_manager5.sidecar.errors import InvalidParams
+
+LOG = logging.getLogger(__name__)
 
 RECORD = Param("record_id", "id", description="A work version or publish version.")
 
@@ -254,12 +258,14 @@ def _local_latest_reachable(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any
     with project.lock:
         engine.refresh()
         engine.authorize("read", p["work_id"])
-        record, newer = engine.local.latest_reachable(p["work_id"])
+        record, newer = engine.local.latest_reachable_located(p["work_id"])
+        for r, _ in newer:
+            engine.authorize("read", r.id)  # as Engine.locate does
         return {
             "record": record_dict(record) if record is not None else None,
             "newer": [
-                {**engine.locate(r.id).to_dict(), "number": int(r.body.get("number", 0))}
-                for r in newer
+                {**location.to_dict(), "number": int(r.body.get("number", 0))}
+                for r, location in newer
             ],
         }
 
@@ -396,6 +402,13 @@ class _Transfers:
         self.results: list[dict[str, Any]] = []
         self.progress: dict[str, Any] = {}
         self._engine = None
+        # The worker's own LocalCache on the project's cache file (None: in memory). Its
+        # connections are closed at the end of each run.
+        self._cache = None
+        # local.jobs' unsent summary while the worker runs, and the job states it was
+        # computed for (see _jobs_payload).
+        self.summary: dict[str, Any] | None = None
+        self.summary_key: tuple | None = None
 
     def running(self) -> bool:
         return self.thread is not None and self.thread.is_alive()
@@ -404,22 +417,69 @@ class _Transfers:
         if self._engine is None:
             from tik_manager5.engine import Engine
             from tik_manager5.engine.auth import GrantPolicy
+            from tik_manager5.engine.grants import AccessPolicy
+            from tik_manager5.engine.identity import adopt
 
             main = self.project.engine
             store = self.api.store_factory(self.project.project_root, self.project.actor)
-            policy = main.ctx.policy
-            if isinstance(policy, GrantPolicy):
-                policy = GrantPolicy(store)
-            self._engine = Engine(
-                store,
-                self.project.project_root,
-                main.principal,
-                policy,
-                host=main.ctx.host,
-                local_files=main.local.folder,
-            )
+            self._cache = self._open_cache(store)
+            try:
+                index = None
+                if self._cache is not None:
+                    from tik_manager5.engine.cache_index import CacheIndex
+
+                    # Reads only the events past the cache's marks.
+                    index = CacheIndex(self._cache)
+                policy = main.ctx.policy
+                if isinstance(policy, GrantPolicy):
+                    policy = GrantPolicy(index if index is not None else store)
+                elif isinstance(policy, AccessPolicy):
+                    policy = AccessPolicy()  # bound to the worker's engine, not the project's
+                self._engine = Engine(
+                    store,
+                    self.project.project_root,
+                    main.principal,
+                    policy,
+                    index=index,
+                    host=main.ctx.host,
+                    local_files=main.local.folder,
+                )
+            except BaseException:
+                self._close_cache()
+                self._cache = None
+                raise
+            if main.identity is not None:
+                # Same person, same evidence: records carry meta.identity when the
+                # project's engine stamps them (decision 0013).
+                adopt(self._engine, main.identity)
             self._engine.local.queue_clock = main.local.queue_clock
         return self._engine
+
+    def _open_cache(self, store):
+        """A LocalCache on the file the project's own cache uses, so the worker's engine
+        does not index every record on the share again; None when the project indexes in
+        memory. A second instance on one file is safe (marks only move forward), and it
+        writes no snapshot: the project's cache does."""
+        path = getattr(self.project.cache, "path", None)
+        if path is None:
+            return None
+        from tik_manager5.cache import LocalCache
+
+        try:
+            return LocalCache(path, store)
+        except (OSError, sqlite3.Error) as exc:
+            LOG.warning("transfers of %s index in memory (%s)", self.project.project_root, exc)
+            return None
+
+    def _close_cache(self) -> None:
+        if self._cache is None:
+            return
+        try:
+            self._cache.close()  # the next use opens a connection again
+        except (OSError, sqlite3.Error) as exc:  # pragma: no cover - best effort
+            LOG.warning(
+                "closing the transfers cache of %s failed: %s", self.project.project_root, exc
+            )
 
     def start(self) -> bool:
         with self.lock:
@@ -445,6 +505,8 @@ class _Transfers:
             results = self.engine().run_transfers(stop=self.stop.is_set, on_progress=on_progress)
         except Exception as exc:  # noqa: BLE001 - reported to the hub, never lost
             results = [{"job": None, "ok": False, "state": "error", "message": str(exc)}]
+        finally:
+            self._close_cache()
         self.progress = {}
         self.results = (self.results + results)[-50:]
 
@@ -459,10 +521,19 @@ def _transfers(api: SidecarApi, project: Any) -> _Transfers:
 
 
 def _jobs_payload(engine: Any, worker: _Transfers) -> dict[str, Any]:
+    jobs = engine.transfer_jobs()
+    running = worker.running()
+    # The summary refreshes and scans every version. The hub polls this every second while
+    # transfers run, so then it is computed again only when a job's state changed (a send
+    # finished); once the worker stops, every call computes it afresh.
+    key = tuple((j.id, j.state) for j in jobs)
+    if not running or worker.summary is None or key != worker.summary_key:
+        worker.summary = engine.unsent_summary()
+        worker.summary_key = key
     return {
-        "jobs": [j.to_dict() for j in engine.transfer_jobs()],
-        "summary": engine.unsent_summary(),
-        "running": worker.running(),
+        "jobs": [j.to_dict() for j in jobs],
+        "summary": worker.summary,
+        "running": running,
         "progress": dict(worker.progress),
         "results": list(worker.results),
     }
@@ -508,6 +579,8 @@ def _local_queue(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     result="{queued: integer, started: boolean, running: boolean, results: object[]}",
 )
 def _local_run_queue(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.localization.queue import ACTIVE
+
     project, engine = _engine(api, p)
     queued = []
     with project.lock:
@@ -518,7 +591,7 @@ def _local_run_queue(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
                 queued = engine.queue_unsent()
             elif found.auto_send_latest:
                 queued = engine.queue_unsent(latest_only=True)
-        due = bool(engine.transfer_jobs(("queued", "running")))
+        due = bool(engine.transfer_jobs(ACTIVE))
     worker = _transfers(api, project)
     started = worker.start() if due else False
     if p["wait"] and worker.thread is not None:

@@ -54,3 +54,61 @@ def test_init_binds_and_show_says_why(tmp_path, capsys):
     assert out.startswith("Studio X (")
     code, _, err = _run(capsys, "studio", "locate", tmp_path / "show", tmp_path / "mine")
     assert code == 1 and "not a studio" in err
+
+
+def test_init_founds_the_studio_as_the_login_not_tik_user(tmp_path, capsys, monkeypatch):
+    from tik_manager5.engine import identity as identity_module
+    from tik_manager5.engine.identity import login_principal
+    from tik_manager5.engine.people import People
+    from tik_manager5.engine.settings import Studio
+
+    monkeypatch.setattr(identity_module, "os_login", lambda: "arda")
+    monkeypatch.setenv("TIK_USER", "Someone")
+    folder = tmp_path / "studio"
+    folder.mkdir()
+    code, _, err = _run(capsys, "studio", "init", folder, "--name", "Studio X")
+    assert code == 0, err
+    people = People(Studio(folder, login_principal("arda"), max_age=0))
+    founder = people.by_login("arda")
+    assert founder is not None
+    assert [p for p in people.list() if not p.logins] == []
+    monkeypatch.delenv("TIK_USER")
+    code, _, err = _run(capsys, "studio", "rename", folder, "Studio Y")
+    assert code == 0, err
+
+
+def test_rename_honours_tik_user_only_in_open_mode(tmp_path, capsys, monkeypatch):
+    from tik_manager5.engine import identity as identity_module
+
+    login = {"login": "arda"}
+    monkeypatch.setattr(identity_module, "os_login", lambda: login["login"])
+    folder = tmp_path / "studio"
+    folder.mkdir()
+    _run(capsys, "studio", "init", folder, "--name", "Studio X")
+    UserSettings.load().set("general", "studio_folder", str(folder))
+    _run(capsys, "people", "add", "Mallory", "--login", "mallory")
+
+    # Guardrails: an artist asking to be the owner acts as themselves, and is refused.
+    login["login"] = "mallory"
+    code, _, err = _run(capsys, "studio", "rename", folder, "Studio M")
+    assert code == 1 and "needs Admin" in err
+    monkeypatch.setenv("TIK_USER", "arda")
+    code, _, err = _run(capsys, "studio", "rename", folder, "Studio M")
+    assert code == 1 and "guardrails mode" in err
+    code, out, _ = _run(capsys, "studio", "show", folder, "--json")
+    assert json.loads(out)["name"] == "Studio X"
+    # Show reads as the login too: the asked-for identity changes nothing it reports.
+    monkeypatch.delenv("TIK_USER")
+    assert _run(capsys, "studio", "show", folder, "--json")[1] == out
+    monkeypatch.setenv("TIK_USER", "arda")
+
+    # Open mode honours the asked-for identity.
+    monkeypatch.delenv("TIK_USER")
+    login["login"] = "arda"
+    assert _run(capsys, "access", "mode", "open")[0] == 0
+    login["login"] = "mallory"
+    monkeypatch.setenv("TIK_USER", "arda")
+    code, _, err = _run(capsys, "studio", "rename", folder, "Studio M")
+    assert code == 0, err
+    code, out, _ = _run(capsys, "studio", "show", folder, "--json")
+    assert json.loads(out)["name"] == "Studio M"

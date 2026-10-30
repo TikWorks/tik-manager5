@@ -38,6 +38,7 @@ Rules:
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -86,6 +87,14 @@ def safe_name(name: str, fallback: str) -> str:
     except InvalidName:
         text = naming.sanitize_component(fallback)
     return text
+
+
+def _by_parent(entities: list[TrackerEntity]) -> dict[str | None, list[TrackerEntity]]:
+    """``entities`` grouped by ``parent_id``, each group in the order of ``entities``."""
+    grouped: dict[str | None, list[TrackerEntity]] = {}
+    for entity in entities:
+        grouped.setdefault(entity.parent_id, []).append(entity)
+    return grouped
 
 
 @dataclass
@@ -265,6 +274,10 @@ class Sync:
         episodes = by_kind.get("episode", [])
         sequences = by_kind.get("sequence", [])
         shots = by_kind.get("shot", [])
+        # Children by parent, each list still in the (name, id) order sorted above.
+        assets_of = _by_parent(assets)
+        sequences_of = _by_parent(sequences)
+        shots_of = _by_parent(shots)
         roots: dict[str, _Node | None] = {}
 
         def make_root(root_id: str) -> None:
@@ -296,7 +309,7 @@ class Sync:
             make_root("assets")
         type_ids = {t.id for t in types}
         for asset_type in types:
-            mine = [a for a in assets if a.parent_id == asset_type.id]
+            mine = assets_of.get(asset_type.id, [])
             if not mine:
                 continue  # TM4 makes a type's subproject when an asset needs it
             node = container(asset_type, roots.get("assets"))
@@ -314,15 +327,13 @@ class Sync:
 
         def sequence_tree(sequence: TrackerEntity, parent: _Node | None) -> None:
             node = container(sequence, parent)
-            for shot in shots:
-                if shot.parent_id == sequence.id:
-                    task_of(shot, node)
+            for shot in shots_of.get(sequence.id, []):
+                task_of(shot, node)
 
         for episode in episodes:
             node = container(episode, roots.get("shots"))
-            for sequence in sequences:
-                if sequence.parent_id == episode.id:
-                    sequence_tree(sequence, node)
+            for sequence in sequences_of.get(episode.id, []):
+                sequence_tree(sequence, node)
         for sequence in sequences:
             if sequence.parent_id not in episode_ids:
                 sequence_tree(sequence, roots.get("shots"))
@@ -489,23 +500,31 @@ class Sync:
                     )
                 return None  # hidden on purpose: nothing to say until it is back
             if self._hidden_here(record.id):
-                self._plan.findings.append(
-                    Finding(
-                        "deleted_here",
-                        path,
-                        f"Deleted in TM5 but still on {label}; restore it to sync it again.",
-                        tracker_id,
-                        record.id,
+                # Only the topmost deleted record says so: one under a deleted or hidden
+                # record comes back when that record is restored, so it has nothing to add.
+                if index.is_deleted(record.id) and not any(
+                    index.is_deleted(rid) for rid in index.lineage(record.id)[1:]
+                ):
+                    self._plan.findings.append(
+                        Finding(
+                            "deleted_here",
+                            path,
+                            f"Deleted in TM5 but still on {label}; restore it to sync it again.",
+                            tracker_id,
+                            record.id,
+                        )
                     )
-                )
                 return None
-            if parent is not None and parent.record_id and record.parent_id != parent.record_id:
+            # The logical parent (TM5-171): a record moved with ``Engine.move`` to match the
+            # tracker is in sync, and one moved only in TM5 is out of sync.
+            parent_here = index.parent_of(record.id)
+            if parent is not None and parent.record_id and parent_here != parent.record_id:
                 self._plan.findings.append(
                     Finding(
                         "moved",
                         path,
-                        f"Moved on {label} (now under {parent.path or 'the project'}); TM5 keeps "
-                        "it where it is.",
+                        f"Under {parent.path or 'the project'} on {label}, elsewhere in TM5; "
+                        "TM5 keeps it where it is.",
                         tracker_id,
                         record.id,
                     )
@@ -518,6 +537,18 @@ class Sync:
         path = f"{parent.path}/{name}" if parent.path else name
         group = "category" if kind == "category" else "subproject|task"
         planned = self._planned_names.setdefault((parent.ref, group), set())
+        if naming.collision_key(name) in planned:
+            # Checked before adopting a sibling too: a second entry with a colliding name
+            # would otherwise plan a second link onto the record the first one adopted.
+            self._plan.findings.append(
+                Finding(
+                    "duplicate",
+                    path,
+                    f"{label} has two entries named {name!r} here; only the first was synced.",
+                    tracker_id,
+                )
+            )
+            return None
         if parent.record_id is not None:
             for sibling in index.children(parent.record_id, kind):
                 if naming.collision_key(index.label(sibling.id)) != naming.collision_key(name):
@@ -573,16 +604,6 @@ class Sync:
                         )
                     )
                     return None
-        if naming.collision_key(name) in planned:
-            self._plan.findings.append(
-                Finding(
-                    "duplicate",
-                    path,
-                    f"{label} has two entries named {name!r} here; only the first was synced.",
-                    tracker_id,
-                )
-            )
-            return None
         planned.add(naming.collision_key(name))
         extra = ""
         if metadata:
@@ -643,7 +664,7 @@ class Sync:
             current = index.label(record.id)
             if naming.collision_key(current) != naming.collision_key(name) or current != name:
                 clash = None
-                for sibling in index.children(record.parent_id, record.kind):
+                for sibling in index.children(index.parent_of(record.id), record.kind):
                     if sibling.id != record.id and naming.collision_key(
                         index.label(sibling.id)
                     ) == naming.collision_key(name):
@@ -730,14 +751,16 @@ class Sync:
             )
 
     # Applying ---------------------------------------------------------------------------
-    def apply(self, plan: SyncPlan) -> SyncResult:
+    def apply(self, plan: SyncPlan, people: Mapping[str, str] | None = None) -> SyncResult:
         """Write a plan through the engine, as the tracker sync service person
         (``SYNC_PRINCIPAL``, the one a tracker-driven project lets change its structure).
-        A change that fails is reported and skipped, with everything planned under it."""
+        A change that fails is reported and skipped, with everything planned under it.
+        ``people`` is :meth:`lookup_people`'s answer when the caller asked the tracker before
+        taking its lock; without it the tracker is asked here."""
         with self.engine.acting_as(SYNC_PRINCIPAL):
-            return self._apply(plan)
+            return self._apply(plan, people)
 
-    def _apply(self, plan: SyncPlan) -> SyncResult:
+    def _apply(self, plan: SyncPlan, people: Mapping[str, str] | None = None) -> SyncResult:
         engine = self.engine
         result = SyncResult(plan, dry_run=False)
         ids: dict[str, str] = {}
@@ -789,30 +812,60 @@ class Sync:
                             record_id,
                         )
                     )
-        result.people = self._map_people()
+        result.people = self._map_people(people)
         return result
 
-    def _map_people(self) -> int:
-        """Match the project's people to tracker people by email: a ``tracker.<name>``
-        annotation ``{person_id, email}`` on each principal record, so a post can name who
-        published. Returns how many changed. A tracker that cannot say is skipped."""
+    def people_emails(self) -> list[str]:
+        """The emails of the project's live people, each once. It catches the index up first
+        (people added on other machines count) and reads it only, so a caller holding the
+        project's lock can ask the tracker afterwards without it."""
+        self.engine.refresh()
+        index = self.engine.index
+        emails: dict[str, None] = {}
+        for person in index.records("principal"):
+            email = str(person.body.get("email") or "").strip()
+            if email and not index.is_deleted(person.id):
+                emails[email] = None
+        return list(emails)
+
+    def lookup_people(self, emails: list[str]) -> dict[str, str] | None:
+        """Ask the tracker for each email's person id (``""`` when it has none). It never
+        reads the index, so it runs outside the project's lock. A tracker that cannot say
+        gives None; one that fails stops there and gives what it found so far."""
         find = getattr(self.tracker, "person_id", None)
         if find is None:
-            return 0
+            return None
+        found: dict[str, str] = {}
+        for email in emails:
+            try:
+                found[email] = str(find(email) or "")
+            except TrackerError:
+                break
+        return found
+
+    def _map_people(self, found: Mapping[str, str] | None = None) -> int:
+        """Match the project's people to tracker people by email: a ``tracker.<name>``
+        annotation ``{person_id, email}`` on each principal record, so a post can name who
+        published. Returns how many changed. A tracker that cannot say is skipped.
+
+        ``found`` is :meth:`lookup_people`'s answer, asked before the caller took its lock;
+        without it the tracker is asked here. Each principal is read again now, so an email
+        not looked up (changed or added since) waits for the next sync."""
+        if found is None:
+            found = self.lookup_people(self.people_emails())
+            if found is None:
+                return 0
         index = self.engine.index
         changed = 0
         for person in index.records("principal"):
             email = str(person.body.get("email") or "").strip()
             if not email or index.is_deleted(person.id):
                 continue
-            current = index.value(person.id, self.field)
-            current = current if isinstance(current, dict) else {}
-            try:
-                person_id = str(find(email) or "")
-            except TrackerError:
-                return changed
+            person_id = found.get(email, "")
             if not person_id:
                 continue
+            current = index.value(person.id, self.field)
+            current = current if isinstance(current, dict) else {}
             if current.get("person_id") == person_id and current.get("email") == email:
                 continue
             value = {**current, "person_id": person_id, "email": email}

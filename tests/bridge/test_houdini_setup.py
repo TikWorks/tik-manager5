@@ -30,6 +30,7 @@ def hou(monkeypatch):
     monkeypatch.delenv("JOB", raising=False)
     monkeypatch.delenv("TIK_PROJECT_ROOT", raising=False)
     loaders._ENGINES.clear()
+    loaders._MENU_MISSES.clear()
     return module
 
 
@@ -65,6 +66,10 @@ def test_inventory_methods_on_loader_nodes(hou, tmp_path):
     v2 = tmp_path / "hero_v002.abc"
     assert handler.replace_input(sop, str(v2)) is True
     assert hou.nodes[sop].parm("fileName").unexpandedString() == "$JOB/hero_v002.abc"
+    # A bundle's folder or a TM4 range is not one file: the session brings it in again.
+    assert handler.replace_input(sop, str(tmp_path)) is False
+    assert handler.replace_input(sop, str(tmp_path / "cam.1001-1100#.bgeo.sc")) is False
+    assert hou.nodes[sop].parm("fileName").unexpandedString() == "$JOB/hero_v002.abc"
     merged = handler.ingest(str(tmp_path / "fx.hip"), "pv-2", 1)
     assert handler.replace_input(merged[0], str(v2)) is False
 
@@ -94,6 +99,7 @@ def test_startup_sets_job_and_follows_scene_events(hou, deferred, monkeypatch, p
     monkeypatch.setattr(loaders, "ensure_assets", lambda build=True: calls.append("assets"))
     monkeypatch.setattr(loaders, "refresh_scene", lambda: calls.append("refresh") or 0)
     monkeypatch.setattr(launch, "notify", lambda: calls.append("notify"))
+    monkeypatch.setattr(launch, "scene_replaced", lambda: calls.append("replaced"))
     monkeypatch.setattr(startup, "_STATE", {"registered": False})
     monkeypatch.setenv("TIK_PROJECT_ROOT", "/studio/fallback")
 
@@ -110,11 +116,14 @@ def test_startup_sets_job_and_follows_scene_events(hou, deferred, monkeypatch, p
     scene.parent.mkdir()
     hou.hipFile.load(str(scene))
     assert hou.env["JOB"] == str(project["root"]).replace("\\", "/")
-    assert calls == ["refresh", "notify"]
+    assert calls == ["refresh", "replaced", "notify"]
     calls.clear()
-    hou.hipFile.fire("AfterSave")
+    hou.hipFile.fire("AfterSave")  # the same scene: what it holds stays
     hou.hipFile.fire("AfterMerge")  # not an event Tik Manager follows
     assert calls == ["notify"]
+    calls.clear()
+    hou.hipFile.fire("AfterClear")  # File > New
+    assert calls == ["replaced", "notify"]
 
 
 def test_startup_in_hython_never_builds_loaders(hou, monkeypatch, capsys):
@@ -273,7 +282,12 @@ def published(hou, project):
 
         versions.append(engine.publish(made.work_version.id, extract, "alembic"))
     engine.promote_publish_version(versions[0].id)
-    return {"engine": engine, "versions": versions, "publish_id": versions[0].parent_id}
+    return {
+        "engine": engine,
+        "versions": versions,
+        "publish_id": versions[0].parent_id,
+        "work_version_id": made.work_version.id,
+    }
 
 
 def loader(hou, path, type_name=loaders.SOP_TYPE, **values):
@@ -347,6 +361,19 @@ def test_loader_problems_show_on_the_node(hou, published):
     assert lop.parm("tik_usd_file").eval().endswith("v002/hero.usd")
 
 
+def test_pick_publish_leaves_out_publishes_under_deleted_records(published, project):
+    """Deletion does not cascade: a publish under a deleted shot or work is not offered."""
+    engine = published["engine"]
+    assert loaders.publish_choices(engine)
+    engine.delete(project["shot"].id)
+    assert loaders.publish_choices(engine) == {}
+    engine.restore(project["shot"].id)
+    assert list(loaders.publish_choices(engine).values()) == [published["publish_id"]]
+    work_id = engine.index.get(published["work_version_id"]).parent_id
+    engine.delete_work(work_id)
+    assert loaders.publish_choices(engine) == {}
+
+
 def test_loader_menus_and_picking(hou, published):
     node = loader(hou, "/obj/geo1/tik_import1")
     assert loaders.element_menu(node) == ["", "Entry element"]
@@ -387,6 +414,227 @@ def test_scene_refresh_and_inventory_update(hou, published):
     assert live.parm("tik_number").eval() == 1
     assert live.parm(STAMP_ID_PARM).eval() == v1.id
     assert HoudiniHandler().replace_input(live.path(), "/elsewhere/x.abc") is False
+
+
+def test_inventory_update_keeps_a_loader_following_the_live_folder(hou, published, monkeypatch):
+    # With Stable paths on, the inventory hands a LIVE loader the LIVE folder's file: the
+    # loader re-resolves in place (no remove, no re-ingest through a plugin it is not).
+    from tik_manager5.engine import stable_paths as sp
+
+    engine, pid = published["engine"], published["publish_id"]
+    v1, v2 = published["versions"]
+    engine.set_setting("publish", "stable_paths", "live")
+    engine.publishing.refresh_stable_paths(pid)
+    geo_object(hou, "geo1")
+    live = loader(hou, "/obj/geo1/live", tik_publish_id=pid)
+    assert loaders.update(live) == ""
+    held = sp.read_stable(engine.publishing.stable_dir(pid), "live")["elements"]["alembic"]
+    in_live = str(Path(engine.publishing.stable_dir(pid)) / "LIVE" / held["path"])
+    assert HoudiniHandler().replace_input(live.path(), in_live) is True
+    assert live.parm("tik_follow").eval() == "live"
+    assert live.parm(STAMP_ID_PARM).eval() == v2.id
+
+    # The same through the session, from a stale v001 stamp.
+    handler = HoudiniHandler()
+    handler.write_input_stamp(live.path(), v1.id, 1)
+    result = Session(engine, handler).update_input(v1.id)
+    assert result.ok, result.message
+    assert live.path() in hou.nodes
+    assert live.parm("tik_follow").eval() == "live"
+    assert live.parm(STAMP_ID_PARM).eval() == v2.id
+
+    # A loader that cannot move in place is never removed: no ingestor brings it back.
+    monkeypatch.setattr(loaders, "retarget", lambda node, abs_path: False)
+    handler.write_input_stamp(live.path(), v1.id, 1)
+    result = Session(engine, handler).update_input(v1.id)
+    assert not result.ok and "in place" in result.message
+    assert live.path() in hou.nodes
+
+
+def test_loader_reads_this_machines_local_copy(hou, published, tmp_path):
+    pid = published["publish_id"]
+    v1, v2 = published["versions"]
+    engine = loaders.engine_for(str(published["engine"].project_root))
+    local = tmp_path / "local"
+    engine.ctx.locator = lambda record, rel: local / rel
+    geo_object(hou, "geo1")
+    node = loader(hou, "/obj/geo1/live", tik_publish_id=pid)
+    v2_rel = v2.body["elements"][0]["path"]
+    assert loaders.resolve(node)[2] == str(local / v2_rel)
+    assert loaders.update(node) == ""
+    assert node.parm("tik_abc_file").eval() == str(local / v2_rel)
+
+    # The inventory passes the local copy's path (session._element): it pins v001.
+    v1_rel = v1.body["elements"][0]["path"]
+    assert HoudiniHandler().replace_input(node.path(), str(local / v1_rel)) is True
+    assert node.parm("tik_follow").eval() == "pinned"
+    assert node.parm("tik_number").eval() == 1
+    # The share's path still names a version too.
+    node.parm("tik_follow").set("live")
+    assert HoudiniHandler().replace_input(node.path(), str(engine.ctx.abs_path(v1_rel))) is True
+    assert node.parm(STAMP_ID_PARM).eval() == v1.id
+
+
+def count_refreshes(monkeypatch):
+    from tik_manager5.engine.index import ProjectIndex
+
+    calls = []
+    real = ProjectIndex.refresh
+
+    def counted(self):
+        calls.append(self)
+        return real(self)
+
+    monkeypatch.setattr(ProjectIndex, "refresh", counted)
+    return calls
+
+
+def test_scene_refresh_reads_the_share_once_per_project(hou, published, monkeypatch):
+    pid = published["publish_id"]
+    v1, v2 = published["versions"]
+    geo_object(hou, "geo1")
+    nodes = [loader(hou, f"/obj/geo1/live{n}", tik_publish_id=pid) for n in range(3)]
+    loader(hou, "/obj/geo1/pinned", tik_publish_id=pid, tik_follow="pinned")
+    promoted = loader(hou, "/obj/geo1/promoted", tik_publish_id=pid, tik_follow="promoted")
+    loaders.update(nodes[0])  # opens the loaders' engine
+    calls = count_refreshes(monkeypatch)
+    assert loaders.refresh_scene() == 4
+    assert len(calls) == 1
+    assert [n.parm(STAMP_ID_PARM).eval() for n in nodes] == [v2.id] * 3
+    assert promoted.parm(STAMP_ID_PARM).eval() == v1.id
+
+    # The inventory's Update resolves once, then repaths without a second refresh.
+    del calls[:]
+    v1_abc = str(published["engine"].ctx.abs_path(v1.body["elements"][0]["path"]))
+    assert HoudiniHandler().replace_input(nodes[0].path(), v1_abc) is True
+    assert len(calls) == 1
+    assert nodes[0].parm("tik_follow").eval() == "pinned"
+    assert nodes[0].parm(STAMP_ID_PARM).eval() == v1.id
+
+
+def test_element_menu_does_not_refresh_once_resolved(hou, published, monkeypatch):
+    node = loader(hou, "/obj/geo1/tik_import1", tik_publish_id=published["publish_id"])
+    assert loaders.update(node) == ""
+    calls = count_refreshes(monkeypatch)
+    roles = ["", "Entry element", "alembic", "alembic (hero.abc)", "usd", "usd (hero.usd)"]
+    assert loaders.element_menu(node) == roles
+    assert loaders.element_menu(node) == roles
+    assert calls == []
+
+    # An index that does not hold the version yet refreshes once for the menu.
+    def extract(directory):
+        abc = directory / "hero.abc"
+        abc.write_text("abc v3")
+        return [ExtractedElement("alembic", abc)]
+
+    v3 = published["engine"].publish(published["work_version_id"], extract, "alembic")
+    del calls[:]  # the publishing engine's own refreshes
+    node.parm("tik_follow").set("pinned")
+    node.parm("tik_number").set(v3.body["number"])
+    assert loaders.element_menu(node) == ["", "Entry element", "alembic", "alembic (hero.abc)"]
+    assert len(calls) == 1
+
+
+def test_element_menu_that_cannot_resolve_refreshes_at_most_once_per_window(
+    hou, published, monkeypatch
+):
+    clock = [1000.0]
+    monkeypatch.setattr(loaders, "time", types.SimpleNamespace(monotonic=lambda: clock[0]))
+    node = loader(
+        hou,
+        "/obj/geo1/tik_import1",
+        tik_publish_id=published["publish_id"],
+        tik_follow="pinned",
+        tik_number=3,
+    )
+    assert "v003" in loaders.update(node)
+    calls = count_refreshes(monkeypatch)
+    for _ in range(5):  # Houdini redraws: one read of the share, not five
+        assert loaders.element_menu(node) == ["", "Entry element"]
+    assert len(calls) == 1
+
+    # Another machine publishes v003: the menu shows it once the window has passed.
+    def extract(directory):
+        abc = directory / "hero.abc"
+        abc.write_text("abc v3")
+        return [ExtractedElement("alembic", abc)]
+
+    published["engine"].publish(published["work_version_id"], extract, "alembic")
+    del calls[:]
+    assert loaders.element_menu(node) == ["", "Entry element"]
+    assert calls == []
+    clock[0] += loaders.MENU_RETRY_SECONDS
+    assert loaders.element_menu(node) == ["", "Entry element", "alembic", "alembic (hero.abc)"]
+    assert len(calls) == 1
+
+    # Changing a parameter retries at once; a resolved menu forgets the miss.
+    node.parm("tik_number").set(9)
+    assert loaders.element_menu(node) == ["", "Entry element"]
+    node.parm("tik_number").set(3)
+    assert loaders.element_menu(node) == ["", "Entry element", "alembic", "alembic (hero.abc)"]
+    assert len(calls) == 2
+    assert loaders._MENU_MISSES == {}
+
+
+def test_inventory_update_skips_versions_without_the_element(hou, project):
+    # v001 has no USD; a USD loader on v002 still moves to v003 instead of being replaced.
+    engine = project["engine"]
+    hou.env["JOB"] = str(project["root"])
+    session = Session(engine, HoudiniHandler())
+    made = session.new_work(project["category"].id, "hero", "model")
+    assert made.ok, made.message
+    versions = []
+    for number in (1, 2, 3):
+
+        def extract(directory, number=number):
+            abc = directory / "hero.abc"
+            abc.write_text(f"abc v{number}")
+            elements = [ExtractedElement("alembic", abc)]
+            if number > 1:
+                usd = directory / "hero.usd"
+                usd.write_text(f"usd v{number}")
+                elements.append(ExtractedElement("usd", usd))
+            return elements
+
+        versions.append(engine.publish(made.work_version.id, extract, "alembic"))
+    lop = loader(
+        hou,
+        "/stage/tik_import1",
+        loaders.LOP_TYPE,
+        tik_publish_id=versions[0].parent_id,
+        tik_follow="pinned",
+        tik_number=2,
+        tik_element="usd",
+    )
+    assert loaders.update(lop) == ""
+    v3_usd = str(engine.ctx.abs_path(versions[2].body["elements"][1]["path"]))
+    assert HoudiniHandler().replace_input(lop.path(), v3_usd) is True
+    assert lop.parm("tik_follow").eval() == "pinned"
+    assert lop.parm("tik_number").eval() == 3
+    assert lop.parm(STAMP_ID_PARM).eval() == versions[2].id
+
+
+def test_scene_refresh_leaves_an_unchanged_loader_alone(hou, published, monkeypatch):
+    # Re-resolving to the same version on scene open sets nothing: no unsaved changes.
+    geo_object(hou, "geo1")
+    live = loader(hou, "/obj/geo1/live", tik_publish_id=published["publish_id"])
+    assert loaders.refresh_scene() == 1
+    touched = []
+    real_set, real_lock = Parm.set, Parm.lock
+
+    def record_set(self, value, **kwargs):
+        touched.append(("set", self.name()))
+        return real_set(self, value, **kwargs)
+
+    def record_lock(self, on):
+        touched.append(("lock", self.name()))
+        return real_lock(self, on)
+
+    monkeypatch.setattr(Parm, "set", record_set)
+    monkeypatch.setattr(Parm, "lock", record_lock)
+    assert loaders.refresh_scene() == 1
+    assert touched == []
+    assert live.parm("tik_abc_file").unexpandedString().startswith("$JOB/")
 
 
 def test_build_assets_defines_both_loaders(hou, tmp_path):

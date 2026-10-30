@@ -139,14 +139,6 @@ class ValidationResult:
         """True unless the state is ``failed``. Warnings pass."""
         return self.state is not ValidationState.FAILED
 
-    @property
-    def can_fix(self) -> bool:
-        return self.fix is not None
-
-    @property
-    def can_select(self) -> bool:
-        return self.select is not None
-
     def to_dict(self) -> dict[str, Any]:
         return {
             "plugin": self.plugin,
@@ -361,11 +353,20 @@ class Validator(Plugin):
                 def fix() -> ValidationResult:
                     try:
                         fixed = self.fix(context, result)
+                        if not isinstance(fixed, ValidationResult):
+                            raise TypeError(
+                                f"fix() must return a ValidationResult, got {type(fixed).__name__}"
+                            )
                     except Exception as exc:
-                        return replace(
-                            result,
-                            message=f"{self.label} could not fix: {exc}",
-                            detail=traceback.format_exc(),
+                        # Bound again: the class's ignorable, the plugin name and the
+                        # actions stay, so the artist can retry the fix.
+                        return self._bind(
+                            context,
+                            replace(
+                                result,
+                                message=f"{self.label} could not fix: {exc}",
+                                detail=traceback.format_exc(),
+                            ),
                         )
                     return self._bind(context, fixed)
 
@@ -499,10 +500,6 @@ class Hook(Plugin):
     @property
     def has_pre(self) -> bool:
         return _overrides(self, "pre", Hook)
-
-    @property
-    def has_post(self) -> bool:
-        return _overrides(self, "post", Hook)
 
     @classmethod
     def subscribes(cls, record_kind: str, action: str = "") -> bool:

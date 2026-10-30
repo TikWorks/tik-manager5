@@ -315,7 +315,7 @@ class _SettingsForm(QGroupBox):
             return value if value != (spec.get("default") or {}) else editor.original_value
         try:
             value = _parse(editor.text(), spec.get("type"))
-        except ValueError:  # not a number: the default stays
+        except (ValueError, OverflowError):  # not a number (or inf): the default stays
             return None
         if value is not None and rules_from(
             {k: spec[k] for k in ("min", "max") if spec.get(k) is not None}

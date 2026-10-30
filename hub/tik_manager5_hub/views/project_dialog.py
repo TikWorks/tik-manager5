@@ -257,12 +257,13 @@ class ProjectDialog(QDialog):
         )
         if not root and settings.recent_projects:
             root = os.path.dirname(os.path.normpath(settings.recent_projects[0]))
-        self.set_root(root)
+        self.set_root(root, chosen=False)  # derived, not chosen: nothing to remember
 
     # -- the folder list -----------------------------------------------------------------
 
-    def set_root(self, root: str) -> None:
-        """List the folders in ``root`` and remember it as the projects root."""
+    def set_root(self, root: str, chosen: bool = True) -> None:
+        """List the folders in ``root``; when the user ``chosen`` it, remember it as the
+        projects root."""
         root = os.path.normpath(root.strip()) if root and root.strip() else ""
         self.look_in.setText(root)
         self.folders.clear()
@@ -270,7 +271,7 @@ class ProjectDialog(QDialog):
         token = self._token
         if not root:
             return
-        if root != os.path.normpath(self.settings.effective_projects_root() or os.sep):
+        if chosen and root != os.path.normpath(self.settings.effective_projects_root() or os.sep):
             # A folder the user chose (the studio's stays inherited until then, TM5-172).
             self.settings.projects_root = root
         self._show_message("Reading the folder...")
@@ -396,6 +397,9 @@ class ProjectDialog(QDialog):
             self.bookmarks.clearSelection()
             self.bookmarks.blockSignals(False)
             self._selected = item.data(PATH_ROLE)
+            # The marking pass already looked for its .tik (None until it has finished).
+            self._update_selected(item.data(PROJECT_ROLE))
+            return
         self._update_selected()
 
     def _bookmark_picked(self, item, _previous=None) -> None:
@@ -407,10 +411,14 @@ class ProjectDialog(QDialog):
             self._selected = item.data(PATH_ROLE)
         self._update_selected()
 
-    def _update_selected(self) -> None:
+    def _update_selected(self, project: bool | None = None) -> None:
+        """``project``: whether the selection is a project, when already known (None:
+        look on disk)."""
         self.set_button.setEnabled(bool(self._selected))
         self.selected_label.setText(self._selected or "")
-        plain = bool(self._selected) and not is_project(self._selected or "")
+        if project is None:
+            project = is_project(self._selected or "")
+        plain = bool(self._selected) and not project
         self.adopt_button.setEnabled(plain)
         self.set_button.setDefault(not plain)
 

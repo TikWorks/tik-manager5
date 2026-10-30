@@ -14,12 +14,20 @@ import functools
 
 from tik_bridge.substance_setup import launch
 
-__all__ = ["EVENTS", "close_plugin", "start_plugin"]
+__all__ = ["EVENTS", "REPLACING", "close_plugin", "start_plugin"]
 
 #: The project events that change what an attached hub shows.
 EVENTS = ("ProjectOpened", "ProjectCreated", "ProjectSaved", "ProjectAboutToClose")
+#: The ones after which the open project is another one; a save keeps the project.
+REPLACING = ("ProjectOpened", "ProjectCreated", "ProjectAboutToClose")
 
 _STATE = {"menu": None, "events": []}
+
+
+def _scene_replaced(*_args) -> None:
+    """The ingests held for the project before never came into this one (TM5-175)."""
+    launch.scene_replaced()
+    launch.notify()
 
 
 def _run_menu(name: str, *_args) -> None:
@@ -42,8 +50,9 @@ def start_plugin() -> None:
     for event_name in EVENTS:
         event = getattr(substance_painter.event, event_name, None)
         if event is not None:
-            dispatcher.connect(event, launch.notify)
-            _STATE["events"].append(event)
+            slot = _scene_replaced if event_name in REPLACING else launch.notify
+            dispatcher.connect(event, slot)
+            _STATE["events"].append((event, slot))
     # Launched from the hub (TM5-174): serve it, so it attaches to this Painter on its own.
     launch.ATTACH.attach_on_start()
 
@@ -52,8 +61,8 @@ def close_plugin() -> None:
     import substance_painter
 
     dispatcher = substance_painter.event.DISPATCHER
-    for event in _STATE["events"]:
-        dispatcher.disconnect(event, launch.notify)
+    for event, slot in _STATE["events"]:
+        dispatcher.disconnect(event, slot)
     _STATE["events"] = []
     if _STATE["menu"] is not None:
         menu = _STATE["menu"]

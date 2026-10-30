@@ -28,6 +28,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import inspect
+import os
 import sys
 import traceback
 import types
@@ -125,6 +126,9 @@ class PluginRegistry:
         self.shadowed: list[tuple[PluginInfo, PluginInfo]] = []
         #: Files left out on purpose (a TM4 extension), with why: not errors.
         self.skipped: list[PluginLoadError] = []
+        # sha256 by real path while one load_file runs, so a file with several plugin
+        # classes is read once; None outside it, so every other register hashes afresh.
+        self._hash_memo: dict[str, str | None] | None = None
 
     # -- loading -------------------------------------------------------------
 
@@ -148,15 +152,26 @@ class PluginRegistry:
             label=plugin.label or plugin.name,
             origin=origin,
             source=source or f"{plugin.__module__}.{plugin.__qualname__}",
-            sha256=_sha256(src_path),
+            sha256=self._hash(src_path),
             plugin=plugin,
             scope=scope,
         )
-        previous = self._plugins.get(info.key)
-        if previous is not None and previous.plugin is not plugin:
-            self.shadowed.append((previous, info))
-        self._plugins[info.key] = info
+        self._add(info)
         return info
+
+    def _replay(self, other: PluginRegistry, loaded: Iterable[PluginInfo]) -> list[PluginInfo]:
+        """Add what ``other``, a fresh registry, loaded (``loaded``, in order) as if it was
+        loaded here: the same plugins, replacements, errors, blocked and skipped files,
+        without importing or hashing anything again. :func:`plugin_overview` loads a folder
+        once this way for every DCC it looks at."""
+        out = []
+        for info in loaded:
+            self._add(info)
+            out.append(info)
+        self.errors.extend(other.errors)
+        self.blocked.extend(other.blocked)
+        self.skipped.extend(other.skipped)
+        return out
 
     def load_entry_points(
         self, group: str = ENTRY_POINT_GROUP, entry_points: Iterable[Any] | None = None
@@ -198,15 +213,25 @@ class PluginRegistry:
         for path in sorted(directory.glob("*.py")):
             if path.name.startswith("_"):
                 continue
-            if approved is not None and not self._approved(path, scope, approved):
-                continue
-            loaded.extend(self.load_file(path, tm4_dcc=tm4_dcc, scope=scope))
+            source = None
+            if approved is not None:
+                source = self._approved_source(path, scope, approved)
+                if source is None:
+                    continue
+            loaded.extend(self.load_file(path, tm4_dcc=tm4_dcc, scope=scope, source=source))
         return loaded
 
-    def _approved(self, path: Path, scope: str, approved: AbstractSet[str]) -> bool:
-        sha = _sha256(path) or ""
-        if sha in approved:
-            return True
+    def _approved_source(self, path: Path, scope: str, approved: AbstractSet[str]) -> bytes | None:
+        """The bytes of ``path`` when their sha256 is approved, else None (and blocked).
+        The caller runs exactly these bytes (``load_file(source=...)``): neither a planted
+        ``__pycache__`` file nor a file swapped after the check can run in their place."""
+        try:
+            data: bytes | None = path.read_bytes()
+        except OSError:
+            data = None
+        sha = "" if data is None else hashlib.sha256(data).hexdigest()
+        if data is not None and sha in approved:
+            return data
         reason = (
             f"not approved by the studio (sha256 {sha[:12]}): an admin approves it with "
             "tik studio approve-plugins"
@@ -214,19 +239,37 @@ class PluginRegistry:
         blocked = PluginBlocked(str(path), scope, sha, reason)
         self.blocked.append(blocked)
         self.errors.append(PluginLoadError("approval", str(path), reason))
-        return False
+        return None
 
     def load_file(
-        self, path: Path | str, *, tm4_dcc: str | None = None, scope: str = ""
+        self,
+        path: Path | str,
+        *,
+        tm4_dcc: str | None = None,
+        scope: str = "",
+        source: bytes | None = None,
     ) -> list[PluginInfo]:
-        """Import one plugin file and register the plugin classes defined in it."""
+        """Import one plugin file and register the plugin classes defined in it. With
+        ``source`` (the file's bytes, already checked), those bytes run, never a cache."""
         path = Path(path).resolve()
+        outer_memo = self._hash_memo
+        self._hash_memo = {}
+        if source is not None:
+            self._hash_memo[os.path.realpath(str(path))] = hashlib.sha256(source).hexdigest()
+        try:
+            return self._load_file(path, tm4_dcc=tm4_dcc, scope=scope, source=source)
+        finally:
+            self._hash_memo = outer_memo
+
+    def _load_file(
+        self, path: Path, *, tm4_dcc: str | None, scope: str, source: bytes | None
+    ) -> list[PluginInfo]:
         if tm4_dcc is not None:
             from tik_manager5.plugins import tm4_adapter
 
             tm4_adapter.install_compat_modules()
         try:
-            module = _import_file(path)
+            module = _import_file(path, source)
         except Exception as exc:
             self._error("file", str(path), exc)
             return []
@@ -269,14 +312,24 @@ class PluginRegistry:
         found.sort(key=lambda i: i.dcc == "*")
         return found[0]
 
-    def manifest(self, kind: str | None = None, dcc: str | None = None) -> list[dict[str, Any]]:
-        """JSON-ready records of the loaded plugins, for pinning a publish version's toolchain."""
-        return [info.to_dict() for info in self.plugins(kind, dcc)]
-
     def __len__(self) -> int:
         return len(self._plugins)
 
     # -- internals -----------------------------------------------------------
+
+    def _add(self, info: PluginInfo) -> None:
+        previous = self._plugins.get(info.key)
+        if previous is not None and previous.plugin is not info.plugin:
+            self.shadowed.append((previous, info))
+        self._plugins[info.key] = info
+
+    def _hash(self, path: Path | None) -> str | None:
+        if path is None or self._hash_memo is None:
+            return _sha256(path)
+        key = os.path.realpath(str(path))
+        if key not in self._hash_memo:
+            self._hash_memo[key] = _sha256(path)
+        return self._hash_memo[key]
 
     def _try_register(
         self, cls: type, origin: str, source: str, scope: str = ""
@@ -332,7 +385,9 @@ def _entry_points(group: str) -> list[Any]:
     return list(eps.get(group, []))  # Python 3.9
 
 
-def _import_file(path: Path) -> types.ModuleType:
+def _import_file(path: Path, source: bytes | None = None) -> types.ModuleType:
+    """Import ``path`` as a fresh module. With ``source``, those bytes are compiled and
+    run instead of whatever the loader would read (its ``__pycache__`` bytecode too)."""
     digest = hashlib.sha256(str(path).encode("utf-8")).hexdigest()[:10]
     module_name = f"_tik_plugin_{digest}_{path.stem}"
     spec = importlib.util.spec_from_file_location(module_name, path)
@@ -343,7 +398,12 @@ def _import_file(path: Path) -> types.ModuleType:
     # class body is being created.
     sys.modules[module_name] = module
     try:
-        spec.loader.exec_module(module)
+        if source is None:
+            spec.loader.exec_module(module)
+        else:
+            module.__cached__ = None  # type: ignore[attr-defined]
+            code = compile(source, str(path), "exec", dont_inherit=True)
+            exec(code, module.__dict__)
     except BaseException:
         sys.modules.pop(module_name, None)
         raise

@@ -44,16 +44,11 @@ from tik_manager5.trackers.port import (
 from tik_manager5.trackers.sync import Sync
 
 __all__ = [
-    "STATES",
     "AutoSyncStatus",
     "auto_sync",
     "last_sync",
     "sync_stream",
 ]
-
-#: ``not_linked``, ``login`` (no login, or refused), ``offline``, ``busy`` (another machine
-#: is syncing), ``up_to_date``, ``synced`` (something was written), ``failed``.
-STATES = ("not_linked", "login", "offline", "busy", "up_to_date", "synced", "failed")
 
 #: A claim older than this that never became a sync is passed over.
 STALE_AFTER = timedelta(minutes=30)
@@ -69,6 +64,8 @@ def sync_stream(name: str) -> str:
 
 @dataclass
 class AutoSyncStatus:
+    #: ``not_linked``, ``login`` (no login, or refused), ``offline``, ``busy`` (another
+    #: machine is syncing), ``up_to_date``, ``synced`` (something was written), ``failed``.
     state: str
     tracker: str = ""
     label: str = ""
@@ -129,8 +126,6 @@ def auto_sync(
     tracker: str | None = None,
     *,
     force: bool = False,
-    port=None,
-    stale_after: timedelta = STALE_AFTER,
     now: datetime | None = None,
     lock=None,
 ) -> AutoSyncStatus:
@@ -155,7 +150,7 @@ def auto_sync(
     cached = [str(s) for s in (marker.extra.get("statuses") or [])] if marker else []
     key = (name, link.url)
     try:
-        port = port or open_tracker(name, link.url)
+        port = open_tracker(name, link.url)
         port.connect()
         cursor_of = getattr(port, "change_cursor", None)
         cursor = cursor_of(link.project_id) if cursor_of is not None else None
@@ -173,8 +168,10 @@ def auto_sync(
     with _OFFLINE_LOCK:
         _OFFLINE.pop(key, None)
     status.statuses = statuses
-    previous = str(marker.extra.get("cursor") or "") if marker else ""
-    if not force and cursor and previous == cursor:
+    previous = marker.extra.get("cursor") if marker is not None else None
+    # An empty cursor (no event yet) still compares; None (the tracker cannot say) never,
+    # on either side: a sync made without a cursor must not match a later empty one.
+    if not force and cursor is not None and previous is not None and previous == cursor:
         status.message = f"Nothing new on {label} since the last sync."
         return status
 
@@ -185,7 +182,7 @@ def auto_sync(
     if (
         top is not None
         and top.state == ClaimState.CLAIMING
-        and not _stale(top, now, stale_after)
+        and not _stale(top, now, STALE_AFTER)
         and (marker is None or top.number > marker.number)
     ):
         return replace(
@@ -201,7 +198,7 @@ def auto_sync(
         "host": getattr(engine.ctx, "host", None) or socket.gethostname(),
         "pid": os.getpid(),
         "tracker": name,
-        "cursor": cursor or "",
+        "cursor": cursor,  # None stays None: "cannot say" is not "no event yet"
         "statuses": statuses,
     }
     try:
@@ -210,16 +207,22 @@ def auto_sync(
         return replace(status, state="busy", message=f"Another machine is syncing with {label}.")
     try:
         snapshot = port.pull(link.project_id)
+        sync = Sync(engine, port, link)
         with lock:
-            sync = Sync(engine, port, link)
-            result = sync.apply(sync.plan(snapshot))
-    except (TikError, ValueError) as exc:
-        store.abandon_claim(stream, number, token, str(exc))
+            emails = sync.people_emails()
+        people = sync.lookup_people(emails)
+        with lock:
+            result = sync.apply(sync.plan(snapshot), people)
+        with lock:
+            project = project_record(engine.index)
+        store.promote_claim(stream, number, token, project.id if project else "")
+    except Exception as exc:  # noqa: BLE001 - disk full, share gone, an adapter's bug
+        # Never leave the claim CLAIMING, or every machine reads "busy" until it is stale.
+        message = str(exc) or type(exc).__name__
+        with contextlib.suppress(Exception):
+            store.abandon_claim(stream, number, token, message)
         state = "offline" if isinstance(exc, TrackerUnavailable) else "failed"
-        return replace(status, state=state, message=str(exc), statuses=statuses)
-    with lock:
-        project = project_record(engine.index)
-    store.promote_claim(stream, number, token, project.id if project else "")
+        return replace(status, state=state, message=message, statuses=statuses)
     status.last = _describe(last_sync(store, name))
     status.counts = result.plan.counts()
     status.findings = [f.to_dict() for f in result.plan.findings]

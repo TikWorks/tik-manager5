@@ -140,7 +140,6 @@ class DccBar(QFrame):
         layout.addWidget(self.increment)
         layout.addWidget(self.preview)
         layout.addWidget(self.publish)
-        self.state: dict[str, Any] | None = None
 
     def set_tools(self, tools: list[dict[str, Any]], problem: str = "") -> None:
         """The Tools menu from ``dcc.extensions`` (filled each time it opens)."""
@@ -152,7 +151,6 @@ class DccBar(QFrame):
         self.preview.setVisible(bool(dcc.get("can_preview")))
 
     def set_state(self, state: dict[str, Any] | None, *, busy: bool = False) -> None:
-        self.state = state
         title, detail = scene_text(state)
         self.scene.setText(title)
         behind = bool(state and (state.get("context") or {}).get("latest_text"))

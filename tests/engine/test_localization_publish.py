@@ -7,6 +7,7 @@ import pytest
 
 from tik_manager5.engine import Engine, actor_for
 from tik_manager5.engine.errors import PublishError
+from tik_manager5.engine.protect import unprotect, writable_files
 from tik_manager5.engine.publishing import live_pointer
 from tik_manager5.engine.settings import UserSettings
 from tik_manager5.localization import send as send_mod
@@ -195,6 +196,82 @@ def test_a_cached_publish_waits_on_this_machine(world):
     assert again.ok and again.outcome == "already"
 
 
+def test_an_unsent_publish_version_verifies_against_this_machines_copy(world, tmp_path):
+    arda, version = world["arda"], world["version"]
+    _cache_publishes(arda)
+    image = tmp_path / "shot.png"
+    image.write_bytes(b"\x89PNG fake")
+    record = arda.publish(
+        version.id, _extract({"model": ("model.abc", b"one")}), "model", thumbnail=image
+    )
+    assert record.body["storage"] == "local" and record.body["thumbnail_sha256"]
+    # The manifest and thumbnail are only here, as the elements are, until sent.
+    assert arda.verify_publish_version(record.id) == []
+    closure = arda.dependency_closure(record.id, verify=True)
+    assert [f["ok"] for f in closure["root"]["files"]] == [True]
+    rel_dir = record.body["elements"][0]["path"].rsplit("/", 1)[0]
+    manifest = arda.local_area().path(f"{rel_dir}/manifest.json")
+    unprotect(manifest)
+    manifest.write_bytes(b"not json")
+    assert arda.verify_publish_version(record.id) == ["manifest.json is missing or unreadable"]
+
+
+def test_an_unsent_publish_version_is_never_expected_live(world):
+    arda, version = world["arda"], world["version"]
+    first = arda.publish(version.id, _extract({"model": ("model.abc", b"one")}), "model")
+    _cache_publishes(arda)
+    second = arda.publish(version.id, _extract({"model": ("model.abc", b"two")}), "model")
+    assert second.body["storage"] == "local"
+    assert arda.publishing.expected_pointers(first.parent_id)["live"] == first.id
+    assert arda.repair_pointers(dry_run=True) == []
+    assert arda.repair_pointers() == []  # no move to a version only this machine has
+    (result,) = arda.send([second.id])
+    assert result.ok, result.message
+    assert arda.publishing.expected_pointers(first.parent_id)["live"] == second.id
+    assert arda.store.read_pointer(live_pointer(first.parent_id)).value == second.id
+
+
+def test_a_version_sent_after_a_set_live_moves_live_on(world):
+    arda, version = world["arda"], world["version"]
+    v1, _v2 = (
+        arda.publish(version.id, _extract({"model": ("model.abc", b"%d" % n)}), "model")
+        for n in (1, 2)
+    )
+    _cache_publishes(arda)
+    v3 = arda.publish(version.id, _extract({"model": ("model.abc", b"3")}), "model")
+    assert v3.body["storage"] == "local"
+    publish = v1.parent_id
+    arda.set_live_publish_version(v1.id)
+    assert arda.index.current(publish, "live_set").body["value"]["latest_number"] == 2
+    (result,) = arda.send([v3.id])
+    assert result.ok, result.message
+    assert arda.store.read_pointer(live_pointer(publish)).value == v3.id
+    assert arda.publishing.expected_pointers(publish)["live"] == v3.id
+    assert arda.repair_pointers(dry_run=True) == []
+    # Sent before a Set Live, it is covered by the floor: the rollback stays.
+    arda.set_live_publish_version(v1.id)
+    assert arda.index.current(publish, "live_set").body["value"]["latest_number"] == 3
+    assert arda.publishing.expected_pointers(publish)["live"] == v1.id
+    assert arda.repair_pointers(dry_run=True) == []
+
+
+def test_an_unsent_publish_version_takes_no_new_thumbnail_until_sent(world, tmp_path):
+    arda, version = world["arda"], world["version"]
+    _cache_publishes(arda)
+    record = arda.publish(version.id, _extract({"model": ("model.abc", b"one")}), "model")
+    image = tmp_path / "shot.png"
+    image.write_bytes(b"\x89PNG fake")
+    package = arda.publishing.package_dir(record)
+    with pytest.raises(ValueError, match="send it to the studio first"):
+        arda.replace_thumbnail(record.id, image, "file")
+    assert not package.exists()
+    assert arda.index.value(record.id, "thumbnail") is None
+    (result,) = arda.send([record.id])
+    assert result.ok and result.outcome == "sent", result.message
+    annotation = arda.replace_thumbnail(record.id, image, "file")
+    assert (world["root"] / annotation.body["value"]["path"]).parent == package
+
+
 def test_a_cached_package_is_never_sent_over_a_different_one(world):
     arda, version = world["arda"], world["version"]
     _cache_publishes(arda)
@@ -205,3 +282,13 @@ def test_a_cached_package_is_never_sent_over_a_different_one(world):
     (result,) = arda.send([record.id])
     assert not result.ok and "different" in result.message
     assert folder.read_bytes() == b"not it"
+
+
+def test_a_sent_package_is_read_only_at_the_studio(world):
+    arda, version = world["arda"], world["version"]
+    _cache_publishes(arda)
+    record = arda.publish(version.id, _extract({"model": ("model.abc", b"one")}), "model")
+    (result,) = arda.send([record.id])
+    assert result.ok, result.message
+    package = arda.publishing.package_dir(record)
+    assert package.is_dir() and writable_files(package) == []

@@ -434,16 +434,25 @@ class Localizer:
     def latest_reachable(self, work_id: str) -> tuple[Record | None, list[Record]]:
         """The newest work version of ``work_id`` this machine can open, and the newer ones
         it cannot (saved on another machine and not sent, lost...), newest first."""
+        record, skipped = self.latest_reachable_located(work_id)
+        return record, [r for r, _ in skipped]
+
+    def latest_reachable_located(
+        self, work_id: str
+    ) -> tuple[Record | None, list[tuple[Record, Location]]]:
+        """``latest_reachable`` with the Location of each newer version it could not
+        reach, so a caller need not locate them again."""
         versions = sorted(
             self.engine.index.work_versions(work_id),
             key=lambda r: int(r.body.get("number", 0)),
             reverse=True,
         )
-        skipped: list[Record] = []
+        skipped: list[tuple[Record, Location]] = []
         for record in versions:
-            if self.locate(record.id).reachable:
+            location = self.locate(record.id)
+            if location.reachable:
                 return record, skipped
-            skipped.append(record)
+            skipped.append((record, location))
         return None, skipped
 
     def overview(self) -> dict[str, Any]:
@@ -453,10 +462,11 @@ class Localizer:
         from tik_manager5.localization.actions import sync_requests, unsent_versions
 
         engine = self.engine
+        engine.refresh()  # once for both lists below: each refresh reads the share
         index = engine.index
         counts: dict[str, int] = {}
         mine_here = []
-        for record in unsent_versions(engine):
+        for record in unsent_versions(engine, refresh=False):
             for ancestor in index.lineage(record.id)[1:]:
                 counts[ancestor] = counts.get(ancestor, 0) + 1
             if record.host == engine.ctx.host and owner_of(record) == engine.principal.id:
@@ -466,7 +476,7 @@ class Localizer:
             "mine_here": mine_here,
             "summary": self.unsent_summary([index.find(i) for i in mine_here]),
             "jobs": self.jobs_summary(),
-            "requests": sync_requests(engine, engine.principal.id),
+            "requests": sync_requests(engine, engine.principal.id, refresh=False),
             "hubs": self.hubs_open(),
             "effective": self.effective().to_dict(),
         }
@@ -528,16 +538,18 @@ class Localizer:
 
     def jobs_summary(self) -> dict[str, Any]:
         """This project's transfers waiting or running on this machine, for progress."""
+        from tik_manager5.localization.queue import ACTIVE
+
         try:
             area = self.area()
             if area is None:
                 return {"pending": 0, "running": [], "failed": 0}
             queue = self.queue()
-            jobs = queue.jobs(area.project_id, ("queued", "running", "failed"))
+            jobs = queue.jobs(area.project_id, (*ACTIVE, "failed"))
         except Exception:  # noqa: BLE001 - progress is display only
             return {"pending": 0, "running": [], "failed": 0}
         return {
-            "pending": sum(1 for j in jobs if j.state in ("queued", "running")),
+            "pending": sum(1 for j in jobs if j.state in ACTIVE),
             "running": [j.to_dict() for j in jobs if j.state == "running"],
             "failed": sum(1 for j in jobs if j.state == "failed"),
         }

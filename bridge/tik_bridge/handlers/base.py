@@ -35,15 +35,16 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from typing import Any, Dict, FrozenSet, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 __all__ = [
     "CAPABILITY_NAMES",
     "DccHandler",
     "FrameRanges",
-    "METADATA_SCENE_KEYS",
     "PROJECT_ENV",
     "remap_path",
+    "repathable",
     "STAMP_ID_ATTR",
     "STAMP_NUMBER_ATTR",
     "STAMP_INGEST_ATTR",
@@ -77,10 +78,6 @@ class FrameRanges(NamedTuple):
         return [self.start, self.min, self.max, self.end]
 
 
-#: The metadata keys a scene takes (TM4's names).
-METADATA_SCENE_KEYS = ("fps", "start_frame", "end_frame", "resolution")
-
-
 def _number(value: Any) -> Optional[float]:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
@@ -112,6 +109,17 @@ def remap_path(path, remap: Mapping[str, str]) -> str:
         if root and same and (len(text) == len(root) or text[len(root)] == "/"):
             return remap[alias].replace("\\", "/").rstrip("/") + text[len(root) :]
     return str(path)
+
+
+#: TM4's frame range notation in a piece's path: ``cam.1001-1100#.jpg``.
+_RANGE = re.compile(r"\d+-\d+[#@]+")
+
+
+def repathable(abs_path) -> bool:
+    """Whether a file reader can be pointed at ``abs_path`` in place: not a folder (a
+    bundle, or a sequence's folder) and not a range like ``cam.1001-1100#.jpg``. The
+    rest is brought in again by its ingestor, which expands them."""
+    return not os.path.isdir(str(abs_path)) and not _RANGE.search(os.path.basename(str(abs_path)))
 
 
 def _norm(path) -> str:

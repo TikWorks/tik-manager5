@@ -14,7 +14,7 @@ import os
 from collections.abc import Callable
 from typing import Any
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QTimer, Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFileDialog,
@@ -107,7 +107,10 @@ class FirstRunCard(QFrame):
         self.studio_note = _muted("")
         self.studio_note.setObjectName("studio_note")
         layout.addWidget(self.studio_note)
-        self.studio_folder.textChanged.connect(self._describe)
+        # Describing stats the folder (a partly typed share path can hang): once typing pauses.
+        self._describe_timer = QTimer(self, singleShot=True, interval=250)
+        self._describe_timer.timeout.connect(self._describe)
+        self.studio_folder.textChanged.connect(lambda _text: self._describe_timer.start())
         self._describe()
 
         layout.addWidget(_heading("3. HOW PEOPLE ARE KNOWN"))

@@ -60,6 +60,7 @@ class BundleDialog(QDialog):
         self.element = element
         self.results: dict[str, dict[str, Any]] = {}
         self._busy = False
+        self._queue: list[str] = []
         role = str(element.get("role", ""))
         self.setWindowTitle(f"Ingest pieces of {role}")
         self.resize(900, 420)
@@ -169,7 +170,7 @@ class BundleDialog(QDialog):
 
     def ingest_ticked(self) -> None:
         """Bring each ticked piece in, one after another, each with its own result."""
-        queue = self.ticked()
+        self._queue = queue = self.ticked()
         if not queue:
             return
         self._busy = True
@@ -195,6 +196,12 @@ class BundleDialog(QDialog):
             self._run(f"dcc.{mode}", params, lambda result: self._done(name, result, next_piece))
 
         next_piece()
+
+    def done(self, code: int) -> None:
+        # Closing stops the queue after the piece already in the DCC: nothing more comes
+        # into the scene unseen. That piece's result still ends the run and fires changed.
+        self._queue.clear()
+        super().done(code)
 
     def _run(self, method: str, params: dict[str, Any], done: Callable[[dict], None]) -> None:
         def failed(exc: BaseException) -> None:

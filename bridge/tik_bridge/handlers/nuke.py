@@ -24,7 +24,7 @@ import json
 import os
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-from tik_bridge.handlers.base import DccHandler, FrameRanges, remap_path
+from tik_bridge.handlers.base import DccHandler, FrameRanges, remap_path, repathable
 
 __all__ = [
     "NukeHandler",
@@ -250,7 +250,9 @@ class NukeHandler(DccHandler):
         nuke = _nuke()
         knob = nuke.root()["project_directory"]
         if str(knob.value() or "").rstrip("/") != root:
+            was_modified = nuke.modified()  # a clean script stays clean (no save prompt)
             knob.setValue(root)
+            nuke.root().setModified(was_modified)
             done.append("Set the project directory to %s" % root)
         _REMAP.clear()
         _REMAP.update(remap)
@@ -313,14 +315,31 @@ class NukeHandler(DccHandler):
         return node
 
     def read_input_paths(self) -> List[str]:
-        """The files this script's own Read, ReadGeo and Precomp nodes read."""
+        """The files this script's own Read, ReadGeo and Precomp nodes read, as Nuke
+        reads them: other mounts mapped by the filename filter, relative paths in the
+        project directory (else the script's folder), not in the process's cwd."""
+        nuke = _nuke()
+        knob = nuke.root().knob("project_directory")
+        base = ""
+        if knob is not None:
+            try:
+                base = str(knob.evaluate() or "")
+            except Exception:  # a broken TCL expression
+                base = str(knob.value() or "")
+        if not base:
+            scene = self.current_scene()
+            base = os.path.dirname(scene) if scene else ""
         paths = []
-        for node in _nuke().allNodes(recurseGroups=True):
+        for node in nuke.allNodes(recurseGroups=True):
             if node.Class() not in FILE_READERS or node.knob("file") is None:
                 continue
             value = node["file"].value()
-            if value:
-                paths.append(os.path.abspath(str(value)))
+            if not value:
+                continue
+            value = _remap_filter(str(value))
+            if base and not os.path.isabs(value):
+                value = os.path.join(base, value)
+            paths.append(os.path.abspath(value))
         return paths
 
     def write_ingest_info(self, node, info: Mapping[str, Any]) -> None:
@@ -350,9 +369,12 @@ class NukeHandler(DccHandler):
 
     def replace_input(self, node, abs_path: str) -> bool:
         """Point a Read, ReadGeo or Precomp at ``abs_path`` (its other knobs stay); pasted
-        nodes cannot be repathed."""
+        nodes cannot be repathed, nor can a node be pointed at a bundle folder or a range
+        (the session brings those in again)."""
         node = self._node(node)
         if node.Class() not in FILE_READERS or node.knob("file") is None:
+            return False
+        if not repathable(abs_path):
             return False
         node["file"].fromUserText(str(abs_path).replace("\\", "/"))
         return True

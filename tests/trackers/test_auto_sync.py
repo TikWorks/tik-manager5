@@ -7,10 +7,13 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from tik_manager5.core.annotations import tracker_field
 from tik_manager5.engine import Engine
+from tik_manager5.store.port import ClaimState
 from tik_manager5.trackers import open_tracker, require_link
 from tik_manager5.trackers.auto import auto_sync, last_sync, sync_stream
 from tik_manager5.trackers.findings import hide, restore
+from tik_manager5.trackers.kitsu import KitsuTracker
 from tik_manager5.trackers.links import record_link
 from tik_manager5.trackers.port import TrackerError
 
@@ -100,7 +103,7 @@ def test_offline_keeps_the_last_statuses(linked, logged_in):
 def test_a_failed_sync_abandons_its_claim(linked, logged_in, monkeypatch):
     from tik_manager5.trackers import sync as sync_module
 
-    def broken(self, plan):
+    def broken(self, plan, people=None):
         raise ValueError("disk full")
 
     with monkeypatch.context() as patch:
@@ -109,6 +112,137 @@ def test_a_failed_sync_abandons_its_claim(linked, logged_in, monkeypatch):
     assert status.state == "failed" and "disk full" in status.message
     assert last_sync(linked.store, "kitsu") is None
     assert auto_sync(linked).state == "synced"  # the next number, not blocked
+
+
+@pytest.mark.parametrize(
+    "error", [OSError(28, "No space left on device"), KeyError("id")], ids=["oserror", "bug"]
+)
+def test_any_failure_abandons_the_claim(linked, logged_in, monkeypatch, error):
+    from tik_manager5.trackers import sync as sync_module
+
+    def broken(self, plan):
+        raise error
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sync_module.Sync, "apply", broken)
+        status = auto_sync(linked)
+    assert status.state == "failed" and status.message
+    assert last_sync(linked.store, "kitsu") is None
+    assert all(
+        c.state == ClaimState.ABANDONED for c in linked.store.list_claims(sync_stream("kitsu"))
+    )
+    assert auto_sync(linked).state == "synced"  # not "busy"
+
+
+def test_a_failed_abandon_still_gives_a_state(linked, logged_in, monkeypatch):
+    from tik_manager5.trackers import sync as sync_module
+
+    def gone(*args, **kwargs):
+        raise OSError(5, "Input/output error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sync_module.Sync, "apply", gone)
+        patch.setattr(type(linked.store), "abandon_claim", gone)
+        status = auto_sync(linked)
+    assert status.state == "failed" and "Input/output" in status.message
+
+
+@pytest.mark.parametrize("cursor", ["", None], ids=["no-event-yet", "cannot-say"])
+def test_an_empty_cursor_compares_but_none_never(linked, logged_in, monkeypatch, cursor):
+    from tik_manager5.trackers.kitsu import KitsuTracker
+
+    monkeypatch.setattr(KitsuTracker, "change_cursor", lambda self, project_id: cursor)
+    assert auto_sync(linked).state == "synced"
+    again = auto_sync(linked)
+    claims = linked.store.list_claims(sync_stream("kitsu"))
+    if cursor == "":
+        assert again.state == "up_to_date" and "Nothing new" in again.message
+        assert len(claims) == 1  # nothing pulled, no claim written
+    else:
+        assert len(claims) == 2  # the tracker cannot say: every call pulls
+    assert auto_sync(linked, force=True).last["number"] == len(claims) + 1
+
+
+def test_a_sync_without_a_cursor_never_matches_an_empty_one(linked, logged_in, monkeypatch):
+    from tik_manager5.trackers.kitsu import KitsuTracker
+
+    cursors = iter([None, ""])
+    monkeypatch.setattr(KitsuTracker, "change_cursor", lambda self, project_id: next(cursors))
+    assert auto_sync(linked).state == "synced"  # the tracker could not say
+    again = auto_sync(linked)  # no event yet: still pulls, nothing recorded to compare
+    assert "Nothing new" not in again.message
+    assert len(linked.store.list_claims(sync_stream("kitsu"))) == 2
+
+
+class HeldLock:
+    """A lock that says whether it is held, to see what runs under it."""
+
+    def __init__(self):
+        self.held = False
+
+    def __enter__(self):
+        self.held = True
+
+    def __exit__(self, *exc):
+        self.held = False
+
+
+def test_people_are_looked_up_on_the_tracker_outside_the_lock(linked, logged_in, monkeypatch):
+    project = linked.index.records("project")[0]
+    bot = next(p for p in logged_in.data["persons"] if p.get("is_bot"))
+    mira = linked.create_principal(project.id, "mira", "user", bot["email"])
+    linked.create_principal(project.id, "nobody", "user", "nobody@elsewhere.test")
+    lock = HeldLock()
+    asked = []
+    person_id = KitsuTracker.person_id
+
+    def watched(self, email):
+        asked.append((email, lock.held))
+        return person_id(self, email)
+
+    monkeypatch.setattr(KitsuTracker, "person_id", watched)
+    assert auto_sync(linked, lock=lock).state == "synced"
+    assert set(asked) == {(bot["email"], False), ("nobody@elsewhere.test", False)}
+    linked.refresh()
+    assert linked.index.value(mira.id, tracker_field("kitsu")) == {
+        "person_id": bot["id"],
+        "email": bot["email"],
+    }
+
+
+def test_a_tracker_failing_mid_lookup_keeps_the_people_it_found(linked, logged_in, monkeypatch):
+    from tik_manager5.trackers.sync import Sync
+
+    project = linked.index.records("project")[0]
+    bot = next(p for p in logged_in.data["persons"] if p.get("is_bot"))
+    mira = linked.create_principal(project.id, "mira", "user", bot["email"])
+    other = linked.create_principal(project.id, "other", "user", "other@studio.test")
+    person_id = KitsuTracker.person_id
+
+    def flaky(self, email):
+        if email == "other@studio.test":
+            raise TrackerError("gone")
+        return person_id(self, email)
+
+    monkeypatch.setattr(KitsuTracker, "person_id", flaky)
+    monkeypatch.setattr(Sync, "people_emails", lambda self: [bot["email"], "other@studio.test"])
+    assert auto_sync(linked).state == "synced"
+    linked.refresh()
+    assert linked.index.value(mira.id, tracker_field("kitsu"))["person_id"] == bot["id"]
+    assert linked.index.value(other.id, tracker_field("kitsu")) is None
+
+
+def test_a_person_added_on_another_machine_is_looked_up(linked, logged_in, root):
+    project = linked.index.records("project")[0]
+    bot = next(p for p in logged_in.data["persons"] if p.get("is_bot"))
+    other = Engine.open(root, ARDA, host="ws2")
+    mira = other.create_principal(project.id, "mira", "user", bot["email"])
+    assert auto_sync(linked).state == "synced"
+    linked.refresh()
+    assert linked.index.value(mira.id, tracker_field("kitsu")) == {
+        "person_id": bot["id"],
+        "email": bot["email"],
+    }
 
 
 def test_another_engine_sees_the_last_sync(linked, logged_in, root):
@@ -148,6 +282,23 @@ def test_hide_a_cancelled_record_then_restore_it_when_back(linked, logged_in):
     linked.refresh()
     assert not linked.index.is_deleted(finding["record_id"])
     assert record_link(linked.index, linked.index.get(finding["record_id"]), "kitsu").hidden is None
+    assert not actionable(auto_sync(linked, force=True))
+
+
+def test_hiding_a_cancelled_sequence_quiets_its_shots(linked, logged_in):
+    auto_sync(linked)
+    sequence = logged_in.find("SQ010")
+    logged_in.cancel(sequence["id"])
+    (finding,) = actionable(auto_sync(linked))
+    assert finding["action"] == "hide" and finding["path"] == "Shots/SQ010"
+    hide(linked, "kitsu", finding["record_id"], "canceled")
+    # Its shots are hidden with it: no "deleted here" finding nobody can resolve.
+    assert not actionable(auto_sync(linked, force=True))
+
+    logged_in.cancel(sequence["id"], canceled=False)
+    (finding,) = actionable(auto_sync(linked))
+    assert finding["code"] == "back" and finding["path"] == "Shots/SQ010"
+    restore(linked, "kitsu", finding["record_id"])
     assert not actionable(auto_sync(linked, force=True))
 
 

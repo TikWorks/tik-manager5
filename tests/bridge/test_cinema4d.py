@@ -112,6 +112,48 @@ def test_open_honours_force_and_closes_the_old_document(c4d, doc, tmp_path):
         handler.open(str(tmp_path / "gone.c4d"))
 
 
+def wrap_active(c4d, monkeypatch):
+    """Like Cinema 4D: every GetActiveDocument call returns a new wrapper."""
+    documents = c4d.documents
+    monkeypatch.setattr(
+        documents, "GetActiveDocument", lambda: fake_c4d.DocumentWrapper(documents.active)
+    )
+
+
+def test_reopening_the_open_scene_keeps_it(c4d, doc, tmp_path, monkeypatch):
+    handler = Cinema4dHandler()
+    saved = tmp_path / "shot_v001.c4d"
+    handler.save_as(str(saved))
+    wrap_active(c4d, monkeypatch)
+
+    def load_file(path):  # Cinema 4D shows the document that already has the file
+        c4d.documents.active = doc
+        return True
+
+    monkeypatch.setattr(c4d.documents, "LoadFile", load_file)
+    handler.open(str(saved))
+    assert doc in c4d.documents.open and doc.IsAlive()
+    assert handler.current_scene() == str(saved)
+
+
+def test_opening_over_a_closed_pristine_document_works(c4d, doc, tmp_path, monkeypatch):
+    handler = Cinema4dHandler()
+    saved = tmp_path / "shot_v001.c4d"
+    saved.write_text("{}")
+    wrap_active(c4d, monkeypatch)
+    load = c4d.documents.LoadFile
+
+    def load_file(path):  # Cinema 4D closes an untouched "Untitled 1" itself
+        done = load(path)
+        doc.alive = False
+        c4d.documents.open.remove(doc)
+        return done
+
+    monkeypatch.setattr(c4d.documents, "LoadFile", load_file)
+    handler.open(str(saved))
+    assert handler.current_scene() == str(saved)
+
+
 def test_export_selection_as_work(c4d, doc, tmp_path):
     handler = Cinema4dHandler()
     cube = fake_c4d.BaseObject(name="hero")
@@ -162,6 +204,50 @@ def test_ingest_stamps_and_inventory(c4d, doc, tmp_path):
         handler.ingest(str(tmp_path / "gone.obj"), "pv", 1)
     xref.GetDataInstance().SetString(STAMP_ID, "not json")
     assert [pv for pv, _n, _o in handler.iter_input_stamps()] == ["pv-chair"]
+
+
+class Wrapper:
+    """Like a real c4d object: a new wrapper on every lookup, equal by what it wraps."""
+
+    def __init__(self, obj):
+        self.obj = obj
+
+    def __getattr__(self, name):
+        return getattr(self.obj, name)
+
+    def __eq__(self, other):
+        return self.obj is getattr(other, "obj", other)
+
+    def __hash__(self):
+        return id(self.obj)
+
+
+def test_merge_keeps_the_artists_objects_where_they_are(c4d, doc, tmp_path, monkeypatch):
+    alive = []  # every wrapper is kept, so no two of them share an id()
+
+    def wrap(found):
+        if found is None:
+            return None
+        alive.append(Wrapper(found))
+        return alive[-1]
+
+    first, after, down = (
+        fake_c4d.BaseDocument.GetFirstObject,
+        fake_c4d.BaseObject.GetNext,
+        fake_c4d.BaseObject.GetDown,
+    )
+    monkeypatch.setattr(fake_c4d.BaseDocument, "GetFirstObject", lambda d: wrap(first(d)))
+    monkeypatch.setattr(fake_c4d.BaseObject, "GetNext", lambda o: wrap(after(o)))
+    monkeypatch.setattr(fake_c4d.BaseObject, "GetDown", lambda o: wrap(down(o)))
+    cubes = [fake_c4d.BaseObject(name=n) for n in ("Artist_Cube", "Artist_Sphere")]
+    for cube in cubes:
+        doc.InsertObject(cube)
+    fbx = tmp_path / "prop.fbx"
+    fbx.write_text("fbx")
+    group = Cinema4dHandler().ingest(str(fbx), "pv-prop", 4)
+    assert [k.GetName() for k in group.kids] == ["prop.fbx_mesh"]
+    assert [o.GetName() for o in doc.objects] == ["prop", "Artist_Sphere", "Artist_Cube"]
+    assert all(cube.parent is None for cube in cubes)
 
 
 def test_stamps_are_saved_in_the_document(c4d, tmp_path):
@@ -291,6 +377,29 @@ def test_missing_assets(registry, c4d, doc, tmp_path):
     result.select()
     assert doc.active == [owner]
 
+    material = fake_c4d.BaseMaterial("rock")  # a bitmap shader's file is missing
+    doc.InsertMaterial(material)
+    tag = fake_c4d.BaseTag(owner)
+    c4d.documents.assets[:] = [
+        {
+            "filename": str(tmp_path / "rock.png"),
+            "exists": False,
+            "owner": fake_c4d.BaseShader(fake_c4d.BaseShader(material)),
+        },
+        {"filename": str(tmp_path / "moss.png"), "exists": False, "owner": material},
+        {"filename": str(tmp_path / "decal.png"), "exists": False, "owner": tag},
+        {"filename": str(tmp_path / "lost.png"), "exists": False, "owner": object()},
+    ]
+    result = validator.run(context)
+    result.select()
+    assert doc.active == [owner] and doc.active_materials == [material]
+
+    c4d.documents.assets[:] = [  # only an object's asset: the material is let go
+        {"filename": str(tmp_path / "gone.exr"), "exists": False, "owner": owner},
+    ]
+    validator.run(context).select()
+    assert doc.active == [owner] and doc.active_materials == []
+
 
 def test_ingestors(registry, c4d, tmp_path):
     def ingest(name, path, role, mode="import"):
@@ -333,7 +442,8 @@ def test_plugin_registers_the_menu_and_watches_the_document(c4d, doc, monkeypatc
     assert ran == ["publish"]
 
     notified = []
-    monkeypatch.setattr(launch.ATTACH, "notify", lambda: notified.append(1))
+    monkeypatch.setattr(launch.ATTACH, "notify", lambda: notified.append("notify"))
+    monkeypatch.setattr(launch.ATTACH, "scene_replaced", lambda: notified.append("replaced"))
     messages = c4d.registered[launch.MAIN_THREAD_EVENT][2]
     monkeypatch.setitem(plugin._SEEN, "scene", None)
     messages.CoreMessage(c4d.EVMSG_CHANGE, None)
@@ -341,7 +451,8 @@ def test_plugin_registers_the_menu_and_watches_the_document(c4d, doc, monkeypatc
     doc.SetDocumentName("a_v001.c4d")
     messages.CoreMessage(c4d.EVMSG_CHANGE, None)
     messages.CoreMessage(c4d.EVMSG_CHANGE, None)
-    assert notified == [1]
+    # Another document: the held ingests are dropped before the hub hears (TM5-175).
+    assert notified == ["replaced", "notify"]
 
 
 def test_main_thread_queue_runs_on_the_core_message(c4d, monkeypatch):

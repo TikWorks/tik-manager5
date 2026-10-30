@@ -20,8 +20,13 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from typing import TYPE_CHECKING
 
-__all__ = ["main", "parse_args"]
+if TYPE_CHECKING:
+    from tik_manager5_hub.api import HubApi
+    from tik_manager5_hub.main_window import MainWindow
+
+__all__ = ["close_on_exit", "main", "parse_args"]
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -162,20 +167,23 @@ def main(argv: list[str] | None = None) -> int:
     api = None
     if args.runtime_dir and not args.no_attach:
         try:
-            api = connect_dcc(args.runtime_dir)
+            # Taken only once every step passed: after a failure the hub opens on its own,
+            # as it says, never through the DCC (which may already have a hub, TM5-155).
+            dcc_api = connect_dcc(args.runtime_dir)
             if args.dialog:
                 from tik_manager5_hub.scene_dialogs import run_scene_dialog
 
                 root = project or (
                     settings.recent_projects[0] if settings.recent_projects else None
                 )
-                code = run_scene_dialog(api, args.dialog, root)
+                code = run_scene_dialog(dcc_api, args.dialog, root)
                 if code is not None:
                     return code
-            if (api.dcc or {}).get("hub_attached"):
+            if (dcc_api.dcc or {}).get("hub_attached"):
                 # One hub per DCC (TM5-155): bring the one already attached forward.
-                api.raw("dcc.raise_hub")
+                dcc_api.raw("dcc.raise_hub")
                 return 0
+            api = dcc_api
         except (OSError, ValueError, HubError) as exc:
             QMessageBox.warning(
                 None,
@@ -201,6 +209,15 @@ def main(argv: list[str] | None = None) -> int:
         # list: a network drive that is not connected yet must not cost the project.
         window.open_project(root, focus=focus)
     code = app.exec()
-    window.background.shutdown()
-    api.close_project()
+    close_on_exit(window, api)
     return code
+
+
+def close_on_exit(window: MainWindow, api: HubApi) -> None:
+    """Close the project the window works through: after it adopted a DCC it launched,
+    that is the DCC's sidecar, which runs on and would keep the project open; then the
+    API the hub started with, should it differ (closing twice does nothing)."""
+    window.background.shutdown()
+    window.api.close_project()
+    if api is not window.api:
+        api.close_project()

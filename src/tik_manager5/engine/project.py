@@ -41,7 +41,13 @@ from tik_manager5.engine.errors import (
     StructureLocked,
     WrongKind,
 )
-from tik_manager5.engine.index import ANNOTATION_FIELDS, MOVABLE_KINDS, is_annotation_field
+from tik_manager5.engine.index import (
+    ANNOTATION_FIELDS,
+    MOVABLE_KINDS,
+    is_annotation_field,
+    stored_chain,
+    stored_parent,
+)
 from tik_manager5.engine.omit import OMIT_KINDS, OMITTED, REASON_PREFIX
 from tik_manager5.relay.client import check_url
 
@@ -354,29 +360,6 @@ class Projects:
         body = {"name": name, "principal_type": principal_type, "email": email}
         return self.ctx.write(Record.new("principal", project_id, principal.id, body))
 
-    def create_grant(
-        self,
-        principal: Principal,
-        project_id: str,
-        principal_id: str,
-        scope_id: str,
-        capabilities: Iterable[str],
-    ) -> Record:
-        """Grant ``capabilities`` on ``scope_id`` and its subtree.
-
-        Revoke with a ``deleted`` annotation on the grant.
-        """
-        self.ctx.authorize(principal, "create_grant", scope_id)
-        self._parent(project_id, ("project",))
-        caps = sorted(set(capabilities))
-        unknown = set(caps) - CAPABILITIES
-        if unknown:
-            raise ValueError(f"unknown capabilities {sorted(unknown)}")
-        if project_id not in self.ctx.index.lineage(scope_id):
-            raise ValueError(f"scope {scope_id} is not inside project {project_id}")
-        body = {"principal_id": principal_id, "scope_id": scope_id, "capabilities": caps}
-        return self.ctx.write(Record.new("grant", project_id, principal.id, body))
-
     def create_assignment(
         self,
         principal: Principal,
@@ -395,11 +378,7 @@ class Projects:
         self.ctx.index.refresh()
         task = self._parent(task_id, ("task",))
         self._check_lock(principal, task.id, "assign people")
-        lineage = self.ctx.index.lineage(task.id)
-        assignee = self.ctx.index.find(principal_id)
-        if assignee is None or assignee.kind != "principal" or assignee.parent_id != lineage[-1]:
-            if not self._studio_person(principal_id) and not self._login_here(principal_id):
-                raise WrongKind(f"{principal_id} is not a principal of this project")
+        self._check_assignee(task.id, principal_id)
         caps = sorted(set(ASSIGNMENT_CAPABILITIES if capabilities is None else capabilities))
         unknown = set(caps) - CAPABILITIES
         if unknown:
@@ -416,6 +395,15 @@ class Projects:
             "inputs": refs,
         }
         return self.ctx.write(Record.new("assignment", task.id, principal.id, body))
+
+    def _check_assignee(self, task_id: str, principal_id: str) -> None:
+        """Refuse ``principal_id`` unless it is a principal of the task's project, a live
+        studio person or (with no studio) a login."""
+        lineage = self.ctx.index.lineage(task_id)
+        assignee = self.ctx.index.find(principal_id)
+        if assignee is None or assignee.kind != "principal" or assignee.parent_id != lineage[-1]:
+            if not self._studio_person(principal_id) and not self._login_here(principal_id):
+                raise WrongKind(f"{principal_id} is not a principal of this project")
 
     def _assigned(self, principal: Principal, task_id: str) -> bool:
         """``principal`` has a live assignment to the task."""
@@ -662,11 +650,18 @@ class Projects:
         if not isinstance(value, str) or not value:
             raise ValueError("parent must be the id of a project or subproject")
         parent = self._parent(value, ("project", "subproject"))
-        if value == index.parent_of(target.id):
+        # A move that sits back under its created parent because it looped with a move
+        # made on another machine can still be written over (that settles the loop).
+        if value == index.parent_of(target.id) == stored_parent(index, target):
             raise ValueError(f"it is already under {index.label(value)!r}")
         above = index.lineage(parent.id)
         if target.id in above:
             raise ValueError("a subproject cannot move into itself or below itself")
+        if target.id in stored_chain(index, parent.id):
+            raise ValueError(
+                f"{index.label(parent.id)!r} was moved below it on another machine: move "
+                f"{index.label(parent.id)!r} somewhere else first"
+            )
         if above[-1:] != index.lineage(target.id)[-1:]:
             raise ValueError("it can only move within its own project")
         for record_id in above:
@@ -1005,6 +1000,11 @@ def _check_tracker_value(field: str, value: Any) -> Any:
         raise ValueError(f"{field} must hold only JSON values") from None
 
 
+def is_email(value: Any) -> bool:
+    """Whether a person's ``email`` annotation can hold this value (an address, not "")."""
+    return isinstance(value, str) and bool(re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", value))
+
+
 def _validate_value(field: str, value: Any) -> Any:
     if field == "scene_sha256":
         if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
@@ -1113,7 +1113,7 @@ def _validate_value(field: str, value: Any) -> Any:
     if field == "email":
         if value in (None, ""):
             return ""
-        if not isinstance(value, str) or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", value):
+        if not is_email(value):
             raise ValueError(f"{value!r} is not an email address")
         return value.strip()
     if field == "initials":

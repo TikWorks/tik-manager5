@@ -22,7 +22,15 @@ from tik_bridge.actions import SHELF_ACTIONS
 from tik_bridge.handlers.cinema4d import Cinema4dHandler
 from tik_bridge.hub_attach import HubAttach
 
-__all__ = ["ATTACH", "MAIN", "MAIN_THREAD_EVENT", "C4dMainThread", "menu_action", "notify"]
+__all__ = [
+    "ATTACH",
+    "MAIN",
+    "MAIN_THREAD_EVENT",
+    "C4dMainThread",
+    "menu_action",
+    "notify",
+    "scene_replaced",
+]
 
 #: The ``SpecialEventAdd`` id that wakes the main thread (the message plugin's id).
 MAIN_THREAD_EVENT = 1066301
@@ -113,6 +121,13 @@ MENU_ACTIONS = tuple((a.key, a.label, a.action) for a in SHELF_ACTIONS)
 def notify(*_args) -> None:
     """The open document was saved, opened or switched."""
     ATTACH.notify()
+
+
+def scene_replaced(*_args) -> None:
+    """The open scene is another one (opened or new): drop the ingests held for the
+    one before (``Session.scene_replaced``). The scene callbacks call this before
+    :func:`notify`."""
+    ATTACH.scene_replaced()
 
 
 def menu_action(name: str):

@@ -9,6 +9,7 @@ behaviour.
 from __future__ import annotations
 
 from tik_bridge.plugins.maya import _checks
+from tik_bridge.plugins.maya._maya import cmds
 from tik_manager5.plugins import Setting, ValidationResult, Validator
 
 
@@ -20,8 +21,14 @@ def _mesh_fn(mesh):
     return OpenMaya.MFnMesh(selection.getDagPath(0))
 
 
-def _is_locked(fn) -> bool:
-    return any(fn.isNormalLocked(i) for i in range(fn.numNormals))
+def _is_locked(mesh) -> bool:
+    # One bulk query per mesh, not one isNormalLocked call per normal: a normal is locked
+    # through its face-vertices, so any frozen face-vertex is a locked normal.
+    try:
+        frozen = cmds().polyNormalPerVertex(mesh + ".vtxFace[*][*]", query=True, freezeNormal=True)
+    except (RuntimeError, ValueError):  # a mesh without faces has no normals to lock
+        return False
+    return any(frozen or [])
 
 
 class LockedNormals(Validator):
@@ -34,7 +41,7 @@ class LockedNormals(Validator):
     }
 
     def check(self, context):
-        locked = [m for m in _checks.own_meshes() if _is_locked(_mesh_fn(m))]
+        locked = [m for m in _checks.own_meshes() if _is_locked(m)]
         if not locked:
             return ValidationResult.ok("No mesh has locked normals.")
         return ValidationResult.failed(

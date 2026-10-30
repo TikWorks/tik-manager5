@@ -86,6 +86,36 @@ def test_expanded_nodes_and_toggles_resume_by_project_id(qtbot, window, project,
     assert again.settings.selection_for(str(root))
 
 
+def test_each_project_opened_in_one_window_resumes_its_own_layout(qtbot, window, project, tmp_path):
+    from tik_manager5.engine import Engine, Principal
+
+    other = tmp_path / "other"
+    other.mkdir()
+    engine = Engine.open(other, Principal("arda", "Arda Kutlu", "user"), host="ws-arda")
+    props = engine.create_subproject(engine.create_project("Other Show").id, "Props", "asset")
+    chair = engine.create_subproject(props.id, "Chair", "prop")
+    engine.create_task(chair.id, "model")
+    tree = window.tree_panel
+    window.open_project(str(other))
+    window.settle()
+    tree._items[props.id].setExpanded(False)
+    tree._items[chair.id].setExpanded(False)
+    window.open_project(str(project[0]))  # saves Other Show's layout: Props closed
+    window.settle()
+    first = set(tree.expanded_ids())
+    assert first  # the demo's subprojects open on its first fill
+    window.open_project(str(other))
+    window.settle()
+    assert not tree._items[props.id].isExpanded()
+    assert not set(tree.expanded_ids()) & first  # nothing carried over from the demo
+    tree._items[props.id].setExpanded(True)
+    window.open_project(str(project[0]))
+    window.settle()
+    window.open_project(str(other))
+    window.settle()
+    assert tree._items[props.id].isExpanded() and not tree._items[chair.id].isExpanded()
+
+
 def test_commands_have_their_shortcuts_and_rules(window, project, dialogs):
     keys = {c.id: c.shortcut for c in COMMANDS}
     assert keys["refresh"] == "F5" and keys["search"] == "Ctrl+F" and keys["increment"] == "Ctrl+S"
@@ -128,7 +158,7 @@ def test_first_run_card_sets_things_up_once(qtbot, tmp_path, monkeypatch):
     studio.mkdir()
     card.projects_root.setText(str(jobs))
     card.studio_folder.setText(str(studio))
-    assert "starts here" in card.studio_note.text()
+    qtbot.waitUntil(lambda: "starts here" in card.studio_note.text())  # once typing pauses
     card.access_buttons["server"].setChecked(True)
     card.done_button.click()
     saved = HubSettings.load(settings.path)
@@ -137,3 +167,47 @@ def test_first_run_card_sets_things_up_once(qtbot, tmp_path, monkeypatch):
     found = win.api.raw("settings.get")
     assert found["where"]["studio"]["folder"] == str(studio)
     assert win.maybe_show_first_run() is None  # once
+
+
+def _structure(prefix):
+    project = {"id": f"{prefix}p", "kind": "project", "parent_id": None, "label": prefix}
+    nodes = [project]
+    for n in (1, 2):
+        sub = f"{prefix}s{n}"
+        nodes.append({"id": sub, "kind": "subproject", "parent_id": project["id"], "label": sub})
+        nodes.append(
+            {
+                "id": f"{sub}t",
+                "kind": "task",
+                "parent_id": sub,
+                "label": f"{sub}t",
+                "assignees": [{"id": "me"}],
+            }
+        )
+    return nodes
+
+
+def test_a_project_opened_in_my_tasks_keeps_its_saved_layout(qtbot):
+    """Opening a project while My tasks is on neither loses its saved open nodes nor saves
+    an empty layout over them: All shows them, as a first fill there would."""
+    from tik_manager5_hub.views.tree_panel import TreePanel
+
+    tree = TreePanel()
+    qtbot.addWidget(tree)
+    tree.me = "me"
+    tree.set_nodes(_structure("A"))
+    tree.set_mine(True)
+    tree.reset()
+    tree.restore_expanded = {"Bs1"}
+    tree.set_nodes(_structure("B"))
+    assert tree.expanded_ids() == ["Bs1"]  # what save_project_layout writes back
+    tree.set_mine(False)
+    assert tree.expanded_ids() == ["Bs1"]
+    assert tree._items["Bs1"].isExpanded() and not tree._items["Bs2"].isExpanded()
+
+    # No saved layout: the subprojects open, as on a first fill in All.
+    tree.set_mine(True)
+    tree.reset()
+    tree.set_nodes(_structure("C"))
+    tree.set_mine(False)
+    assert tree.expanded_ids() == ["Cs1", "Cs2"]

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import http.client
 import http.server
+import socket
 import threading
+import urllib.error
 
 import pytest
 
@@ -18,7 +21,7 @@ from tik_manager5.trackers import (
 from tik_manager5.trackers.credentials import Credentials
 from tik_manager5.trackers.ftrack import FtrackTracker
 
-from .fake_trackers import FTRACK_KEY, FTRACK_USER, FakeFtrack
+from .fake_trackers import FTRACK_KEY, FTRACK_USER, FakeFtrack, entities_of
 
 
 @pytest.fixture
@@ -113,9 +116,10 @@ def test_bad_address():
 def test_pull_maps_ftrack_to_the_port(ftrack):
     snapshot = _port(ftrack, page_size=3).pull(ftrack.project_id)  # pages of 3
     assert snapshot.project.name == "Sintel Shorts"
-    assert sorted(e.name for e in snapshot.of("asset_type")) == ["Character", "Environment", "Prop"]
+    asset_types = entities_of(snapshot, "asset_type")
+    assert sorted(e.name for e in asset_types) == ["Character", "Environment", "Prop"]
     hero = next(e for e in snapshot.entities if e.name == "Hero")
-    character = next(e for e in snapshot.of("asset_type") if e.name == "Character")
+    character = next(e for e in asset_types if e.name == "Character")
     assert (hero.entity, hero.parent_id) == ("asset", character.id)
     assert next(e for e in snapshot.entities if e.name == "Old Tree").canceled  # "Omitted"
     sh10 = next(e for e in snapshot.entities if e.name == "SH0010")
@@ -138,8 +142,8 @@ def test_episodes(ftrack):
     ftrack.add_episode("EP01")
     ftrack.add_sequence("SQ030", episode="EP01")
     snapshot = _port(ftrack).pull(ftrack.project_id)
-    (episode,) = snapshot.of("episode")
-    sq30 = next(e for e in snapshot.of("sequence") if e.name == "SQ030")
+    (episode,) = entities_of(snapshot, "episode")
+    sq30 = next(e for e in entities_of(snapshot, "sequence") if e.name == "SQ030")
     assert sq30.parent_id == episode.id
 
 
@@ -180,3 +184,67 @@ def test_post_publish_makes_a_version_a_note_and_sets_the_status(ftrack):
         "Omitted",
     ]
     assert port.resolve_status("pending review") == "Pending Review"
+
+
+class _Stalled:
+    """A response that was accepted but whose body never arrives (or is cut off)."""
+
+    def __init__(self, error):
+        self.error = error
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self):
+        raise self.error
+
+
+@pytest.mark.parametrize(
+    "error", [socket.timeout("timed out"), http.client.IncompleteRead(b"")], ids=repr
+)
+def test_a_stalled_answer_is_unavailable(error):
+    # On Python 3.9 socket.timeout is not a TimeoutError, and urllib does not wrap errors
+    # from reading the body: both must still come out as TrackerUnavailable.
+    port = FtrackTracker(
+        "http://ftrack.test",
+        Credentials(FTRACK_USER, token=FTRACK_KEY),
+        opener=lambda r, **kw: _Stalled(error),
+    )
+    with pytest.raises(TrackerUnavailable, match="Could not reach ftrack"):
+        port.projects()
+
+
+class _CutBody:
+    """An error answer whose body is cut off mid-read (a proxy dropping the connection)."""
+
+    def read(self, *args):
+        raise http.client.IncompleteRead(b'{"err')
+
+    def readline(self, *args):
+        raise http.client.IncompleteRead(b"")
+
+    def close(self):
+        pass
+
+
+def _cut_error(code):
+    def opener(request, **kw):
+        raise urllib.error.HTTPError(request.full_url, code, "Bad Gateway", {}, _CutBody())
+
+    return opener
+
+
+def test_a_failure_whose_body_is_cut_off_is_unavailable():
+    port = FtrackTracker(
+        "http://ftrack.test", Credentials(FTRACK_USER, token=FTRACK_KEY), opener=_cut_error(502)
+    )
+    with pytest.raises(TrackerUnavailable, match="failed"):
+        port.projects()
+    port = FtrackTracker(
+        "http://ftrack.test", Credentials(FTRACK_USER, token=FTRACK_KEY), opener=_cut_error(400)
+    )
+    with pytest.raises(TrackerError):
+        port.projects()

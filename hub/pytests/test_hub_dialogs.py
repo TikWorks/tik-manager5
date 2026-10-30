@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import QDialog, QPushButton
 
+from tik_manager5_hub.api import HubError
 from tik_manager5_hub.views import dialogs as dialog_module
 from tik_manager5_hub.views.dialogs import FormDialog
 from tik_manager5_hub.views.new_project import NewProjectDialog
@@ -57,6 +58,19 @@ def test_new_subproject_sets_its_metadata_in_the_same_dialog(window, project, di
     assert found["values"]["fps"] == 30
 
 
+def test_new_subproject_draws_the_tree_once_and_selects_it(window, project, dialogs):
+    window.open_project(str(project[0]))
+    window.settle()
+    drawn = []
+    window.tree_panel.nodes_changed.connect(lambda *_a: drawn.append(1))
+    dialogs.answers = [{"name": "Extras", "type": "asset"}]
+    window.new_subproject(None)
+    window.settle()
+    extras = _node(window, "subproject", "Extras")
+    assert len(drawn) == 1  # only the reload's draw, not one of the old tree first
+    assert window.tree_panel.selected_node()["id"] == extras["id"]
+
+
 def test_closing_a_dialog_with_typed_notes_asks_first(qtbot, monkeypatch):
     dialog = FormDialog(None, "Increment Version")
     qtbot.addWidget(dialog)
@@ -73,6 +87,26 @@ def test_closing_a_dialog_with_typed_notes_asks_first(qtbot, monkeypatch):
     monkeypatch.setattr(dialog_module, "ask_discard", lambda *_a: True)
     dialog.reject()
     assert not dialog.isVisible()
+
+
+def test_choice_buttons_wait_while_apply_runs_in_the_background(qtbot):
+    class Background:  # holds the job: the DCC is still saving
+        def run(self, fetch, done, failed):
+            self.done, self.failed = done, failed
+
+    dialog = FormDialog(None, "Unsaved Changes", action="Increment, then Load")
+    qtbot.addWidget(dialog)
+    dialog.add_choice_button("discard", "Discard and Load", danger=True)
+    dialog.background = Background()
+    dialog.apply = lambda _d: "saved"
+    dialog.show()
+    dialog.ok_button.click()
+    discard = dialog.findChild(QPushButton, "choice_discard")
+    assert not discard.isEnabled()
+    discard.clicked.emit()  # a click that slips through still waits
+    assert dialog.isVisible() and dialog.choice is None
+    dialog.background.failed(HubError("Maya is busy"))
+    assert discard.isEnabled()
 
 
 def test_required_notes_hold_the_button(window, project, dialogs, tmp_path):
@@ -186,3 +220,21 @@ def test_subproject_types_offered_are_the_shipped_ones(window, project, dialogs)
     window.settle()
     assert seen["edit"] == shipped and seen["edit_text"] == "character"
     assert _node(window, "subproject", "Hero")["type"] == "character"
+
+
+def test_new_task_ticks_the_shot_categories_for_a_capitalised_shot_type():
+    """Found: a Type typed as "Shot" said "ticks the shot categories" but New Task ticked
+    the asset ones, since only the hint and the engine lowercased it."""
+    from tik_manager5_hub.actions import _presets
+
+    assert _presets("Shot")[1] == ["Layout", "Animation", "Lighting", "Comp"]
+    defined = {"Layout": {"type": "shot"}, "Model": {"type": "asset"}}
+    assert _presets(" Sequence ", defined)[1] == ["Layout"]
+    assert _presets("Asset", defined)[1] == ["Model"]
+    mixed = {
+        "Groom": {"type": "asset"},
+        "Edit": {"type": ""},
+        "Old": {"type": "shot", "archived": True},
+        "Comp": {"type": "shot"},
+    }
+    assert _presets("shot", mixed) == (["Edit", "Comp", "Groom"], ["Edit", "Comp"])

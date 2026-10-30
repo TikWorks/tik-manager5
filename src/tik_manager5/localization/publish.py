@@ -21,8 +21,8 @@ here, both keeping element paths project-relative:
 
 from __future__ import annotations
 
+import logging
 import os
-import shutil
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -35,26 +35,23 @@ from tik_manager5.localization.send import (
     _temp_beside,
     note_temp,
 )
-from tik_manager5.localization.storage import body_storage, storage_annotation
+from tik_manager5.localization.storage import storage_annotation
 
 if TYPE_CHECKING:
     from tik_manager5.core.records import Record
     from tik_manager5.engine import Engine
 
+_log = logging.getLogger(__name__)
+
 __all__ = [
     "PUBLISH_MODES",
     "deliver_package",
-    "is_unsent_publish",
     "send_publish_version",
 ]
 
 #: How a publish is made: ``direct`` into the project folder, ``staged`` (extracted here,
 #: recorded once at the studio) or ``cached`` (recorded now, sent later).
 PUBLISH_MODES = ("direct", "staged", "cached")
-
-
-def is_unsent_publish(index, record: Record) -> bool:
-    return body_storage(record) == "local" and storage_annotation(index, record.id) is None
 
 
 def _copy_tree(src: Path, dst: Path, progress=None) -> None:
@@ -67,21 +64,56 @@ def _copy_tree(src: Path, dst: Path, progress=None) -> None:
         _copy_file(child, out, progress)
 
 
+def _inside(rel_dir: str, path: str) -> str:
+    """An element's path inside its package folder (``""``: the folder itself)."""
+    prefix = rel_dir.rstrip("/") + "/"
+    return path[len(prefix) :] if path.startswith(prefix) else ""
+
+
+def _in_folder(folder: Path, inside: str) -> Path:
+    return folder.joinpath(*inside.split("/")) if inside else folder
+
+
+def _with_local_hashes(
+    source: Path, rel_dir: str, elements: Iterable[Mapping[str, Any]]
+) -> list[Mapping[str, Any]]:
+    """The elements, each one inside the package without a recorded hash (a TM4 element
+    that was not on disk at import) given the ``sha256`` and ``size`` of its copy in
+    ``source``, so the copy that reaches the studio is checked against this machine's
+    package. The record is never changed."""
+    from tik_manager5.engine.publishing import hash_file
+
+    out: list[Mapping[str, Any]] = []
+    for element in elements:
+        inside = _inside(rel_dir, str(element.get("path") or ""))
+        if inside and element.get("sha256") is None and element.get("size") is None:
+            local = _in_folder(source, inside)
+            if local.exists():
+                sha, size = hash_file(local)
+                element = {**element, "sha256": sha, "size": size}
+        out.append(element)
+    return out
+
+
 def _check_elements(folder: Path, rel_dir: str, elements: Iterable[Mapping[str, Any]]) -> list[str]:
     """Problems with a package copy at ``folder`` against the elements' hashes."""
     from tik_manager5.engine.publishing import hash_file
 
     problems = []
-    prefix = rel_dir.rstrip("/") + "/"
     for element in elements:
         path = str(element.get("path") or "")
-        inside = path[len(prefix) :] if path.startswith(prefix) else ""
-        target = folder.joinpath(*inside.split("/")) if inside else folder
+        inside = _inside(rel_dir, path)
+        target = _in_folder(folder, inside)
         if not target.exists():
             problems.append(f"{element.get('role')}: {inside or path} did not arrive")
             continue
+        expected_sha, expected_size = element.get("sha256"), element.get("size")
+        if expected_sha is None and expected_size is None:
+            continue  # a TM4 element that was not on disk at import: nothing to check
         sha, size = hash_file(target)
-        if sha != element.get("sha256") or size != element.get("size"):
+        if (expected_sha is not None and sha != expected_sha) or (
+            expected_size is not None and size != expected_size
+        ):
             problems.append(f"{element.get('role')}: {inside or path} does not match its hash")
     return problems
 
@@ -176,6 +208,7 @@ def send_publish_version(engine: Engine, record: Record, progress=None) -> SendR
     """Send a cached publish version's whole package to the studio, then move ``live``
     forward (never back) and run the publish hooks that waited for it."""
     from tik_manager5.engine import naming, streams
+    from tik_manager5.engine.protect import protect_tree
     from tik_manager5.engine.publishing import live_pointer
     from tik_manager5.localization.actions import write_storage
 
@@ -199,6 +232,8 @@ def send_publish_version(engine: Engine, record: Record, progress=None) -> SendR
         if not found.at_origin:
             raise SendRefused(f"{what} is not on this machine: {found.reason}")
     else:
+        # Unhashed elements are checked against this machine's copy, and recorded with it.
+        elements = _with_local_hashes(local, rel_dir, elements)
         deliver_package(
             engine,
             local,
@@ -208,13 +243,19 @@ def send_publish_version(engine: Engine, record: Record, progress=None) -> SendR
             presence_on=publish.id,
             label=f"sending {what}",
         )
-    size = sum(int(e.get("size") or 0) for e in elements)
-    value = {
-        "state": "origin",
-        "size": size,
-        "elements": {str(e["role"]): str(e["sha256"]) for e in elements},
-        "machine": engine.ctx.host,
-    }
+    if engine.publishing._write_protect():
+        # As commit_publish: the studio's package is read-only (publish.write_protect).
+        try:
+            for problem in protect_tree(engine.ctx.abs_path(rel_dir)):
+                _log.warning("could not make a published file read-only: %s", problem)
+        except OSError as exc:  # a share gone away must not fail a send that arrived
+            _log.warning("could not make %s read-only: %s", rel_dir, exc)
+    hashes = _studio_hashes(engine, elements)
+    size = sum(element_size for _sha, element_size in hashes.values())
+    value: dict[str, Any] = {"state": "origin", "size": size, "machine": engine.ctx.host}
+    shas = {role: sha for role, (sha, _size) in hashes.items() if sha}
+    if shas:
+        value["elements"] = shas
     written = write_storage(engine, record.id, value, "send_version")
     streams.advance_pointer(
         engine.store,
@@ -228,9 +269,21 @@ def send_publish_version(engine: Engine, record: Record, progress=None) -> SendR
     return SendResult(record.id, True, f"Sent {what} to the studio.", "sent", size, "", written.id)
 
 
-def cleanup_staging(staging: Path) -> None:
-    """Remove a staged package once it is at the studio."""
-    try:
-        shutil.rmtree(staging)
-    except OSError:
-        pass
+def _studio_hashes(
+    engine: Engine, elements: Iterable[Mapping[str, Any]]
+) -> dict[str, tuple[str | None, int]]:
+    """Each element's ``(sha256, size)``: as recorded, else (a TM4 element that was not on
+    disk at import) hashed from its copy now at the studio; ``None`` when even that is
+    missing. The record is never changed: these go in the storage annotation only."""
+    from tik_manager5.engine.publishing import hash_file
+
+    out: dict[str, tuple[str | None, int]] = {}
+    for element in elements:
+        role = str(element.get("role"))
+        sha, size = element.get("sha256"), element.get("size")
+        if not sha:
+            path = str(element.get("path") or "")
+            target = engine.ctx.abs_path(path) if path.strip() else None
+            sha, size = hash_file(target) if target is not None and target.exists() else (None, 0)
+        out[role] = (str(sha) if sha else None, int(size or 0))
+    return out

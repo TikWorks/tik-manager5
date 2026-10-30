@@ -150,3 +150,37 @@ def test_templates_save_then_init_from_it(tmp_path, capsys):
     second = tmp_path / "second"
     assert _run(capsys, "init", second, "--name", "Second", "--template", "our_assets")[0] == 0
     assert (2, "subproject", "Bob") in _tree(second)[2]
+
+
+def test_templates_save_studio_checks_the_studio_it_writes_into(tmp_path, capsys, monkeypatch):
+    from tik_manager5.engine import identity as identity_module
+    from tik_manager5.engine.settings import UserSettings
+
+    login = {"login": "anil"}
+    monkeypatch.setattr(identity_module, "os_login", lambda: login["login"])
+    ours, theirs = tmp_path / "ours", tmp_path / "theirs"
+    ours.mkdir()
+    theirs.mkdir()
+    _run(capsys, "studio", "init", ours, "--name", "Ours")  # anil owns this one
+    login["login"] = "arda"
+    _run(capsys, "studio", "init", theirs, "--name", "Theirs")  # anil is nobody here
+    login["login"] = "anil"
+    settings = UserSettings.load()
+    settings.set("general", "studio_folder", str(ours))
+    root = tmp_path / "show"
+    assert _run(capsys, "init", root, "--name", "Show")[0] == 0
+    # The default studio changes: the project still belongs to "ours", the file goes to
+    # "theirs", so the rights are checked on "theirs".
+    settings.set("general", "studio_folder", str(theirs))
+    code, _, err = _run(capsys, "templates", "save", root, "Ours Too", "--studio")
+    assert code == 1 and err
+    assert not (theirs / "templates").exists() or not list((theirs / "templates").iterdir())
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    settings.set("general", "studio_folder", str(plain))
+    code, _, err = _run(capsys, "templates", "save", root, "Ours Too", "--studio")
+    assert code == 1 and "is not a studio" in err
+    assert not (plain / "templates").exists()
+    settings.set("general", "studio_folder", str(ours))
+    assert _run(capsys, "templates", "save", root, "Ours Too", "--studio")[0] == 0
+    assert (ours / "templates" / "ours_too.json").is_file()

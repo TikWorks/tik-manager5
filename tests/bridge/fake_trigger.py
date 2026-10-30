@@ -129,16 +129,46 @@ class PublishAction:
 class Cmds:
     def __init__(self):
         self.scene = "/maya/scene.ma"
+        self.type = "mayaAscii"
+        self.modified = True
         self.saved = []
+        self.exported = []
 
-    def file(self, query=False, sceneName=False, rename=None, save=False, type=None, force=False):  # noqa: A002,N803
+    def file(
+        self,
+        path=None,
+        query=False,
+        sceneName=False,  # noqa: N803
+        rename=None,
+        save=False,
+        type=None,  # noqa: A002
+        force=False,
+        modified=None,
+        exportAll=False,  # noqa: N803
+        preserveReferences=False,  # noqa: N803
+    ):
         if query:
+            if modified:
+                return self.modified
+            if type:
+                return [self.type]
             return self.scene
+        if modified is not None:
+            self.modified = modified
+        if exportAll:
+            Path(path).write_text("maya binary")
+            self.exported.append((path, type))
+            return path
         if rename is not None:
+            if not rename:
+                raise RuntimeError("Maya cannot rename the scene to nothing")
             self.scene = rename
         if save:
             Path(self.scene).write_text("maya binary")
             self.saved.append((self.scene, type))
+            self.modified = False
+        if type:
+            self.type = type
 
 
 def install(monkeypatch, version="3.1.0"):

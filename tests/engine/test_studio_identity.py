@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import threading
 from pathlib import Path
@@ -20,6 +21,7 @@ from tik_manager5.engine.settings import (
     resolve,
     short_uid,
 )
+from tik_manager5.store.fs import store as store_mod
 
 from .conftest import ANIL, ARDA
 
@@ -115,6 +117,8 @@ def test_reading_a_studio_never_writes(tmp_path, monkeypatch):
     made = Studio.init(studio_dir, "Studio X", ARDA)
     made.set("preview", "codec", "h264")
     made.set("categories", "Groom", {"type": "asset"})
+    # Any record read from its file would make a scan write the folder's pack (TM5-25).
+    monkeypatch.setattr(store_mod, "_PACK_AFTER", 1)
     (studio_dir / "templates").mkdir()
     (studio_dir / "plugins").mkdir()
     before = snapshot(studio_dir)
@@ -164,3 +168,20 @@ def test_settings_report_where_the_studio_is(tmp_path):
     }
     offline = resolve(studio=Studio(tmp_path / "gone", ARDA)).where["studio"]
     assert (offline["reachable"], offline["exists"], offline["writable"]) == (False, False, False)
+
+
+def test_a_studio_record_from_a_newer_tm5_is_not_mistaken_for_no_studio(tmp_path):
+    from tik_manager5.core.errors import SchemaTooNew
+
+    studio = Studio.init(tmp_path, "Studio X", ARDA, mode="open")
+    path = studio.engine().store.record_path(STUDIO_RECORD_ID)
+    data = json.loads(path.read_text())
+    data["schema_version"] = 99  # only a newer TM5 reads it
+    os.chmod(path, 0o644)
+    path.write_text(json.dumps(data))
+    fresh = Studio(tmp_path, ARDA, max_age=0)
+    # "upgrade TM5", not "not a studio yet" / "damaged": nothing to re-create here
+    with pytest.raises(SchemaTooNew):
+        fresh.accept("01a0db4d-0000-7000-8000-000000000001", "Show", {})
+    with pytest.raises(SchemaTooNew):
+        fresh.create("Studio X")

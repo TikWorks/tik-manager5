@@ -15,8 +15,10 @@ and writes them:
 
 :func:`resolve` puts them together: for a fixed key, the nearest scope that sets it gives
 the value, else the built-in default; definitions (categories, metadata) merge key by key,
-so a project adds to or overrides the studio's list. Every item says where its value comes
-from and what each scope holds, so the hub can show it and offer a reset.
+so a project adds to or overrides the studio's list. Roles are the exception: access
+checks read one layer (a studio project the studio's, else the project's), so the other is
+listed as ``ignored``. Every item says where its value comes from and what each scope holds,
+so the hub can show it and offer a reset.
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ from tik_manager5.core.ids import derived_id, new_id
 from tik_manager5.core.paths import RootMap, split_aliases
 from tik_manager5.core.records import Record
 from tik_manager5.engine.errors import StudioNotFound
+from tik_manager5.engine.index import find_known
 
 if TYPE_CHECKING:
     from tik_manager5.engine import Engine
@@ -96,6 +99,9 @@ class UserSettings:
 
     values: dict[str, dict[str, Any]] = field(default_factory=dict)
     path: Path | None = None
+    #: The file as read. A section, key or value this build does not know (a newer
+    #: build's, sharing the file) stays in it when another key is set or unset.
+    raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
     @classmethod
     def load(cls, path: str | os.PathLike[str] | None = None) -> UserSettings:
@@ -116,7 +122,7 @@ class UserSettings:
                     values.setdefault(name, {})[key] = st.check_value(name, key, value, "user")
                 except (st.InvalidSetting, md.InvalidMetadata):
                     continue
-        return cls(values, target)
+        return cls(values, target, data if isinstance(data, dict) else {})
 
     def get(self, section: str, key: str, default: Any = None) -> Any:
         return self.values.get(section, {}).get(key, default)
@@ -125,6 +131,9 @@ class UserSettings:
         """Set and save; returns the checked value."""
         checked = st.check_value(section, key, value, "user")
         self.values.setdefault(section, {})[key] = checked
+        if not isinstance(self.raw.get(section), dict):
+            self.raw[section] = {}
+        self.raw[section][key] = checked
         self.save()
         return checked
 
@@ -137,14 +146,24 @@ class UserSettings:
         keys.pop(key, None)
         if not keys:
             self.values.pop(section, None)
+        raw = self.raw.get(section)
+        if isinstance(raw, dict):
+            raw.pop(key, None)
+            if not raw:
+                self.raw.pop(section, None)
         self.save()
 
     def save(self) -> None:
-        """Write the file (temp file, then rename)."""
+        """Write the file (temp file, then rename): the checked values over what was read,
+        so entries this build does not know are kept."""
+        out = dict(self.raw)
+        for section, keys in self.values.items():
+            raw = out.get(section)
+            out[section] = {**(raw if isinstance(raw, dict) else {}), **keys}
         target = self.path or user_settings_path()
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.with_name(target.name + ".tmp")
-        tmp.write_text(json.dumps(self.values, indent=2, sort_keys=True), encoding="utf-8")
+        tmp.write_text(json.dumps(out, indent=2, sort_keys=True), encoding="utf-8")
         os.replace(tmp, target)
 
 
@@ -382,20 +401,24 @@ class Studio:
                     metadata_root=self.metadata_root,
                     host=self.host,
                     studio=None,
+                    write_packs=False,  # reading a studio never writes (see the class doc)
                 )
                 self._engine.ctx.on_write = self._wrote
             return self._engine
 
     def _fresh(self, force: bool = False) -> Engine | None:
         """The engine with its index caught up (at most every ``max_age`` seconds), or None
-        when the studio folder has no store yet."""
+        when the studio folder has no store yet. Whether the store exists follows the same
+        ``max_age`` window as its data; a missing store is looked for again on every read."""
         with self._lock:
-            if not self.exists:
-                return None
-            engine = self.engine()
             now = time.monotonic()
             writes = _WRITES.get(self._folder_key(), 0)
-            if force or writes != self._seen_writes or now - self._read_at > self.max_age:
+            stale = force or writes != self._seen_writes or now - self._read_at > self.max_age
+            found = self._read_at > 0 and self.max_age > 0  # at a refresh still fresh
+            if (stale or not found) and not self.exists:
+                return None
+            engine = self.engine()
+            if stale:
                 engine.refresh()
                 self._read_at = now
                 self._seen_writes = writes
@@ -407,7 +430,7 @@ class Studio:
 
     def record(self) -> Record | None:
         engine = self._fresh()
-        return None if engine is None else engine.index.find(STUDIO_RECORD_ID)
+        return None if engine is None else find_known(engine.index, STUDIO_RECORD_ID)
 
     @property
     def uid(self) -> str | None:
@@ -417,12 +440,12 @@ class Studio:
             engine = self._fresh()
             if engine is None:
                 return None
-            record = engine.index.find(STUDIO_RECORD_ID)
+            record = find_known(engine.index, STUDIO_RECORD_ID)
             if record is None:
                 return None
             uid = record.body.get("uid")
             if not uid:
-                identity = engine.index.find(STUDIO_IDENTITY_ID)
+                identity = find_known(engine.index, STUDIO_IDENTITY_ID)
                 uid = identity.body.get("uid") if identity is not None else None
             return str(uid) if uid else None
 
@@ -431,7 +454,7 @@ class Studio:
         """The studio's name (a rename is a ``label`` annotation), else the folder's."""
         with self._lock:
             engine = self._fresh()
-            if engine is not None and engine.index.find(STUDIO_RECORD_ID) is not None:
+            if engine is not None and find_known(engine.index, STUDIO_RECORD_ID) is not None:
                 return engine.index.label(STUDIO_RECORD_ID) or self.folder.name
             return self.folder.name
 
@@ -478,7 +501,7 @@ class Studio:
         """``{key: value}`` the studio sets in ``section`` (unset keys left out)."""
         with self._lock:
             engine = self._fresh()
-            if engine is None or engine.index.find(STUDIO_RECORD_ID) is None:
+            if engine is None or find_known(engine.index, STUDIO_RECORD_ID) is None:
                 return {}
             return _annotated(engine, STUDIO_RECORD_ID, section)
 
@@ -542,7 +565,7 @@ class Studio:
     def _require(self, *, missing_ok: bool = False) -> Record | None:
         """The studio record; ``StudioNotFound`` when the folder holds no studio."""
         engine = self._fresh(force=True)
-        found = None if engine is None else engine.index.find(STUDIO_RECORD_ID)
+        found = None if engine is None else find_known(engine.index, STUDIO_RECORD_ID)
         if found is None and not missing_ok:
             if not self.folder.is_dir():
                 why = f"{self.folder} cannot be reached or does not exist"
@@ -560,7 +583,7 @@ class Studio:
         if record.body.get("uid"):
             return str(record.body["uid"])
         engine = self.engine()
-        found = engine.index.find(STUDIO_IDENTITY_ID)
+        found = find_known(engine.index, STUDIO_IDENTITY_ID)
         if found is None:
             identity = Record.new(
                 "studio_identity",
@@ -593,9 +616,9 @@ class Studio:
         """The studio's ``studio_project`` record for a project, unless it was released."""
         with self._lock:
             engine = self._fresh()
-            if engine is None or engine.index.find(STUDIO_RECORD_ID) is None:
+            if engine is None or find_known(engine.index, STUDIO_RECORD_ID) is None:
                 return None
-            found = engine.index.find(acceptance_id(project_id))
+            found = find_known(engine.index, acceptance_id(project_id))
             if found is None or engine.index.value(found.id, "released", False):
                 return None
             return found
@@ -620,7 +643,7 @@ class Studio:
             assert record is not None
             self._ensure_uid(record)
             engine = self.engine()
-            found = engine.index.find(acceptance_id(project_id))
+            found = find_known(engine.index, acceptance_id(project_id))
             if found is None:
                 self.authorize("create_project")
                 body = {"project_id": project_id, "name": name, "roots": dict(roots)}
@@ -637,6 +660,7 @@ class Studio:
                     engine.refresh()
                     found = engine.index.get(acceptance_id(project_id))
             elif engine.index.value(found.id, "released", False):
+                self.authorize("create_project")  # what a first acceptance needs
                 self.annotate(found.id, "released", False, reserved=True)
             self._read_at = 0.0
             return found
@@ -648,7 +672,7 @@ class Studio:
             self._require()
             engine = self._fresh(force=True)
             assert engine is not None
-            found = engine.index.find(acceptance_id(project_id))
+            found = find_known(engine.index, acceptance_id(project_id))
             if found is None:
                 raise StudioNotFound(
                     f"{self.name} never accepted project {project_id}", str(self.folder)
@@ -737,7 +761,8 @@ def _annotated(engine: Engine, target_id: str, section: str) -> dict[str, Any]:
 class SettingItem:
     """One key: its value and where it comes from (``user``, ``project``, ``studio`` or
     ``default``), and what each scope sets (``scopes``; a scope that does not set it is
-    left out). ``inherited`` is what the nearest scope would see without its own value."""
+    left out). ``ignored``: scopes listed in ``scopes`` that do not apply here, so they give neither
+    ``value`` nor ``source``."""
 
     section: str
     key: str
@@ -747,14 +772,7 @@ class SettingItem:
     default: Any
     type: str = ""
     conflicted: tuple[str, ...] = ()
-
-    def inherited_for(self, scope: str) -> tuple[Any, str]:
-        """What ``scope`` sees from the scopes past it, and from where."""
-        order = list(st.SCOPES)
-        for later in order[order.index(scope) + 1 :]:
-            if later in self.scopes:
-                return self.scopes[later], later
-        return self.default, "default"
+    ignored: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         out = {
@@ -766,6 +784,7 @@ class SettingItem:
             "default": self.default,
             "type": self.type,
             "conflicted": list(self.conflicted),
+            "ignored": list(self.ignored),
         }
         if self.type and not st.section(self.section).definitions:
             out["text"] = md.format_value(self.value, self.type)
@@ -816,15 +835,6 @@ class ResolvedSettings:
                     layers[scope][item.key] = item.scopes[scope]
         return [(scope, values) for scope, values in layers.items() if values]
 
-    def projects_root(self, system: str | None = None) -> str:
-        """This OS's projects root: the nearest scope's (user, then studio), else ""."""
-        return str(self.get("projects", projects_root_key(system), "") or "")
-
-    def bookmarks(self) -> list[dict[str, str]]:
-        """The nearest scope's bookmarked projects (an empty list set by the user stays
-        empty: it does not bring the studio's back)."""
-        return bookmark_entries(self.get("projects", "bookmarks", []))
-
     def categories(self, kind: str | None = None) -> list[str]:
         """Live category names, in order (``kind``: those for asset or shot tasks)."""
         return st.category_names(self.section("categories"), kind=kind)
@@ -849,6 +859,7 @@ def resolve(
     project_id = _project_id(project)
     if project is not None:
         project.refresh_for_read()
+    ignored = _ignored_scopes(project, project_id, studio)
     items: list[SettingItem] = []
     for sec in st.SECTIONS.values():
         per_scope: dict[str, dict[str, Any]] = {}
@@ -877,7 +888,15 @@ def resolve(
                 keys += [k for k in per_scope.get(scope, {}) if k not in keys]
             for key in keys:
                 items.append(
-                    _item(sec.name, key, "", defaults.get(key), per_scope, conflicted.get(key))
+                    _item(
+                        sec.name,
+                        key,
+                        "",
+                        defaults.get(key),
+                        per_scope,
+                        conflicted.get(key),
+                        ignored.get(sec.name, ()),
+                    )
                 )
             continue
         for definition in sec.keys:
@@ -900,11 +919,28 @@ def resolve(
     return ResolvedSettings(tuple(items), where)
 
 
-def _item(section, key, kind, default, per_scope, conflicted) -> SettingItem:
+def _ignored_scopes(
+    project: Engine | None, project_id: str | None, studio: Studio | None
+) -> dict[str, tuple[str, ...]]:
+    """``{section: scopes}`` an open project's access checks do not read. Roles come from
+    one layer, as ``Rights.roles`` reads them: a project the studio accepted uses the
+    studio's (an artist can write the project store, so it cannot redefine its own role),
+    any other project its own."""
+    if project is None or project_id is None or studio is None:
+        return {}
+    from tik_manager5.engine.access import studio_applies
+
+    return {"roles": ("project",) if studio_applies(project) else ("studio",)}
+
+
+def _item(section, key, kind, default, per_scope, conflicted, ignored=()) -> SettingItem:
     scopes = {s: per_scope[s][key] for s in st.SCOPES if key in per_scope.get(s, {})}
-    source = next(iter(scopes), "default")
-    value = scopes[source] if scopes else default
-    return SettingItem(section, key, value, source, scopes, default, kind, tuple(conflicted or ()))
+    source = next((s for s in scopes if s not in ignored), "default")
+    value = scopes[source] if source in scopes else default
+    ignored = tuple(s for s in ignored if s in scopes)
+    return SettingItem(
+        section, key, value, source, scopes, default, kind, tuple(conflicted or ()), ignored
+    )
 
 
 def _project_id(engine: Engine | None) -> str | None:

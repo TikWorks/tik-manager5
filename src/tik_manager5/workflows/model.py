@@ -251,10 +251,6 @@ class Workflow:
         """``sha256:<hex>`` of the canonical JSON of :meth:`to_dict`."""
         return canonical.content_hash(self.to_dict())
 
-    @property
-    def title(self) -> str:
-        return self.label or self.name
-
     # -- graph -----------------------------------------------------------------
 
     def step(self, step_id: str) -> Step:

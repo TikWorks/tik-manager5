@@ -13,7 +13,7 @@ from tik_manager5_hub.status import (
     badge,
     person_chip,
     relay_chip,
-    studio_chip,
+    studio_status_chip,
     tracker_tone,
 )
 from tik_manager5_hub.views.works_panel import ITEM_ROLE, WorksPanel
@@ -42,17 +42,12 @@ def test_every_badge_has_one_tone_and_every_tone_one_meaning():
 
 
 def test_chip_words_and_tones():
-    assert studio_chip(None)[:2] == ("No studio", "muted")
-    assert studio_chip({"folder": "/s/Acme", "exists": True})[:2] == ("Studio Acme", "info")
-    assert studio_chip({"folder": "/s/Acme", "exists": False})[1] == "danger"
-    fresh = studio_chip({"folder": "/s/Acme", "exists": False, "reachable": True})
-    assert fresh[:2] == ("Studio Acme", "info") and "No studio settings" in fresh[2]
-    unbound = studio_chip({"folder": "/s/Acme", "exists": True}, {"state": "unbound"})
-    assert unbound[:2] == ("Acme: unbound", "warning")
-    foreign = studio_chip(
-        {"folder": "/s/Acme", "exists": True}, {"state": "foreign", "owner": "Other Co"}
-    )
-    assert foreign[:2] == ("Belongs to Other Co", "danger")
+    assert studio_status_chip(None)[:2] == ("No studio", "muted")
+    online = {"name": "Acme", "short_uid": "3f9a1c", "exists": True, "reachable": True}
+    assert studio_status_chip({**online, "writable": True})[:2] == ("Acme · 3f9a1c", "info")
+    assert studio_status_chip({**online, "reachable": False})[1] == "danger"
+    locked = studio_status_chip({**online, "choice": {"locked": True}})
+    assert locked[:2] == ("Acme · 3f9a1c · not found", "danger")
     assert relay_chip(None)[:2] == ("No relay", "muted")
     assert relay_chip({"state": "connected", "url": "http://r:8765", "message": "ok"})[1] == "live"
     assert relay_chip({"state": "unreachable", "message": "down"})[:2] == (
@@ -100,7 +95,7 @@ def test_the_header_chips(opened, qtbot):
     window.close_project()
     # The studio and person chips stay (the user's studio); the project's go.
     assert not chips["project"].isVisibleTo(window)
-    assert not window.tracker_chip.isVisible()
+    assert not window.chips["tracker"].isVisible()
 
 
 def test_a_studio_folder_shows_on_its_chip(window, project, qtbot, tmp_path):
@@ -123,6 +118,35 @@ def test_a_studio_folder_shows_on_its_chip(window, project, qtbot, tmp_path):
     window.open_settings = lambda page="": pages.append(page)
     window.on_chip("studio")
     assert pages == ["studio/studio"]
+
+
+def test_the_chip_refresh_reads_the_studio_and_relay_but_not_settings(
+    window, project, qtbot, tmp_path
+):
+    studio = tmp_path / "AcmeStudio"
+    studio.mkdir()
+    window.api.raw(
+        "settings.set", scope="user", section="general", key="studio_folder", value=str(studio)
+    )
+    window.open_project(str(project[0]))
+    window.settle()
+    assert window.chips["studio"].text() == "No studio"
+    # Another machine makes the studio: the next refresh shows it.
+    made = window.api.raw("studio.init", folder=str(studio), name="AcmeStudio")
+    asked = []
+    raw = window.api.raw
+
+    def recording(method, **kwargs):
+        asked.append(method)
+        return raw(method, **kwargs)
+
+    window.api.raw = recording
+    window.relay_status = None
+    window.refresh_status_chips()
+    qtbot.waitUntil(lambda: window.relay_status is not None, timeout=10000)
+    assert "settings.get" not in asked
+    assert "studio.show" in asked
+    assert window.chips["studio"].text() == f"AcmeStudio · {made['short_uid']}"
 
 
 def test_works_say_whether_they_were_ever_published(opened):
@@ -199,3 +223,27 @@ def test_a_dcc_that_must_be_woken_gets_no_periodic_reads(opened, qtbot, monkeypa
     window.refresh_status_chips()
     assert beats == [1] and window._chip_timer.isActive()
     window._chip_timer.stop()
+
+
+def test_the_chip_refresh_reads_the_studio_and_person_off_the_ui_thread(opened, monkeypatch):
+    """studio.show and access.whoami take the project lock, which a DCC holds for a whole
+    save: the periodic refresh reads them on the worker, never on the UI thread (TM5-44)."""
+    import threading
+
+    window, _info = opened
+    real = window.api._transport
+    calls = []
+
+    def transport(method, params):
+        calls.append((method, threading.current_thread() is threading.main_thread()))
+        return real(method, params)
+
+    monkeypatch.setattr(window.api, "_transport", transport)
+    window.refresh_status_chips()
+    window._chip_timer.stop()
+    assert window.settle()
+    reads = [each for each in calls if each[0] in ("studio.show", "access.whoami")]
+    assert sorted(method for method, _ui in reads) == ["access.whoami", "studio.show"]
+    assert not any(on_ui for _method, on_ui in reads)
+    assert window.studio_chip.loaded and window.person_chip.loaded
+    assert window.person_chip.whoami == real("access.whoami", {"handle": window.api.handle})

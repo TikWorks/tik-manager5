@@ -193,7 +193,7 @@ class Engine:
         self.works = Works(self.ctx, self.projects, self.work_versions)
         self.ingests = Ingests(self.ctx, self.projects)
         self._metadata = Metadata(self.ctx, self.projects)
-        self._conflicts = Conflicts(self.ctx, self.projects)
+        self._conflicts = Conflicts(self.ctx, self.projects, self.publishing)
         self.heartbeat_interval = float(heartbeat_interval)
         self.presence = presence_tracker or PresenceTracker(live_for=3 * self.heartbeat_interval)
         # work id -> the note this engine keeps writing while the work is open
@@ -456,6 +456,8 @@ class Engine:
             studio = None  # a studio folder that is not a studio yet binds nothing
         from tik_manager5.engine.grants import Grants, Rights, creator_grant_id
 
+        # Refuse a bad name before the studio writes anything (its records are write-once).
+        self.projects._require_text(name, "project name")
         if studio is None:
             # A personal project's creator owns it: its record names them (created_by).
             return self.projects.create_project(self.principal, name, settings)
@@ -490,12 +492,6 @@ class Engine:
         selection), all checked before any is written: ``BatchRefused`` writes nothing."""
         return self.projects.create_tasks(self.principal, parent_ids, name, categories)
 
-    def task_kinds(self) -> dict[str, str]:
-        """Each task's kind, ``asset``, ``shot`` or ``global`` (TM4's task type), by id."""
-        from tik_manager5.engine.task_kinds import task_kinds
-
-        return task_kinds(self.index)
-
     def create_category(self, task_id: str, name: str) -> Record:
         return self.projects.create_category(self.principal, task_id, name)
 
@@ -508,13 +504,6 @@ class Engine:
     ) -> Record:
         return self.projects.create_principal(
             self.principal, project_id, name, principal_type, email
-        )
-
-    def create_grant(
-        self, project_id: str, principal_id: str, scope_id: str, capabilities: Iterable[str]
-    ) -> Record:
-        return self.projects.create_grant(
-            self.principal, project_id, principal_id, scope_id, capabilities
         )
 
     def annotate(self, target_id: str, field: str, value: Any) -> Record:
@@ -686,9 +675,18 @@ class Engine:
         v001 of a new work (or the next work version of the live work of that name and
         DCC), verified by sha256. Returns ``(work, work_version, created)``. The DCC comes
         from the extension unless given; other files and folders are ``standalone``."""
-        return self.works.create_from_file(
-            self.principal, category_id, name, file_path, dcc=dcc, notes=notes, vendor=vendor
+        work, work_version, created = self.works.create_from_file(
+            self.principal,
+            category_id,
+            name,
+            file_path,
+            dcc=dcc,
+            notes=notes,
+            vendor=vendor,
+            before_claim=self._new_work_version_pre_hooks(name, notes),
         )
+        self._after_new_work_version(work_version)
+        return work, work_version, created
 
     def scene_templates(
         self, dcc: str | None = None, category_id: str | None = None
@@ -723,20 +721,42 @@ class Engine:
         )
         if template is None:
             raise ValueError(f"there is no scene template {template_id!r} any more")
-        return self.works.create_from_file(
+        notes = notes or f"From the template {template.label}"
+        work, work_version, created = self.works.create_from_file(
             self.principal,
             category_id,
             name,
             template.path,
             dcc=template.dcc,
-            notes=notes or f"From the template {template.label}",
+            notes=notes,
             template={"id": template.id, "scope": template.scope, "label": template.label},
+            before_claim=self._new_work_version_pre_hooks(name, notes),
         )
+        self._after_new_work_version(work_version)
+        return work, work_version, created
+
+    def _new_work_version_pre_hooks(self, name: str, notes: str) -> Callable[[str, str], None]:
+        """The new_work_version pre hooks of a file copied in, run once its work (or the
+        category a new work goes in) and DCC are known, before anything is written."""
+
+        def run(target_id: str, dcc: str) -> None:
+            found = self.index.find(target_id)
+            # A live work names itself (as for any new work version); a new one by its name.
+            info = {} if found is not None and found.kind == "work" else {"work": name}
+            self._pre_hooks("work_version", "new_work_version", target_id, dcc, notes=notes, **info)
+
+        return run
 
     def continue_from(self, work_version_id: str, notes: str = "") -> Record:
         """Save an old work version as the next one of its work (``derived_from`` it), a
-        verified copy of its file or folder (TM5-160)."""
-        return self.works.continue_from(self.principal, work_version_id, notes)
+        verified copy of its file or folder (TM5-160). Hooks and Auto-send latest apply as
+        for any new work version."""
+        self.authorize("read", work_version_id)
+        old = self.ctx.get(work_version_id, "work_version")
+        self._pre_hooks("work_version", "new_work_version", old.parent_id or "", notes=notes)
+        record = self.works.continue_from(self.principal, work_version_id, notes)
+        self._after_new_work_version(record)
+        return record
 
     def record_info(self, record_id: str) -> dict[str, Any]:
         """Everything about a record for the Info view (``engine.record_info``): envelope,
@@ -779,7 +799,9 @@ class Engine:
     ) -> tuple[Record, Record, Record]:
         """TM4's Direct Publish: a file or folder becomes a work version and its snapshot
         publish in one step. Returns ``(work, work_version, publish_version)``. Notes are
-        checked before anything is copied."""
+        checked before anything is copied. A caller that ran the category's validators
+        that need no DCC (``standalone.validate_file``) passes them as ``validations``, and
+        holds the project lock."""
         if not isinstance(notes, str) or not notes.strip():
             raise ValueError("say what this delivery is: a direct publish needs notes")
         work, work_version, _created = self.create_work_from_file(
@@ -821,10 +843,23 @@ class Engine:
         """Delete a work version or publish version (an annotation; files stay). Your own
         unpublished work version needs ``write_work_versions``; anything published needs
         ``publish``."""
-        return self.projects.delete_version(self.principal, record_id, reason)
+        record = self.projects.delete_version(self.principal, record_id, reason)
+        self._refresh_stable_paths_of(record_id)
+        return record
 
     def restore_version(self, record_id: str, with_parents: bool = False) -> Record:
-        return self.projects.restore_version(self.principal, record_id, with_parents)
+        record = self.projects.restore_version(self.principal, record_id, with_parents)
+        self._refresh_stable_paths_of(record_id)
+        return record
+
+    def _refresh_stable_paths_of(self, record_id: str) -> None:
+        # LIVE and PROMOTED skip a deleted publish version (as ``resolve`` does): rewrite
+        # them now, not at the next move. The pointers stay, so a restore brings it back.
+        target = self.index.find(record_id)
+        if target is None or target.kind != "publish_version":
+            return
+        for problem in self.publishing.refresh_stable_paths(target.parent_id or ""):
+            _log.warning("stable paths after deleting or restoring %s: %s", record_id, problem)
 
     def add_note(self, record_id: str, text: str) -> Record:
         """Edit a work version's or publish version's notes (a note annotation; a log)."""
@@ -839,14 +874,6 @@ class Engine:
         from tik_manager5.engine.thumbnails import replace_thumbnail
 
         return replace_thumbnail(self, version_id, source_path, source)
-
-    def thumbnail_of(self, version_id: str) -> str | None:
-        """The version's thumbnail to show (relative path): the latest replacement, else
-        the one it was saved with."""
-        from tik_manager5.engine.thumbnails import current_thumbnail
-
-        self.authorize("read", version_id)
-        return current_thumbnail(self.index, self.index.get(version_id))
 
     def thumbnail_history(self, version_id: str) -> list[dict[str, Any]]:
         """Every thumbnail the version had, current first: ``{path, by, at, source,
@@ -976,11 +1003,6 @@ class Engine:
         """Drop this record's own value of ``key`` so it inherits again."""
         return self._metadata.unset(self.principal, record_id, key)
 
-    def metadata_definitions(self, record_id: str) -> dict[str, Any]:
-        """The project's known keys (TM4's defaults and imported definitions), by key."""
-        self.authorize("read", record_id)
-        return self.projects.definitions(record_id)
-
     # Conflicts (concurrent edits; docs/decisions/0003) ------------------------------------
     def conflicts(
         self, record_id: str | None = None, *, subtree: bool = False
@@ -1051,9 +1073,14 @@ class Engine:
             ingested_from=ingested_from,
             ingested=ingested,
         )
+        self._after_new_work_version(record)
+        return record
+
+    def _after_new_work_version(self, record: Record) -> None:
+        """What follows every new work version, however it was made: the post hooks, then
+        Auto-send latest."""
         self._post_hooks(record, "new_work_version")
         self._auto_send(record)
-        return record
 
     def _auto_send(self, record: Record) -> None:
         """Auto-send latest (decision 0014): queue a send of a work version saved on this
@@ -1101,9 +1128,16 @@ class Engine:
 
     # Hooks (TM5-170) ---------------------------------------------------------
     def _hook_event(
-        self, record_kind: str, action: str, phase: str, target_id: str, **info: Any
+        self,
+        record_kind: str,
+        action: str,
+        phase: str,
+        target_id: str,
+        dcc: str = "",
+        **info: Any,
     ) -> HookEvent:
-        """An event with what is cheap to know: the work, its category and DCC."""
+        """An event with what is cheap to know: the work, its category and DCC. ``dcc``
+        is the DCC when the target is not under a work yet (a work about to be created)."""
         found = self.index.find(target_id) if target_id else None
         work = found
         if found is not None and found.kind in ("work_version", "publish_version"):
@@ -1116,7 +1150,6 @@ class Engine:
             if parent is not None and parent.kind == "publish":
                 parent = self.index.find(str(parent.body.get("work_id") or parent.parent_id or ""))
             work = parent
-        dcc = ""
         if work is not None and work.kind == "work":
             dcc = str(work.body.get("dcc") or "")
             info.setdefault("work_id", work.id)
@@ -1144,11 +1177,13 @@ class Engine:
         pins = self.hooks.pins("publish_version", "publish", "post", dcc or None)
         return {**workflow, "post_hooks": pins} if pins else workflow
 
-    def _pre_hooks(self, record_kind: str, action: str, target_id: str, **info: Any) -> None:
+    def _pre_hooks(
+        self, record_kind: str, action: str, target_id: str, dcc: str = "", **info: Any
+    ) -> None:
         """Run the pre hooks; a ``Veto`` propagates before anything is claimed."""
         if not self.hooks.subscribed(record_kind, action, "pre"):
             return
-        self.hooks.pre(self._hook_event(record_kind, action, "pre", target_id, **info))
+        self.hooks.pre(self._hook_event(record_kind, action, "pre", target_id, dcc, **info))
 
     def _post_hooks(self, record: Record, action: str) -> list[HookOutcome]:
         """Run the post hooks on a written record, record what they did on it (a ``hooks``
@@ -1323,15 +1358,27 @@ class Engine:
         """This person's versions only on this machine: count, size, oldest, level."""
         return self.local.unsent_summary()
 
-    def context_for_path(self, abs_path: str | os.PathLike[str]) -> OpenContext | None:
+    def context_for_path(
+        self, abs_path: str | os.PathLike[str], *, refresh: bool = True
+    ) -> OpenContext | None:
         """The work version whose scene file is ``abs_path``, or None. An indexed lookup.
         A path outside the project root as given is tried through links and the path
-        roots (``root_map``), so a remounted or other-OS project is still recognised."""
-        found = self.work_versions.context_for_path(abs_path, self.principal)
-        if found is not None:
-            return found
-        return self.work_versions.context_for_path(
-            abs_path, self.principal, root_map=self.root_map()
+        roots (``root_map``), so a remounted or other-OS project is still recognised.
+
+        The index catches up at most once, on a miss; ``refresh=False`` for a caller
+        that just caught it up."""
+        work_versions = self.work_versions
+        rel = work_versions.rel_for_path(abs_path)
+        if rel is not None:
+            found = work_versions.context_for_rel(rel, self.principal, refresh=refresh)
+            if found is not None:
+                return found
+        mapped = work_versions.rel_for_path(abs_path, self.root_map())
+        if mapped is None:
+            return None
+        # The first lookup already caught the index up when it reached it.
+        return work_versions.context_for_rel(
+            mapped, self.principal, refresh=refresh and rel is None
         )
 
     def root_map(self) -> RootMap:
@@ -1542,10 +1589,18 @@ class Engine:
         return moved
 
     def resolve(
-        self, publish_id: str, pinned_number: int | None = None, *, via: str = "live"
+        self,
+        publish_id: str,
+        pinned_number: int | None = None,
+        *,
+        via: str = "live",
+        refresh: bool = True,
     ) -> Record | None:
-        """The publish version of ``publish_id`` consumers get (``via`` live or promoted)."""
-        return self.publishing.resolve(publish_id, self.principal, pinned_number, via=via)
+        """The publish version of ``publish_id`` consumers get (``via`` live or promoted).
+        ``refresh=False``: the caller just refreshed, use the index as it is."""
+        return self.publishing.resolve(
+            publish_id, self.principal, pinned_number, via=via, refresh=refresh
+        )
 
     def verify_publish_version(self, publish_version_id: str) -> list[str]:
         return self.publishing.verify(publish_version_id, self.principal)
@@ -1556,8 +1611,12 @@ class Engine:
     def inputs_of(self, record_id: str) -> list[Record]:
         return self.publishing.inputs_of(record_id, self.principal)
 
-    def out_of_date(self, record_id: str) -> list[OutOfDate]:
-        return self.publishing.out_of_date(record_id, self.principal)
+    def out_of_date(
+        self, record_id: str, *, live: dict[str, Record | None] | None = None
+    ) -> list[OutOfDate]:
+        """Inputs of ``record_id`` that are behind; ``live`` is shared by the calls of one
+        listing (``Publishing.out_of_date``)."""
+        return self.publishing.out_of_date(record_id, self.principal, live=live)
 
     def dependencies(self, record_id: str, direction: str = "up", depth: int = 6) -> dict:
         """What ``record_id`` used (``up``) or who uses its work's publish (``down``), as a
@@ -1747,10 +1806,6 @@ class Engine:
             self._presence_notes.pop(wid, None)
             self.store.clear_presence(wid)
 
-    def open_works(self) -> list[str]:
-        """Works this engine currently holds a presence note for."""
-        return list(self._presence_notes)
-
     def who_has_open(
         self, work_id: str, *, include_self: bool = False, include_stale: bool = False
     ) -> list[OpenBy]:
@@ -1764,7 +1819,24 @@ class Engine:
         Ordered by the writer's ``since``, then actor.
         """
         self.authorize("read", work_id)
-        seen = self.presence.observe(work_id, self.store.read_presence(work_id))
+        return self.judge_open(
+            work_id,
+            self.store.read_presence(work_id),
+            include_self=include_self,
+            include_stale=include_stale,
+        )
+
+    def judge_open(
+        self,
+        work_id: str,
+        notes: Iterable[Presence],
+        *,
+        include_self: bool = False,
+        include_stale: bool = False,
+    ) -> list[OpenBy]:
+        """``who_has_open`` for notes already read from the store (one observation), for a
+        caller that read many works' notes at once. No authorize: the caller did."""
+        seen = self.presence.observe(work_id, notes)
         mine = self.store.actor
         out = [
             o

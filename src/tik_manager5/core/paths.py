@@ -149,6 +149,3 @@ class RootMap:
             if ckey.startswith(rkey.rstrip("/") + "/"):
                 return candidate[len(root.rstrip("/")) + 1 :]
         return None
-
-    def to_dict(self) -> dict:
-        return {"roots": dict(self.roots), "local": self.local, "system": self.system}

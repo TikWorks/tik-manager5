@@ -130,7 +130,11 @@ annotation (subprojects only) replaces it.
 A subproject or task sits under its `parent_id` until a `parent` annotation moves it
 (TM5-171): the index's `parent_of`, `children`, `lineage` and `ancestors` follow the
 annotation (null moves it back), so the tree, metadata inheritance, deletes and
-permissions follow the move. Paths never do: folders come from the names and the
+permissions follow the move. Moves made on machines that had not seen each other's can
+loop (S1 under S2 on one, S2 under S1 on another): then each record on the loop sits
+under the parent it was created under, again until nothing loops, the same on every
+machine. Each such move shows as a conflicted `parent` with its one value until someone
+keeps one of the moves (the others on the loop go back) or moves one of them again. Paths never do: folders come from the names and the
 `parent_id` chain records were created with, and `folder_children` lists what was created
 under a record, moved away or not, for folder name collisions. A task's categories are
 listed by id until a `category_order` annotation (a list of its category ids) orders them;
@@ -723,7 +727,9 @@ delete empty ones), `delete` (other people's works and work versions), `delete_n
 `manage_access`, `manage_integrations`, `create_project`), so older grants keep their meaning.
 
 **Roles.** The `roles` settings section (studio and project, definitions merged by name)
-holds `{label, capabilities, description}` per role. The presets reproduce TM4's levels:
+holds `{label, capabilities, description}` per role. A studio project uses only the
+studio's: artists can write the project store, so its `roles` apply to personal projects
+alone. The presets reproduce TM4's levels:
 
 | role | TM4 | capabilities |
 |---|---|---|
@@ -825,7 +831,8 @@ publish, `{publish_version_id, number, latest_number, reason}` (who, from which 
 latest change wins, conflicts shown), and only then move the pointer. A pointer a sync
 folder lost or reverted is rebuilt from them (`tik verify --repair-pointers`): `promoted`
 from the latest `promoted`; `live` from the latest `live_set`, moved on to a publish version
-numbered above its `latest_number` (published after it), as `publish.auto_live` would have.
+numbered above its `latest_number` (published or sent after it: cached publish versions not
+yet sent are left out of it), as `publish.auto_live` would have.
 A pointer with no annotation behind it (an import, an older project) is left as it is.
 Promote and Set Live need `promote` (Supervisor and up).
 

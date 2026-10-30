@@ -31,44 +31,7 @@ LOG = logging.getLogger(__name__)
 
 _EMPTY_STATE = {"scene": "", "modified": False, "context": None, "updates": 0, "read_only": None}
 
-__all__ = ["DccHost", "DCC_METHODS", "prune_runtime_dirs", "result_dict", "runtime_dir_for"]
-
-#: The ``dcc.*`` method names, in the order ``engine.describe`` lists them.
-DCC_METHODS = (
-    "dcc.state",
-    "dcc.wait",
-    "dcc.raise_hub",
-    "dcc.save_new_work",
-    "dcc.save_selection_as_work",
-    "dcc.capture_thumbnail",
-    "dcc.preview_options",
-    "dcc.create_preview",
-    "dcc.check",
-    "dcc.apply_project_settings",
-    "dcc.increment_version",
-    "dcc.ingest_version",
-    "dcc.publish",
-    "dcc.publish_start",
-    "dcc.publish_plan",
-    "dcc.publish_progress",
-    "dcc.validate",
-    "dcc.fix",
-    "dcc.select",
-    "dcc.load",
-    "dcc.work_from_publish",
-    "dcc.open_read_only",
-    "dcc.ingest_work_version",
-    "dcc.import",
-    "dcc.reference",
-    "dcc.ingestors",
-    "dcc.inventory",
-    "dcc.update_input",
-    "dcc.select_input",
-    "dcc.remove_input",
-    "dcc.reload_input",
-    "dcc.extensions",
-    "dcc.run_extension",
-)
+__all__ = ["DccHost", "prune_runtime_dirs", "result_dict", "runtime_dir_for"]
 
 #: Longest ``dcc.wait`` the host holds a request for, in milliseconds.
 MAX_WAIT_MS = 60000
@@ -130,6 +93,12 @@ def prune_runtime_dirs(base: Optional[str] = None) -> int:
         except OSError:
             continue
     return removed
+
+
+def _updates(entries) -> int:
+    """How many inventory entries Update can move: out of date and not a tracked input
+    whose stamp is gone from the scene (TM5-175), as the hub's inventory dialog counts."""
+    return sum(1 for e in entries if e["out_of_date"] and e.get("in_scene") is not False)
 
 
 def result_dict(result: ActionResult) -> Dict[str, Any]:
@@ -300,6 +269,15 @@ class DccHost:
             self._seq += 1
             self._changed.notify_all()
 
+    def scene_replaced(self) -> None:
+        """The DCC opened a scene or started a new one (``Session.scene_replaced``). The
+        scene callbacks call this before :meth:`notify`."""
+        for session in list(self._sessions.values()):
+            try:
+                session.scene_replaced()
+            except Exception:  # a scene event never breaks the DCC
+                LOG.debug("could not forget the held inputs", exc_info=True)
+
     def request_raise(self) -> int:
         """Ask the attached hub to come to the front (the shelf's Tik Manager button).
         Returns the change's number, for :meth:`heard`."""
@@ -421,12 +399,16 @@ class DccHost:
             updates = 0
             read_only = None
             if handle:
-                try:
-                    inputs = self.session(handle).inventory()
-                    updates = sum(1 for e in inputs if e["out_of_date"])
-                except Exception as exc:  # the badge is a hint; never break the state
-                    LOG.debug("could not read the scene inventory: %s", exc)
-                found = self.session(handle).context()
+                session = self.session(handle)
+                # The inventory works the context out too: one refresh and one presence
+                # read of the share serve both.
+                with session.reusing_context():
+                    try:
+                        inputs = session.inventory()
+                        updates = _updates(inputs)
+                    except Exception as exc:  # the badge is a hint; never break the state
+                        LOG.debug("could not read the scene inventory: %s", exc)
+                    found = session.context()
                 if found is not None:
                     ctx = dataclasses.asdict(found)
                     ctx["open_by"] = [o.text for o in found.open_by]
@@ -434,7 +416,7 @@ class DccHost:
                     ctx["is_latest"] = found.is_latest
                     ctx["latest_text"] = found.latest_text
                 else:
-                    read_only = self.session(handle).read_only()
+                    read_only = session.read_only()
             return {
                 "scene": scene or "",
                 "modified": modified,
@@ -567,7 +549,7 @@ class DccHost:
         session = self.session(handle)
         with self.api.project(handle).lock:
             entries = self._call_in_main(session.inventory)
-        updates = sum(1 for e in entries if e["out_of_date"] and e.get("in_scene") is not False)
+        updates = _updates(entries)
         return {"inputs": entries, "updates": updates}
 
     def extensions(self, handle: str, refresh: bool = False) -> Dict[str, Any]:

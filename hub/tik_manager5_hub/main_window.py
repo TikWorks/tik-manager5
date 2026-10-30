@@ -9,6 +9,7 @@ starts the right DCC on the scene instead.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer
@@ -59,7 +60,7 @@ from tik_manager5_hub.views.display import author_name
 from tik_manager5_hub.views.opening_page import OpeningPage
 from tik_manager5_hub.views.purge_dialog import PurgeDialog
 from tik_manager5_hub.views.start_page import StartPage
-from tik_manager5_hub.views.thumbs import is_image
+from tik_manager5_hub.views.thumbs import is_image, thumbnails
 from tik_manager5_hub.views.tracker_sync import (
     INTERVAL_MS,
     OFFLINE_INTERVAL_MS,
@@ -150,6 +151,7 @@ class MainWindow(
         self.api = api
         self.settings = settings
         self.background = background or Background()
+        self.warm_installed_dccs()  # the Launch menus list them without scanning the disk
         self.live_updates = live_updates
         #: Sync with the linked tracker on opening a project and every few minutes.
         self.tracker_sync = tracker_sync
@@ -162,8 +164,17 @@ class MainWindow(
         self.works: list[dict[str, Any]] = []
         self.presence: dict[str, list[dict[str, Any]]] = {}
         self._versions_token = 0
+        #: What the details asked the engine about each listed publish version (its
+        #: source_text, promote_refused and used_by), by id, so a redraw does not ask
+        #: again. A row's data comes back as a fresh copy, so this cannot live on it.
+        #: Emptied whenever the versions are read again.
+        self._version_extras: dict[str, dict[str, Any]] = {}
+        #: (version id, key) of those questions still in flight, so a redraw meanwhile
+        #: does not ask twice.
+        self._version_asking: set[tuple[str, str]] = set()
         self._open_token = 0
         self._opening = ""  # the project being opened, by name
+        self._opening_root = ""  # ... and its folder
         self._tree_token = 0
         self.last_problem = ""
         #: Where the project being opened was before (``locate_project``, path roots).
@@ -175,7 +186,7 @@ class MainWindow(
         self._event_poller: Poller | None = None
         self._dcc_poller: Poller | None = None
         self._reload_timer = QTimer(self, singleShot=True, interval=300)
-        self._reload_timer.timeout.connect(self.reload)
+        self._reload_timer.timeout.connect(self._live_reload)
         self.setWindowTitle("Tik Manager 5")
         self.resize(1440, 880)
 
@@ -217,8 +228,6 @@ class MainWindow(
         self.status_text = QLabel("")
         self.statusBar().addWidget(self.status_dot)
         self.statusBar().addWidget(self.status_text, 1)
-        # The tracker's state is a chip in the header's status row (TM5-173).
-        self.tracker_chip = self.chips["tracker"]
         self.statusBar().setSizeGripEnabled(False)
 
         self.start_page.open_folder_requested.connect(self.choose_project)
@@ -402,15 +411,12 @@ class MainWindow(
         self.details.reveal_requested.connect(self.reveal_path)
         self.details.edit_notes_requested.connect(self.edit_notes)
         self.details.info_requested.connect(self.show_info)
-        self.details.import_requested.connect(self.import_publish)
         self.details.ingest_requested.connect(self.ingest_element)
         self.details.bundle_requested.connect(self.ingest_pieces)
-        self.details.set_live_requested.connect(self.set_live)
         self.details.promote_requested.connect(self.promote)
         self.details.dependencies_requested.connect(self.show_dependencies)
         self.details.work_from_publish_requested.connect(self.work_from_publish)
         self.details.read_only_requested.connect(self.open_read_only)
-        self.details.work_version_ingest_requested.connect(self.ingest_work_version)
         self.details.snapshot_requested.connect(self.publish_snapshot)
         self.details.view_requested.connect(self.view_file)
         self.details.thumbnail_requested.connect(self.view_thumbnail)
@@ -463,6 +469,9 @@ class MainWindow(
             background=self.background,
         )
         dialog.exec()
+        # Its DCC Applications page may have set or detected paths: scan for DCCs again.
+        self._installed_dccs = None
+        self.warm_installed_dccs()
         self.studio_chip.load(self.api)
         if self.api.is_open:
             self.load_display_ratio()  # the project's display ratio may have changed
@@ -556,7 +565,7 @@ class MainWindow(
         """Preview a Tik Manager 4 project, import it, then open it."""
         from tik_manager5_hub.views.new_project import ImportTM4Dialog
 
-        dialog = ImportTM4Dialog(self.api, parent=self)
+        dialog = ImportTM4Dialog(self.api, parent=self, background=self.background)
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.imported:
             self.open_project(dialog.project_root)
             self.set_status(dialog.summary_text())
@@ -630,8 +639,12 @@ class MainWindow(
             self.set_status(problem, error=True)
             if self._opening:
                 self._opening = ""
+                self._opening_root = ""
                 self._update_project_ui()
             return False
+        if self._opening and self._opening_root == os.path.normpath(root):
+            # Already being opened (a click that also activates the recent item).
+            return True
         # Opening reads the project's new events (all of them the first time on this
         # machine), so it runs off the UI thread; the opening page says what is happening.
         self.stop_live_updates()
@@ -647,34 +660,61 @@ class MainWindow(
         self.set_status(f"Opening {name}...")
         include_deleted = self.tree_panel.show_deleted.isChecked()
 
+        # The worker opens a handle of its own and the UI thread adopts it only while this
+        # open is still the latest: a slow open finishing after a later one must neither
+        # close that one's handle nor leave the api on a project the window does not show.
+        # The handle belongs to this api's sidecar: a launched DCC attaching (or exiting)
+        # meanwhile swaps self.api, and the handle means nothing to the other sidecar.
+        api = self.api
+
         def work():
-            opened = self.api.open_project(root)
-            tree = self.api.call("project.tree", include_deleted=include_deleted)
+            opened = api.raw("project.open", project_root=str(Path(root)))
+            handle = opened["handle"]
+            try:
+                tree = api.raw("project.tree", handle=handle, include_deleted=include_deleted)
+            except BaseException:
+                self._close_handle(handle, api)
+                raise
             try:  # read here, not on the UI thread: each read waits on a NAS
-                opened = dict(opened, settings=self.api.raw("settings.get", handle=self.api.handle))
+                opened = dict(opened, settings=api.raw("settings.get", handle=handle))
             except Exception:  # noqa: BLE001 - an older sidecar: keep the defaults
                 pass
-            return opened, tree["nodes"]
+            return opened, tree["nodes"], include_deleted
 
         def done(result):
-            if token != self._open_token:
+            if token != self._open_token or self.api is not api:
+                handle = result[0]["handle"]
+                self.background.run(lambda: self._close_handle(handle, api))
                 return
+            api.adopt(result[0])
             self._opening = ""
+            self._opening_root = ""
             self._show_opened(root, focus, *result)
+            self.warm_installed_dccs()  # for its Launch menus (a DCC installed since shows)
 
         def failed(exc):
-            if token != self._open_token:
+            if token != self._open_token or self.api is not api:
                 return
             self._moved_from = ""
             self._opening = ""
+            self._opening_root = ""
             self._update_project_ui()
             message = exc.message if isinstance(exc, HubError) else str(exc)
             self.last_problem = message
             self.start_page.set_problem(message)
             self.fail(exc, "Could not open the project")
 
+        self._opening_root = os.path.normpath(root)
         self.background.run(work, done, failed)
         return True
+
+    def _close_handle(self, handle: str, api: Any = None) -> None:
+        """Close ``handle``, an open nobody adopted, on ``api`` (default the window's), the
+        one that opened it; a failure leaves nothing to do."""
+        try:
+            (api or self.api).raw("project.close", handle=handle)
+        except HubError:
+            pass
 
     def show_opening(self, root: str) -> None:
         """Show that ``root`` is being opened instead of the start page, so the hub comes
@@ -709,7 +749,12 @@ class MainWindow(
         self.open_project(chosen)
 
     def _show_opened(
-        self, root: str, focus: str | None, opened: dict[str, Any], nodes: list[dict]
+        self,
+        root: str,
+        focus: str | None,
+        opened: dict[str, Any],
+        nodes: list[dict],
+        read_deleted: bool = False,
     ) -> None:
         projects = opened.get("projects") or []
         project_id = projects[0].get("id") if projects else None
@@ -721,17 +766,18 @@ class MainWindow(
         self.start_page.set_recent(self.settings.recent_projects)
         name = (projects[0].get("body") or {}).get("name") if projects else None
         self._project_name = name or os.path.basename(os.path.normpath(root))
-        self.tree_panel.nodes = {}
+        self.tree_panel.reset()  # the last project's open nodes say nothing here
         self.load_display_ratio(opened.get("settings"))
         self._update_project_ui()
+        self.reset_local_work()  # before the tree, whose nodes read the new overview
         self.project_id = project_id
-        if self.restore_project_layout(project_id) and not any(
-            n.get("deleted") for n in nodes
-        ):  # Show deleted was on: read the tree with the deleted nodes
+        restored = self.restore_project_layout(project_id)
+        if restored != read_deleted:  # the worker read the tree under the last project's box
             try:
-                nodes = self.api.call("project.tree", include_deleted=True)["nodes"]
+                nodes = self.api.call("project.tree", include_deleted=restored)["nodes"]
             except HubError:
-                pass
+                if not restored:
+                    nodes = [n for n in nodes if not n.get("deleted")]
         self.nodes = nodes
         self.tree_panel.me = self.me_id()  # My tasks, the ring on your avatar (TM5-176)
         self.tree_panel.set_nodes(self.nodes)
@@ -800,6 +846,7 @@ class MainWindow(
         self.tracker_status = None
         self.show_tracker_status()
         self.api.close_project()
+        self.reset_local_work()
         self.nodes, self.works = [], []
         self._update_project_ui()
         self.set_status("Closed the project")
@@ -843,6 +890,7 @@ class MainWindow(
         except HubError as exc:
             self.fail(exc, "Could not read its history")
             return
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)  # non-modal: free it on close
         dialog.show()
 
     # -- loading -------------------------------------------------------------------------
@@ -851,6 +899,7 @@ class MainWindow(
         """Read the tree again and refresh what is shown, keeping every selection."""
         if not self.api.is_open:
             return
+        self._tree_token += 1  # a background read still on its way is older than this one
         try:
             self.nodes = self.api.call(
                 "project.tree", include_deleted=self.tree_panel.show_deleted.isChecked()
@@ -862,43 +911,64 @@ class MainWindow(
         if self.api.dcc:  # someone may have saved a newer version of the open work
             self.refresh_dcc_state()
 
-    def refresh(self) -> None:
-        """Refresh: read the tree again off the UI thread, keeping every selection."""
+    def _live_reload(self) -> None:
+        # Live updates and tracker syncs: the tree and the DCC's state are read off the
+        # window's thread, so others saving does not stall the hub (or its DCC, TM5-44).
+        self.refresh(quiet=True)
+
+    def refresh(self, quiet: bool = False) -> None:
+        """Refresh: read the tree again off the UI thread, keeping every selection.
+        ``quiet``: no "Refreshing..." and the button stays as it is."""
         if not self.api.is_open:
             return
+        # A thumbnail found missing may have synced in from another machine since.
+        thumbnails().forget_missing()
+        self.works_panel.forget_missing_animations()
         self._tree_token += 1
         token, root = self._tree_token, self.api.project_root
         include_deleted = self.tree_panel.show_deleted.isChecked()
-        self.refresh_button.setEnabled(False)
-        self.set_status("Refreshing...")
+        if not quiet:
+            self.refresh_button.setEnabled(False)
+            self.set_status("Refreshing...")
 
         def done(result):
-            self.refresh_button.setEnabled(self.api.is_open)
+            if not quiet:
+                self.refresh_button.setEnabled(self.api.is_open)
             if token != self._tree_token or self.api.project_root != root:
+                # A newer read (a live update, an action's reload) does not say it is done.
+                if not quiet and self.status_text.text() == "Refreshing...":
+                    self.set_status("")
                 return
             self.nodes = result["nodes"]
             self.tree_panel.set_nodes(self.nodes)
-            self.set_status("")
+            if quiet:
+                if self.api.dcc:  # someone may have saved a newer version of the open work
+                    self.refresh_dcc_state_later()
+            else:
+                self.set_status("")
 
         def failed(exc):
-            self.refresh_button.setEnabled(self.api.is_open)
+            if not quiet:
+                self.refresh_button.setEnabled(self.api.is_open)
             if token == self._tree_token:
                 self.fail(exc, "Could not read the project")
+            elif not quiet and self.status_text.text() == "Refreshing...":
+                self.set_status("")
 
-        self.background.run(
-            lambda: self.api.call("project.tree", include_deleted=include_deleted), done, failed
-        )
+        try:
+            self.background.run(
+                lambda: self.api.call("project.tree", include_deleted=include_deleted),
+                done,
+                failed,
+            )
+        except RuntimeError:  # the worker pool was shut down: the window is closing
+            if not quiet:
+                raise
 
     def reload_views_only(self) -> None:
         for view in (self.tree_panel.tree, self.works_panel.works, self.works_panel.versions):
             view.viewport().update()
         self.on_version_selected(self.works_panel.selected_version())
-
-    def _categories_in(self, node: dict[str, Any] | None) -> list[dict[str, Any]]:
-        if node is None:
-            return []
-        nodes = self.tree_panel.nodes or {n["id"]: n for n in self.nodes}
-        return categories_for(nodes, [node], self.tree_panel.everything_below.isChecked())
 
     def on_node_selected(self, node: dict[str, Any] | None, select_work: str | None = None) -> None:
         picked = self.tree_panel.selected_nodes()
@@ -1022,6 +1092,7 @@ class MainWindow(
         responsive however many versions there are; a newer selection drops older answers."""
         self.update_dcc_buttons()
         self._versions_token += 1
+        self._version_extras, self._version_asking = {}, set()
         token = self._versions_token
         if work is None:
             self.works_panel.set_versions([])
@@ -1057,7 +1128,12 @@ class MainWindow(
             else:
                 versions = [self._decorate_publish_version(v) for v in found]
             versions.sort(key=lambda v: v["number"], reverse=True)
-            versions, chosen = self.local_versions(versions, select_version)
+            select = select_version
+            if select is None:  # a reload keeps the user's pick; the default is for a new list
+                current = (self.works_panel.selected_version() or {}).get("id")
+                if current and any(v["id"] == current for v in versions):
+                    select = current
+            versions, chosen = self.local_versions(versions, select)
             self.works_panel.set_versions(versions, chosen)
 
         def failed(exc):
@@ -1257,6 +1333,7 @@ class MainWindow(
             }
             self.details.show_work_version(work, version, people)
         else:
+            version = {**version, **self._version_extras.get(version["id"], {})}
             if "source_text" not in version and version.get("source_id"):
                 self._load_source_text(work, version)
             self.details.show_publish_version(work, version)
@@ -1267,10 +1344,10 @@ class MainWindow(
 
     def _load_used_by(self, version: dict[str, Any]) -> None:
         """Which works use the shown publish version's work, off the UI thread, for the
-        panel's Dependencies fold. Kept on the version, so a redraw does not ask again."""
-        if "used_by" in version or not self.api.is_open:
+        panel's Dependencies fold. Kept by id, so a redraw does not ask again."""
+        if "used_by" in version or not self.api.is_open or self._asking(version, "used_by"):
             return
-        api, vid = self.api, version["id"]
+        api, vid, token = self.api, version["id"], self._versions_token
 
         def fetch():
             return api.call(
@@ -1278,49 +1355,83 @@ class MainWindow(
             )
 
         def show(result):
-            version["used_by"] = result
+            self._keep_extra(token, vid, "used_by", result)
             self.details.set_used_by(vid, result)
 
-        self.background.run(fetch, show, lambda _exc: self.details.set_used_by(vid, None))
+        def failed(_exc):
+            self._keep_extra(token, vid, "used_by", None, keep=False)
+            self.details.set_used_by(vid, None)
+
+        self.background.run(fetch, show, failed)
 
     def _gate_promote(self, version: dict[str, Any]) -> None:
         """Ask the engine, off the UI thread, whether this person may promote the shown
         publish version; a refusal turns the panel's Promote off with its reason."""
         if not self.api.is_open or version.get("is_promoted") or "promote_refused" in version:
             return
-        api, vid = self.api, version["id"]
+        if self._asking(version, "promote_refused"):
+            return
+        api, vid, token = self.api, version["id"], self._versions_token
 
         def fetch():
             checks = [{"action": "promote_publish_version", "target_id": vid}]
             return api.call("access.can", checks=checks)["results"][0]
 
         def show(result):
-            version["promote_refused"] = (
-                "" if result.get("allowed", True) else str(result.get("reason") or "")
-            )
-            if version["promote_refused"]:
-                self.details.gate_promote(vid, version["promote_refused"])
+            refused = "" if result.get("allowed", True) else str(result.get("reason") or "")
+            self._keep_extra(token, vid, "promote_refused", refused)
+            if refused:
+                self.details.gate_promote(vid, refused)
 
-        self.background.run(fetch, show, lambda _exc: None)
+        def failed(_exc):
+            self._keep_extra(token, vid, "promote_refused", None, keep=False)
+
+        self.background.run(fetch, show, failed)
 
     def _load_source_text(self, work: dict[str, Any], version: dict[str, Any]) -> None:
         """``Work version vNNN`` for a publish version's details, read off the UI thread
         (the read waits for the project, which a background fetch may hold), then shown
         if that version is still the one selected."""
-        version["source_text"] = ""
+        if self._asking(version, "source_text"):
+            return
         api, source_id = self.api, version["source_id"]
+        vid, token = version["id"], self._versions_token
 
         def fetch():
             return api.call("records.get", record_id=source_id)
 
         def show(source):
             number = ((source or {}).get("body") or {}).get("number")
-            version["source_text"] = f"Work version v{number:03d}" if number else ""
+            text = f"Work version v{number:03d}" if number else ""
+            self._keep_extra(token, vid, "source_text", text)
             shown = self.works_panel.selected_version() or {}
-            if version["source_text"] and shown.get("id") == version.get("id"):
-                self.details.show_publish_version(work, version)
+            if text and shown.get("id") == vid:
+                # The row as it is now (its files checked meanwhile), not the old copy.
+                extras = self._version_extras.get(vid, {})
+                self.details.show_publish_version(work, {**shown, **extras, "source_text": text})
 
-        self.background.run(fetch, show, lambda _exc: None)
+        def failed(_exc):
+            self._keep_extra(token, vid, "source_text", None, keep=False)
+
+        self.background.run(fetch, show, failed)
+
+    def _asking(self, version: dict[str, Any], key: str) -> bool:
+        """True when ``key`` of ``version`` is already being asked; else mark it asked."""
+        asking = (str(version["id"]), key)
+        if asking in self._version_asking:
+            return True
+        self._version_asking.add(asking)
+        return False
+
+    def _keep_extra(self, token: int, vid: str, key: str, value: Any, keep: bool = True):
+        """Keep an answer about publish version ``vid`` for later redraws, unless the
+        versions were read again since it was asked (``token``). ``keep`` False: the
+        question failed, so the next redraw asks again."""
+        if token != self._versions_token:
+            return
+        self._version_asking.discard((vid, key))
+        if keep:
+            self._version_extras.setdefault(vid, {})[key] = value
 
     def settle(self, timeout: float = 15.0) -> bool:
         """Process events until no background read is in flight (tests, benchmarks and
@@ -1519,9 +1630,14 @@ class MainWindow(
         """The findings of the last sync, with Hide, Restore and Sync Now."""
         if not self.tracker_status:
             return None
-        dialog = TrackerFindingsDialog(self.api, self.tracker_status, parent=self)
+        dialog = TrackerFindingsDialog(
+            self.api, self.tracker_status, parent=self, background=self.background
+        )
+        handle = self.api.handle
 
         def changed():
+            if self.api.handle != handle:  # another project opened meanwhile
+                return
             self.tracker_status = dialog.status
             self.show_tracker_status()
             self._reload_timer.start()

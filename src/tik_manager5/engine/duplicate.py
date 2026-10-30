@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from tik_manager5.core.records import Record
 from tik_manager5.engine import naming
-from tik_manager5.engine.errors import WrongKind
+from tik_manager5.engine.errors import BatchRefused, WrongKind
 from tik_manager5.engine.templates import (
     ProjectTemplate,
     TemplateSubproject,
@@ -57,11 +57,43 @@ def subtree_template(engine: Engine, record_id: str, name: str = "") -> ProjectT
     raise WrongKind(f"only a subproject or a task is duplicated; {record_id} is a {record.kind}")
 
 
+def _clashes(engine: Engine, record: Record) -> list[tuple[str, str]]:
+    """Subprojects under ``record`` holding a subproject and a task with the same label.
+
+    A rename only checks siblings of its own kind (the folders keep their creation
+    names), but the copy is created from labels, so such a pair cannot be copied."""
+    if record.kind != "subproject":
+        return []
+    problems: list[tuple[str, str]] = []
+    subs = engine.children(record.id, "subproject")
+    seen: list[str] = []
+    for child in [*subs, *engine.children(record.id, "task")]:
+        label = engine.label(child.id)
+        hit = naming.find_collision(label, seen)
+        if hit is not None:
+            problems.append(
+                (
+                    record.id,
+                    f"subproject {engine.label(record.id)!r} has a subproject and a task both"
+                    f" named {hit!r}; rename one before duplicating",
+                )
+            )
+        seen.append(label)
+    for sub in subs:
+        problems.extend(_clashes(engine, sub))
+    return problems
+
+
 def duplicate(engine: Engine, record_id: str, parent_id: str, name: str) -> list[Record]:
     """Copy a subproject or task, and the structure under it, under ``parent_id`` as
     ``name``. Returns every record written; the copy itself first."""
     if not isinstance(name, str) or not name.strip():
         raise naming.InvalidName("name the copy")
     naming.check_name(name.strip(), "name")
+    # Check the whole subtree first: records are write-once, so a clash found halfway
+    # through would leave a partial copy behind.
+    problems = _clashes(engine, engine.get(record_id))
+    if problems:
+        raise BatchRefused(problems)
     template = subtree_template(engine, record_id, name)
     return apply_template(engine, parent_id, template)

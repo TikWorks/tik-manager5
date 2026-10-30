@@ -26,7 +26,7 @@ import contextvars
 import os
 import secrets
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -69,7 +69,6 @@ class SendResult:
     size: int = 0
     sha256: str = ""
     annotation_id: str | None = None
-    extra: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -118,6 +117,14 @@ def copy_verified(src: Path, target: Path, sha256: str, size: int, progress=None
     """Copy ``src`` (a file or a folder) to a hidden temp beside ``target`` and check its
     size and sha256. Returns the temp path; raises ``SendRefused`` (and removes the temp)
     when the copy does not match."""
+    return copy_checked(src, target, sha256, size, progress)[0]
+
+
+def copy_checked(
+    src: Path, target: Path, sha256: str, size: int | None = None, progress=None
+) -> tuple[Path, int]:
+    """``copy_verified`` that also returns the copy's size; ``size=None`` checks the
+    sha256 only (a caller with no size of its own reads ``src`` once, not twice)."""
     target.parent.mkdir(parents=True, exist_ok=True)
     temp = note_temp(_temp_beside(target))
     try:
@@ -134,13 +141,13 @@ def copy_verified(src: Path, target: Path, sha256: str, size: int, progress=None
     except BaseException:
         _remove(temp)
         raise
-    if (copied_sha, copied_size) != (sha256, size):
+    if copied_sha != sha256 or (size is not None and copied_size != size):
         _remove(temp)
         raise SendRefused(
             f"the copy of {src.name} at the studio does not match it (size or sha256); "
             "nothing was replaced. Try again."
         )
-    return temp
+    return temp, copied_size
 
 
 def _remove(path: Path) -> None:
@@ -195,6 +202,29 @@ def _authorize_send(engine: Engine, record: Record) -> None:
         engine.authorize("configure", record.id)
 
 
+def _place_over(temp: Path, target: Path) -> None:
+    """Put a verified temp copy over the studio's ``target``. A placement that fails puts
+    the studio's folder back where it was and removes the temp, so a failed send leaves
+    neither a missing scene nor a full-size hidden copy at the studio."""
+    from tik_manager5.store.fs import atomic
+
+    try:
+        if temp.is_dir():
+            old = _temp_beside(target)
+            os.rename(target, old)
+            try:
+                os.rename(temp, target)
+            except OSError:
+                os.rename(old, target)
+                raise
+            _remove(old)
+        else:
+            atomic.replace(temp, target)
+    except (OSError, TikError):
+        _remove(temp)
+        raise
+
+
 def send_version(engine: Engine, record_id: str, progress=None) -> SendResult:
     """Send one work version's file (a publish version's package, see
     ``tik_manager5.localization.publish``) from this machine to the studio."""
@@ -213,6 +243,8 @@ def send_version(engine: Engine, record_id: str, progress=None) -> SendResult:
         raise SendRefused(f"{what} was marked {state}; it cannot be sent.")
     area = engine.local.area(record)
     rel = str(record.body.get("scene_path") or "")
+    if not rel.strip():
+        raise SendRefused(f"{what} has no file recorded; there is nothing to send.")
     local = area.path(rel) if area is not None else None
     if local is None or not local.exists():
         found = engine.local.locate(record.id)
@@ -235,15 +267,7 @@ def send_version(engine: Engine, record_id: str, progress=None) -> SendResult:
                     "changes made on this machine"
                 )
             temp = copy_verified(local, target, sha, size, progress)
-            from tik_manager5.store.fs import atomic
-
-            if temp.is_dir():
-                old = _temp_beside(target)
-                os.rename(target, old)
-                os.rename(temp, target)
-                _remove(old)
-            else:
-                atomic.replace(temp, target)
+            _place_over(temp, target)
             outcome = "replaced"
         else:
             raise SendRefused(

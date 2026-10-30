@@ -92,8 +92,6 @@ def test_twenty_thousand_records(tmp_path):
 
     category_children, t = _best(cache.children, sample_works[0].parent_id)
     assert t < BUDGET_S and len(category_children) >= WORKS_PER_TASK
-    found, t = _best(cache.search, "shot 1", ["subproject"])
-    assert found and t < 0.2
 
     # Incremental catch-up after the rebuild only reads what is new.
     make(store, "work_version", sample_works[0].id, {"number": 11, "inputs": []})

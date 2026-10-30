@@ -9,6 +9,7 @@ import pytest
 
 from tests.cache.helpers import FlakyStore, annotate, make, snapshot
 from tik_manager5.cache import CACHE_SCHEMA_VERSION, AnnotationRef, LocalCache, pick_annotation
+from tik_manager5.core.records import Record
 from tik_manager5.store.memory import MemoryBackend, MemoryStore
 
 
@@ -166,8 +167,8 @@ def test_record_written_during_rebuild_scan_is_not_missed(tmp_path, backend):
     class WritesDuringScan(FlakyStore):
         armed = False
 
-        def iter_records(self, kind=None):
-            yield from super().iter_records(kind)
+        def iter_records(self, kind=None, *, skip_unreadable=False):
+            yield from super().iter_records(kind, skip_unreadable=skip_unreadable)
             if self.armed:
                 self.armed = False
                 self.late = _work_version(self, self.work, 99)
@@ -189,7 +190,7 @@ def test_deleting_the_cache_changes_nothing_but_speed(tmp_path, store, bob):
     p1 = make(store, "publish_version", publish.id, {"number": 1, "inputs": []})
     p2 = make(bob, "publish_version", publish.id, {"number": 2, "inputs": []}, by="bob", host="ws2")
     v1 = _work_version(store, work, 1, inputs=[p1.id])
-    v2 = _work_version(bob, work, 2, inputs=[p1.id, p2.id], by="bob", host="ws2")
+    _work_version(bob, work, 2, inputs=[p1.id, p2.id], by="bob", host="ws2")
     annotate(store, shot, "label", "Shot Ten")
     annotate(bob, shot, "label", "Bob's name", by="bob", host="ws2")
     annotate(bob, v1, "deleted", True, by="bob", host="ws2")
@@ -201,7 +202,6 @@ def test_deleting_the_cache_changes_nothing_but_speed(tmp_path, store, bob):
     cache.refresh()
     ids = [r.id for r in store.iter_records()]
     before = snapshot(cache, ids)
-    assert cache.inputs_of(v2.id) == [p1.id, p2.id]
     cache.close()
 
     for suffix in ("", "-wal", "-shm"):
@@ -285,7 +285,6 @@ def test_annotations_per_actor_latest_with_two_actors(tmp_path, store, bob):
     cache.refresh()
     expected = max([x, y], key=lambda r: r.id).body["value"]
     assert cache.label(t2.id) == expected
-    assert cache.search("from") == [t2]
 
 
 def test_same_principal_on_two_machines_are_two_actors(tmp_path, backend):
@@ -376,16 +375,7 @@ def test_graph_queries(tmp_path, store):
     cache.refresh()
 
     assert [p.id for p in cache.publish_versions(publish.id)] == [p1.id, p2.id]
-    assert cache.inputs_of(v1.id) == [p2.id, p1.id]
     assert [r.id for r in cache.consumers_of(p1.id)] == sorted([p2.id, v1.id])
-    assert [r.id for r in cache.ancestors(v1.id)] == [
-        work.id,
-        category.id,
-        task.id,
-        shot.id,
-        project.id,
-    ]
-    assert cache.ancestors(project.id) == []
     assert [r.id for r in cache.children(task.id)] == [category.id]
     assert [r.id for r in cache.children(category.id, kind="work")] == [work.id]
     assert [r.id for r in cache.children(work.id)] == sorted([v1.id, publish.id])
@@ -395,9 +385,6 @@ def test_graph_queries(tmp_path, store):
     assert cache.get(v1.id) == v1
     assert cache.get("0190aaaa-0000-7000-8000-000000000000") is None
     assert cache.label(v1.id) is None
-    assert cache.search("SH0") == [shot]
-    assert cache.search("an", kinds=["task"]) == [task]
-    assert cache.search("an", kinds=[]) == []
 
 
 def test_pick_annotation_rule():
@@ -497,8 +484,56 @@ def test_schema_version_one_cache_is_rebuilt(tmp_path, store):
     conn.close()
     cache = LocalCache(path, store)
     cache.refresh()
-    assert CACHE_SCHEMA_VERSION == 4
+    assert CACHE_SCHEMA_VERSION == 6
     assert cache.work_version_by_scene_path("a/main_v001.ma") == v1
+
+
+def test_annotation_targets_use_the_field_index(tmp_path, store, bob):
+    """A field lookup searches an index led by field instead of scanning every annotation."""
+    _project_, shot, task, _category, _work = _project(store)
+    other = make(store, "subproject", shot.parent_id, {"name": "sh020", "subproject_type": "shot"})
+    annotate(store, task, "status", "wip")
+    cache = LocalCache(tmp_path / "c.sqlite", store)
+    cache.refresh()
+    assert cache.annotation_targets("parent") == set()
+    assert cache.annotation_targets("status") == {task.id}
+
+    # Another machine moves the task: seen after a refresh.
+    annotate(bob, task, "parent", other.id, by="bob", host="ws2")
+    cache.refresh()
+    assert cache.annotation_targets("parent") == {task.id}
+    plan = (
+        cache._conn()
+        .execute(
+            "EXPLAIN QUERY PLAN SELECT DISTINCT target_id FROM annotations WHERE field=?",
+            ("parent",),
+        )
+        .fetchall()
+    )
+    assert any("annotations_field" in str(row) for row in plan)
+    assert not any("SCAN annotations" in str(row) for row in plan)
+
+
+def test_cache_never_computes_record_revisions(tmp_path, store, monkeypatch):
+    """The cache stores no revision hash, so indexing never re-serializes a record."""
+    _project_, _shot, _task, _category, work = _project(store)
+    v1 = _work_version(store, work, 1)
+    cache = LocalCache(tmp_path / "c.sqlite", store)
+    cache.refresh()
+    before = cache.records()
+    v2 = _work_version(store, work, 2)
+
+    def _no_revision(self):
+        raise AssertionError("the cache computed a record revision")
+
+    monkeypatch.setattr(Record, "revision", property(_no_revision))
+    cache.refresh()
+    assert cache.records() == sorted([*before, v2], key=lambda r: r.id)
+    assert cache.rebuild().rebuilt
+    assert cache.records() == sorted([*before, v2], key=lambda r: r.id)
+    assert cache.children(work.id) == sorted([v1, v2], key=lambda r: r.id)
+    columns = [r[1] for r in cache._conn().execute("PRAGMA table_info(records)")]
+    assert "revision" not in columns
 
 
 def test_refreshes_asked_at_once_share_one_read(tmp_path, store):
@@ -534,3 +569,127 @@ def test_refreshes_asked_at_once_share_one_read(tmp_path, store):
     # One asked after that reads again.
     cache.refresh()
     assert len(reads) == 3
+
+
+def _future_record(store, parent, change):
+    """Store a record the way a newer TM5 would write it, with its event."""
+    data = {**Record.new("task", parent.id, "arda").to_dict(), **change}
+    store._backend.records[data["id"]] = data
+    store.append_event("record.created", data["id"], {"kind": data["kind"]})
+    return data["id"]
+
+
+@pytest.mark.parametrize("change", [{"kind": "future_kind"}, {"schema_version": 2}])
+@pytest.mark.parametrize("after", [1, 2])  # one later record is fetched alone, two side by side
+def test_record_from_a_newer_tm5_is_dropped_not_fatal(tmp_path, store, change, after):
+    project, shot, *_ = _project(store)
+    cache = LocalCache(tmp_path / "c.sqlite", store)
+    cache.refresh()
+    future = _future_record(store, shot, change)
+    later = [make(store, "task", shot.id, {"name": f"t{i}"}) for i in range(after)]
+    summary = cache.refresh()
+    assert summary.dropped == 1
+    assert cache.get(future) is None
+    assert all(cache.get(r.id) is not None for r in later)
+    assert cache.refresh().events == 0  # marks moved past it
+
+    rebuilt = cache.rebuild()
+    assert rebuilt.dropped == 1
+    assert cache.get(future) is None
+    assert all(cache.get(r.id) is not None for r in later)
+
+
+def test_first_build_skips_a_record_from_a_newer_tm5(tmp_path, store):
+    project, shot, *_ = _project(store)
+    future = _future_record(store, shot, {"schema_version": 2})
+    task = make(store, "task", shot.id, {"name": "light"})
+    summary = LocalCache(tmp_path / "c.sqlite", store).refresh()
+    assert summary.rebuilt and summary.dropped == 1
+    cache = LocalCache(tmp_path / "c.sqlite", store)
+    assert cache.get(task.id) is not None and cache.get(future) is None
+
+
+def test_connections_of_finished_threads_are_closed(tmp_path, store):
+    _project(store)
+    cache = LocalCache(tmp_path / "c.sqlite", store)
+    cache.refresh()
+    for _ in range(20):  # the sidecar serves each request on a new thread
+        thread = threading.Thread(target=cache.records)
+        thread.start()
+        thread.join()
+    last = threading.Thread(target=lambda: cache.is_built)
+    last.start()
+    last.join()
+    assert len(cache._conns) <= 2  # this thread's, and the last one's until the next connects
+    assert len(cache.records()) == 5
+    cache.close()
+
+
+class _GatedStore(MemoryStore):
+    """Reads the share slowly in the thread named ``slow``: an SMB stall, or a long scan."""
+
+    def __init__(self, actor, backend):
+        super().__init__(actor, backend)
+        self.reading = threading.Event()
+        self.release = threading.Event()
+
+    def _stall(self):
+        if threading.current_thread().name == "slow":
+            self.reading.set()
+            assert self.release.wait(10)
+
+    def iter_records(self, *args, **kwargs):
+        self._stall()
+        yield from super().iter_records(*args, **kwargs)
+
+    def get_record(self, record_id):
+        self._stall()
+        return super().get_record(record_id)
+
+
+def _in_thread(name, fn):
+    got = []
+    thread = threading.Thread(target=lambda: got.append(fn()), name=name, daemon=True)
+    thread.start()
+    return thread, got
+
+
+def test_two_processes_building_one_file_do_not_wait_on_each_others_scan(tmp_path, backend):
+    # The hub and a DCC on one workstation open the same cache file; each has its own
+    # write lock, like two LocalCache objects here. Neither may hold the SQLite write lock
+    # while it reads the share, and the second to finish must not clear the first's build.
+    store = _GatedStore("arda@ws1", backend)
+    _project(store)
+    hub = LocalCache(tmp_path / "c.sqlite", store)
+    dcc = LocalCache(tmp_path / "c.sqlite", store)
+    slow, slow_got = _in_thread("slow", hub.refresh)
+    assert store.reading.wait(5)
+    fast, fast_got = _in_thread("fast", dcc.refresh)
+    fast.join(5)
+    assert fast_got and fast_got[0].rebuilt  # did not wait for the stalled scan
+    store.release.set()
+    slow.join(5)
+    assert slow_got and not slow_got[0].rebuilt  # found it built, caught up instead
+    assert len(hub.records()) == len(dcc.records()) == 5
+    hub.close()
+    dcc.close()
+
+
+def test_a_stalled_catch_up_does_not_block_another_process(tmp_path, backend):
+    store = _GatedStore("arda@ws1", backend)
+    _project(store)
+    hub = LocalCache(tmp_path / "c.sqlite", store)
+    dcc = LocalCache(tmp_path / "c.sqlite", store)
+    hub.refresh()
+    task = make(store, "task", None, {"name": "light"})
+    slow, slow_got = _in_thread("slow", hub.refresh)
+    assert store.reading.wait(5)
+    fast, fast_got = _in_thread("fast", dcc.refresh)
+    fast.join(5)
+    assert fast_got and fast_got[0].new_records == 1
+    store.release.set()
+    slow.join(5)
+    assert slow_got and slow_got[0].new_records == 0  # indexed by the other meanwhile
+    assert hub.get(task.id) is not None and hub.pending() == {}
+    hub.close()
+    dcc.close()

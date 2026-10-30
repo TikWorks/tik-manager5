@@ -52,7 +52,7 @@ def test_a_folder_becomes_a_folder_work_version(engine, shot, plates):
 
 def test_a_copy_that_does_not_match_its_source_is_refused(engine, shot, plates, monkeypatch):
     def corrupting(src, dst, *args, **kwargs):
-        real(src, dst)
+        real(src, dst, *args, **kwargs)
         (Path(dst) / "notes.txt").write_text("bit rot")
 
     real = shutil.copytree
@@ -126,3 +126,78 @@ def test_direct_publish_makes_the_work_version_and_its_publish(engine, shot, pla
 def test_folder_copy_is_a_folder_handler(tmp_path):
     (tmp_path / "a.txt").write_text("a")
     assert FolderCopy(tmp_path, "standalone").folder is True
+
+
+def test_a_folder_thumbnail_stats_only_image_candidates(tmp_path, monkeypatch):
+    from tik_manager5.engine.works import _first_image
+
+    folder = tmp_path / "delivery"
+    (folder / "sub").mkdir(parents=True)
+    for frame in range(1001, 1051):
+        (folder / "sub" / f"plate.{frame}.exr").write_bytes(b"exr")
+    (folder / "dir.png").mkdir()
+    (folder / "z").mkdir()
+    (folder / "z" / "thumb.png").write_bytes(b"png")
+    real, stats = Path.is_file, []
+
+    def counting(path):
+        stats.append(path)
+        return real(path)
+
+    monkeypatch.setattr(Path, "is_file", counting)
+    assert _first_image(folder) == folder / "z" / "thumb.png"
+    assert stats == [folder, folder / "dir.png", folder / "z" / "thumb.png"]
+    shutil.rmtree(folder / "z")
+    assert _first_image(folder) is None
+
+
+def test_copying_in_reads_the_source_once_and_keeps_the_tree(engine, shot, plates, monkeypatch):
+    import tik_manager5.engine.works as works
+
+    (plates / "empty").mkdir()
+    expected_sha, _size, expected = works.hash_tree(plates)
+    hashed = []
+    for name in ("hash_file", "hash_tree"):
+        real = getattr(works, name)
+        monkeypatch.setattr(works, name, lambda p, real=real: hashed.append(Path(p)) or real(p))
+    _work, wv, _ = engine.create_work_from_file(shot["category"].id, "plate", plates)
+    path = engine.project_root / wv.body["scene_path"]
+    assert (path / "empty").is_dir()
+    assert wv.body["scene_files"] == expected and wv.body["scene_sha256"] == expected_sha
+    stamp = (plates / "notes.txt").stat().st_mtime_ns
+    assert (path / "notes.txt").stat().st_mtime_ns == stamp  # copystat, as copytree
+    image = plates / "lut" / "show.cube"
+    _work, wv, _ = engine.create_work_from_file(shot["category"].id, "lut", image)
+    assert wv.body["scene_sha256"] == hash_file(image)[0]
+    assert not [p for p in hashed if p in (plates, image)]
+
+
+def test_a_file_copy_that_does_not_match_its_source_is_refused(engine, shot, tmp_path, monkeypatch):
+    import tik_manager5.engine.works as works
+
+    source = tmp_path / "cache.abc"
+    source.write_bytes(b"alembic")
+    real = works.copy_and_hash_file
+
+    def corrupting(src, dst):
+        result = real(src, dst)
+        with open(dst, "ab") as handle:
+            handle.write(b"!")
+        return result
+
+    monkeypatch.setattr(works, "copy_and_hash_file", corrupting)
+    with pytest.raises(SourceFileError, match=r"does not match it \(sha256\)"):
+        engine.create_work_from_file(shot["category"].id, "cache", source)
+
+
+def test_copying_a_file_onto_itself_raises_and_keeps_its_bytes(tmp_path):
+    from tik_manager5.engine.publishing import copy_and_hash_file
+
+    source = tmp_path / "scene.ma"
+    source.write_bytes(b"maya scene")
+    link = tmp_path / "linked.ma"
+    link.symlink_to(source)
+    for target in (source, link):
+        with pytest.raises(shutil.SameFileError):
+            copy_and_hash_file(source, target)
+    assert source.read_bytes() == b"maya scene"

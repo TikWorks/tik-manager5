@@ -42,8 +42,14 @@ def test_list_and_get(opened, library):
     library.write(ANIM)
     library.write_layout("anim", {"positions": {"check": [0, 0]}})
     (library.directory / "broken.json").write_text("{")
+    (library.directory / "Anim.json").write_text("{}")  # misnamed: an error row, not a crash
     listed = c("workflows.list")
-    assert [(w["name"], w["errors"]) for w in listed["workflows"]] == [("anim", 0), ("broken", 1)]
+    assert [(w["name"], w["errors"]) for w in listed["workflows"]] == [
+        ("Anim", 1),
+        ("anim", 0),
+        ("broken", 1),
+    ]
+    assert listed["workflows"][0]["path"] == str(library.directory / "Anim.json")
     anim = next(w for w in listed["workflows"] if w["name"] == "anim")
     assert anim["hash"] == ANIM.hash and anim["version"] == 2 and anim["steps"] == 2
 

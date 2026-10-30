@@ -13,6 +13,8 @@ last one; the ones in between get ``global``, as TM4 does for untyped subproject
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 from tik_manager5.commands._common import (
     CommandError,
@@ -20,6 +22,7 @@ from tik_manager5.commands._common import (
     metadata_root,
     open_engine,
 )
+from tik_manager5.core.errors import PermissionDenied, TikError
 from tik_manager5.core.records import Record
 from tik_manager5.engine import Engine
 
@@ -82,6 +85,18 @@ def _parts(path: str) -> list[str]:
     return parts
 
 
+@contextmanager
+def _engine_errors() -> Iterator[None]:
+    """A name the engine refuses (invalid, or taken on disk in another case) as
+    ``tik: error:``, not a traceback. ``PermissionDenied`` goes on to the CLI."""
+    try:
+        yield
+    except PermissionDenied:
+        raise
+    except (TikError, ValueError) as exc:
+        raise CommandError(str(exc)) from None
+
+
 def _child(engine: Engine, parent_id: str, kind: str, name: str) -> Record | None:
     for record in engine.children(parent_id, kind):
         if engine.label(record.id) == name:
@@ -102,7 +117,8 @@ def _subproject_path(
                     f"no subproject {where!r}; create it with `tik create subproject`"
                 )
             kind = last_type if i == len(parts) - 1 and last_type else DEFAULT_SUBPROJECT_TYPE
-            found = engine.create_subproject(parent.id, name, kind)
+            with _engine_errors():
+                found = engine.create_subproject(parent.id, name, kind)
             print(f"Created subproject {'/'.join(parts[: i + 1])} ({kind})")
         parent = found
     return parent
@@ -136,7 +152,8 @@ def run_task(args: argparse.Namespace) -> int:
     parent = _subproject_path(engine, project, parts[:-1], None, create=False)
     if _child(engine, parent.id, "task", parts[-1]) is not None:
         raise CommandError(f"task {'/'.join(parts)!r} already exists")
-    engine.create_task(parent.id, parts[-1], categories)
+    with _engine_errors():
+        engine.create_task(parent.id, parts[-1], categories)
     print(f"Created task {'/'.join(parts)} with categories: {', '.join(categories)}")
     return 0
 
@@ -150,6 +167,7 @@ def run_category(args: argparse.Namespace) -> int:
         raise CommandError(f"no task {'/'.join(parts)!r}; create it with `tik create task`")
     if _child(engine, task.id, "category", args.name) is not None:
         raise CommandError(f"category {args.name!r} already exists in {'/'.join(parts)}")
-    engine.create_category(task.id, args.name)
+    with _engine_errors():
+        engine.create_category(task.id, args.name)
     print(f"Created category {args.name} in {'/'.join(parts)}")
     return 0

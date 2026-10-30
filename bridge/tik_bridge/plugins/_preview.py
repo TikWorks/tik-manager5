@@ -124,8 +124,11 @@ def sequence_info(folder: Path, stem: str, image_format: str) -> Dict[str, Any]:
 
 
 def unique(base: str, taken) -> str:
+    """``base``, numbered when ``taken`` has it, ignoring case: publish folders on Windows,
+    macOS and most NAS shares are case-insensitive."""
+    lowered = {key.casefold() for key in taken}
     stem, counter = base, 0
-    while stem in taken:
+    while stem.casefold() in lowered:
         counter += 1
         stem = "%s_%d" % (base, counter)
     return stem

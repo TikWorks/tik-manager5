@@ -147,6 +147,25 @@ def test_the_environment_a_dcc_starts_with():
     assert "TIK_LAUNCH_PROFILE" not in bare
 
 
+def test_windows_variable_names_ignore_case():
+    profile = LaunchProfile(
+        "maya",
+        "maya",
+        env={"Tools": "${UserProfile}/tools"},
+        paths={"Path": ["//server/bin"]},
+    )
+    base = {"PATH": "C:/Windows", "USERPROFILE": "C:/Users/a", "TOOLS": "old"}
+    env = launch_environment(
+        profile, project_root="P:/demo", base=base, pathsep=";", fold_case=True
+    )
+    assert [k for k in env if k.upper() == "PATH"] == ["PATH"]  # one PATH, prepended
+    assert env["PATH"] == "//server/bin;C:/Windows"
+    assert env["TOOLS"] == "C:/Users/a/tools" and "Tools" not in env
+    posix = launch_environment(profile, project_root="/p", base=base, pathsep=":", fold_case=False)
+    assert posix["Path"] == "//server/bin" and posix["PATH"] == "C:/Windows"
+    assert posix["Tools"] == "${UserProfile}/tools"
+
+
 def test_a_handshake_dir_is_new_each_launch(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
     first, second = launch.handshake_dir("maya"), launch.handshake_dir("maya")

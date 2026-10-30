@@ -1,5 +1,6 @@
 """What a version picker offers for one work (TM5-168): its work versions and its publish
-versions' elements, each with the absolute path it resolves to.
+versions' elements, each with the path this machine reads it from (its local copy
+when it holds one, decision 0014).
 
 A DCC or a tool asks for a path to put in a field (Trigger's file fields, TM4's picker);
 nothing is loaded. ``extensions`` keeps what a field takes: a file with one of them, or a
@@ -9,6 +10,8 @@ Newest first; deleted and omitted versions are left out.
 
 from __future__ import annotations
 
+import errno
+import stat
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -24,18 +27,47 @@ def _normalised(extensions: Iterable[str]) -> tuple[str, ...]:
     )
 
 
+# What every Python's Path.is_dir()/exists() read as "not there" rather than raise.
+_MISSING_ERRNOS = (errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP)
+_MISSING_WINERRORS = (21, 123, 1921)  # not ready, invalid name, cannot resolve
+
+
 def _resolve(path: Path, extensions: tuple[str, ...]) -> Path | None:
     """``path`` when it fits ``extensions``; for a folder, the first file inside that does."""
+    try:
+        found = path.stat()  # one stat answers both is_dir and exists
+    except OSError as exc:
+        if exc.errno not in _MISSING_ERRNOS and (
+            getattr(exc, "winerror", None) not in _MISSING_WINERRORS
+        ):
+            return _resolve_slow(path, extensions)  # as this Python's pathlib reads it
+        found = None
+    except ValueError:  # an unrepresentable path (a NUL in it), as is_dir/exists read it
+        found = None
+    if found is not None and stat.S_ISDIR(found.st_mode):
+        return _in_folder(path, extensions)
+    if extensions and path.suffix.lower() not in extensions:
+        return None
+    return path if found is not None else None
+
+
+def _resolve_slow(path: Path, extensions: tuple[str, ...]) -> Path | None:
     if path.is_dir():
-        if not extensions:
-            return path
-        inside = sorted(
-            p for p in path.rglob("*") if p.is_file() and p.suffix.lower() in extensions
-        )
-        return inside[0] if inside else None
+        return _in_folder(path, extensions)
     if extensions and path.suffix.lower() not in extensions:
         return None
     return path if path.exists() else None
+
+
+def _in_folder(path: Path, extensions: tuple[str, ...]) -> Path | None:
+    if not extensions:
+        return path
+    # Suffix first, then stat in sorted order only until the first real file: a bundled
+    # element (an image sequence) is not stat'd file by file.
+    for p in sorted(p for p in path.rglob("*") if p.suffix.lower() in extensions):
+        if p.is_file():
+            return p
+    return None
 
 
 def pick_candidates(
@@ -58,7 +90,7 @@ def pick_candidates(
             number = int(version.body.get("number", 0))
             for element in version.body.get("elements") or ():
                 rel = str(element.get("path") or "")
-                found = _resolve(engine.ctx.abs_path(rel), wanted) if rel else None
+                found = _resolve(engine.ctx.file_path(version, rel), wanted) if rel else None
                 if found is None:
                     continue
                 role = str(element.get("role") or "")
@@ -78,7 +110,7 @@ def pick_candidates(
         if omitted_info(index, version.id):
             continue
         rel = str(version.body.get("scene_path") or "")
-        found = _resolve(engine.ctx.abs_path(rel), wanted) if rel else None
+        found = _resolve(engine.ctx.file_path(version, rel), wanted) if rel else None
         if found is None:
             continue
         number = int(version.body.get("number", 0))

@@ -45,18 +45,6 @@ from tik_manager5.sidecar.errors import INVALID_VALUE, InvalidParams, RpcError, 
 
 __all__ = ["ProjectNotCreated", "NotATM4Project", "ImportJob"]
 
-#: The TM5 record kinds a TM4 import makes, in the order a person reads them.
-PREVIEW_KINDS = (
-    "subproject",
-    "task",
-    "category",
-    "work",
-    "work_version",
-    "publish",
-    "publish_version",
-    "principal",
-)
-
 
 class ProjectNotCreated(RpcError):
     """``project.create`` refused: ``data.code`` is ``project.check_new``'s code."""
@@ -271,8 +259,8 @@ def _project_create(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     store = api.store_factory(root, actor)
     engine = Engine(store, root, principal, AllowAllPolicy() if api.trusted else None)
     if not api.trusted:
-        requested = p["principal"]
-        api.resolve_identity(engine, parse_principal(requested).id if requested else None)
+        requested = parse_principal(p["principal"])
+        api.resolve_identity(engine, requested.id if requested is not None else api.requested)
     settings = {} if template is None else {"template": {"id": template.id, "name": template.name}}
     project = engine.create_project(check.name, settings, personal=bool(p["personal"]))
     structure = []
@@ -526,12 +514,16 @@ class ImportJob:
             }
 
 
-def _run_import(job: ImportJob, importer, store, principal_id: str) -> None:
+def _run_import(job: ImportJob, importer, store, principal_id: str, resolve=None) -> None:
+    """``resolve`` (an untrusted sidecar) returns the store and person id to write as."""
+
     def progress(done: int, total: int) -> None:
         with job.lock:
             job.done, job.total = done, total
 
     try:
+        if resolve is not None:
+            store, principal_id = resolve()
         result = importer.apply(store, principal_id, progress)
     except Exception as exc:  # noqa: BLE001 - the job reports every failure
         mapped = error_for(exc)
@@ -584,6 +576,18 @@ def _tm4_import(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
             f"{root} already holds a TM5 project ({', '.join(foreign)}) that was not "
             "imported from TM4. Open it instead."
         )
+    resolve = None
+    if not api.trusted:
+        # As project.create: the RPC principal is only a request, and the import writes as
+        # whoever this login is in the project's studio. Resolved in the job, since it reads
+        # every record a re-import already brought over.
+        requested = parse_principal(p["principal"])
+
+        def resolve():
+            engine = Engine(store, root, principal)
+            api.resolve_identity(engine, requested.id if requested is not None else api.requested)
+            return engine.store, engine.principal.id
+
     with api.jobs_lock:
         for other in api.jobs.values():
             if isinstance(other, ImportJob) and other.tm4_path == str(root):
@@ -593,7 +597,7 @@ def _tm4_import(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
         api.jobs[job.id] = job
     thread = threading.Thread(
         target=_run_import,
-        args=(job, importer, store, principal.id),
+        args=(job, importer, store, principal.id, resolve),
         name=f"tm4-import-{job.id}",
         daemon=True,
     )

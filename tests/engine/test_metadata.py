@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import pytest
 
+from tests.grant_helper import grant
 from tik_manager5.core import metadata as md
 from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.engine import GrantPolicy, Principal
@@ -139,7 +140,7 @@ def test_setting_metadata_needs_configure(make_engine, shot):
     assert engine.metadata(shot["task"].id).values == {}
     with pytest.raises(PermissionDenied):
         engine.set_metadata(shot["shot"].id, "fps", 25)
-    admin.create_grant(shot["project"].id, artist.id, shot["shot"].id, ["configure"])
+    grant(admin, shot["project"].id, artist.id, shot["shot"].id, ["configure"])
     engine.set_metadata(shot["shot"].id, "fps", 25)
     with pytest.raises(PermissionDenied):
         engine.set_metadata(shot["seq"].id, "fps", 25)
@@ -148,12 +149,10 @@ def test_setting_metadata_needs_configure(make_engine, shot):
 def test_definitions_include_imported_tm4_ones(engine):
     settings = {"tm4": {"project_metadata": {"shutter": {"default": 0.5, "type": "float"}}}}
     project = engine.create_project("Imported", settings)
-    defs = engine.metadata_definitions(project.id)
+    defs = engine.metadata(project.id).definitions
     assert defs["shutter"].type == "float" and defs["fps"].default == 24.0
     with pytest.raises(InvalidMetadata, match="a number"):
         engine.set_metadata(project.id, "shutter", "open")
-    resolved = engine.metadata(project.id)
-    assert "shutter" in resolved.definitions
 
 
 @pytest.mark.parametrize(

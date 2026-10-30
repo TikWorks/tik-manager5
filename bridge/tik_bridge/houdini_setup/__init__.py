@@ -35,7 +35,6 @@ __all__ = [
     "package_data",
     "package_json_text",
     "install_package",
-    "uninstall_package",
     "user_packages_dir",
 ]
 
@@ -100,13 +99,4 @@ def install_package(
     path = os.path.join(packages_dir, PACKAGE_NAME + ".json")
     with open(path, "w") as handle:
         handle.write(package_json_text(bridge_path or bridge_dir(), _engine_arg(engine_path)))
-    return path
-
-
-def uninstall_package(packages_dir: str) -> Optional[str]:
-    """Remove ``tik_bridge.json`` from ``packages_dir``; return its path, or None if absent."""
-    path = os.path.join(packages_dir, PACKAGE_NAME + ".json")
-    if not os.path.isfile(path):
-        return None
-    os.remove(path)
     return path

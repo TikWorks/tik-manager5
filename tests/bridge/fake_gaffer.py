@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import types
 from pathlib import Path
@@ -75,7 +76,9 @@ class Node:
     def getName(self):  # noqa: N802
         return self.name
 
-    def setName(self, name):  # noqa: N802
+    def setName(self, name):  # noqa: N802 - like Gaffer: ASCII letters, digits, underscores
+        if not re.match(r"[A-Za-z_][A-Za-z0-9_]*\Z", name):
+            raise ValueError("Invalid name")
         self.name = name
 
     def parent(self):
@@ -125,6 +128,41 @@ class Selection:
         self.items.append(node)
 
 
+class Substitutions:
+    """IECore.StringAlgo.Substitutions: bit flags."""
+
+    NoSubstitutions = 0
+    FrameSubstitutions = 1
+    VariableSubstitutions = 2
+    EscapeSubstitutions = 4
+    TildeSubstitutions = 8
+    AllSubstitutions = 15
+
+
+class Context:
+    """A script's context: ``with`` scopes it, ``substitute`` expands ``${name}`` and, like
+    Gaffer, a ``#`` run into the padded frame unless FrameSubstitutions is masked out."""
+
+    def __init__(self):
+        self.variables = {}
+        self.depth = 0
+        self.frame = 1
+
+    def __enter__(self):
+        self.depth += 1
+        return self
+
+    def __exit__(self, *exc):
+        self.depth -= 1
+
+    def substitute(self, text, substitutions=Substitutions.AllSubstitutions):
+        if substitutions & Substitutions.VariableSubstitutions:
+            text = re.sub(r"\$\{([^}]*)\}", lambda m: str(self.variables.get(m.group(1), "")), text)
+        if substitutions & Substitutions.FrameSubstitutions:
+            text = re.sub(r"#+", lambda m: str(int(self.frame)).zfill(len(m.group(0))), text)
+        return text
+
+
 class ScriptNode(Node):
     def __init__(self, name="ScriptNode"):
         super().__init__(name)
@@ -137,7 +175,7 @@ class ScriptNode(Node):
         frame_range["end"] = Plug(defaultValue=100)
         self.plugs["frameRange"] = frame_range
         self._selection = Selection()
-        self.context_ = object()
+        self.context_ = Context()
 
     def plugSetSignal(self):  # noqa: N802
         return self.plug_set
@@ -272,7 +310,10 @@ def install(monkeypatch, version="1.4.10.0"):
     scene.SceneReader = SceneReader
     image = types.ModuleType("GafferImage")
     image.ImageReader = ImageReader
+    iecore = types.ModuleType("IECore")
+    iecore.StringAlgo = types.SimpleNamespace(Substitutions=Substitutions)
     for name, module in (
+        ("IECore", iecore),
         ("Gaffer", gaffer),
         ("GafferUI", ui),
         ("GafferScene", scene),

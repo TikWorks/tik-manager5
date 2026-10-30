@@ -65,6 +65,32 @@ def test_hub_json_tells_unset_bookmarks_from_emptied_ones(tmp_path):
     assert HubSettings.load(path).bookmarks_set
 
 
+def test_studio_bookmarks_keep_their_case_on_windows(tmp_path, monkeypatch):
+    """The project ids are kept under normcased roots, lowercase on Windows: a studio
+    bookmark of an opened project still shows, opens and is copied as it was spelled."""
+    import ntpath
+
+    from tik_manager5_hub import settings as hub_settings
+
+    monkeypatch.setattr(hub_settings.os, "path", ntpath)
+    settings = HubSettings.load(tmp_path / "hub.json")
+    settings.studio_bookmarks = [
+        {"path": "P:\\Jobs\\Demo", "project_id": "x"},
+        {"path": "P:\\Jobs\\Other", "project_id": ""},
+        {"path": "p:/jobs/other", "project_id": ""},
+        {"path": "P:\\Jobs\\Gone", "project_id": "y"},
+    ]
+    settings.remember_project("P:\\Jobs\\Demo", "x")
+    settings.project_ids[_key("P:\\Jobs\\Gone")] = "y"  # opened once, not recent now
+    assert settings.effective_bookmarks() == [
+        "P:\\Jobs\\Demo",
+        "P:\\Jobs\\Other",
+        "P:\\Jobs\\Gone",
+    ]
+    settings.remove_bookmark("P:\\Jobs\\Other")
+    assert settings.bookmarks == ["P:\\Jobs\\Demo", "P:\\Jobs\\Gone"]
+
+
 def test_set_project_starts_in_the_studios_root_with_its_bookmarks(
     qtbot, window, project, studio, tmp_path, monkeypatch
 ):

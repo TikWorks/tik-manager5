@@ -45,6 +45,9 @@ _PATH = re.compile(r"^/v1/([a-z]+)$")
 #: the largest body allowed it is read before the connection closes anyway.
 _DRAIN_SECONDS = 0.5
 _DRAIN_MARGIN = 64 * 1024
+#: How long one socket read or write may wait: an idle keep-alive connection or a stalled
+#: body is dropped after it instead of holding a thread. Bodies are small (MAX_BODY).
+_IDLE_SECONDS = 60
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -150,15 +153,15 @@ class RelayDb:
             self._conn.execute("COMMIT")
 
     # Projects --------------------------------------------------------------------
-    def add_project(self, project_id: str, name: str = "", secret: str | None = None) -> str:
-        """Register a project and return its shared secret (a new one unless given).
+    def add_project(self, project_id: str, name: str = "") -> str:
+        """Register a project and return a new shared secret.
 
         Adding a project again replaces its secret: that is how a secret is rotated.
         """
         if not project_id or len(project_id) > _MAX_TEXT:
             raise ValueError("project id must be a string of 1..200 characters")
         # Hex, not base64: a secret starting with "-" reads as an option after --secret.
-        secret = secret or secrets.token_hex(32)
+        secret = secrets.token_hex(32)
         with self._write() as conn:
             conn.execute(
                 "INSERT INTO projects (project_id, secret, name) VALUES (?, ?, ?) "
@@ -314,6 +317,7 @@ class _Handler(BaseHTTPRequestHandler):
     server: RelayServer
     server_version = "tik-relay/1"
     protocol_version = "HTTP/1.1"
+    timeout = _IDLE_SECONDS
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - stdlib name
         LOG.info("%s %s", self.address_string(), format % args)
@@ -373,11 +377,17 @@ class _Handler(BaseHTTPRequestHandler):
             self._error(err)
             if not self._body_read:
                 self._drain()
+        except (socket.timeout, TimeoutError):  # distinct classes before Python 3.10
+            LOG.info("%s stopped sending; connection dropped", self.address_string())
+            self.close_connection = True
         except Exception:  # pragma: no cover - a bug; never leak a traceback
             LOG.exception("relay request failed")
-            self._error(
-                RelayRequestError(HTTPStatus.INTERNAL_SERVER_ERROR, "internal", "relay error")
-            )
+            try:
+                self._error(
+                    RelayRequestError(HTTPStatus.INTERNAL_SERVER_ERROR, "internal", "relay error")
+                )
+            except OSError:
+                pass
 
     def _post(self) -> dict[str, Any]:
         match = _PATH.match(self.path)

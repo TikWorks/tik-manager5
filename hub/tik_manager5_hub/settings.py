@@ -13,9 +13,11 @@ The same file the earlier hub wrote, so recent projects and DCC paths carry over
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -28,6 +30,79 @@ THEMES = ("system", "dark", "light")
 
 def _key(root: str) -> str:
     return os.path.normcase(os.path.normpath(root))
+
+
+#: The keys whose entries are merged one by one on save (and, for ``ui``, its
+#: ``projects``), so that two hubs that each changed one entry keep both.
+_PER_ENTRY: dict[str, dict[str, Any]] = {
+    "dcc_executables": {},
+    "last_selection": {},
+    "ingestors": {},
+    "project_ids": {},
+    "ui": {"projects": {}},
+}
+
+
+def _order(value: Any) -> list[Any]:
+    """A dict's key order, which ``==`` ignores: only reordered is changed too."""
+    return list(value) if isinstance(value, dict) else []
+
+
+def _merge(
+    base: dict[str, Any], mine: dict[str, Any], disk: dict[str, Any], per_entry: dict[str, Any]
+) -> dict[str, Any]:
+    """What is on disk, with what this hub changed since ``base`` on top: a key it changed
+    is its own, a key it removed goes unless another hub has changed it since (a hub
+    drops the oldest entries for size, which must not undo another hub's newer one),
+    every other key keeps what is on disk.
+
+    The keys come in this hub's order, then the ones another hub added or changed: the
+    per-root dicts evict the oldest first, and a root used again moves to the end."""
+    out = dict(disk)
+    for key in [*mine, *(k for k in base if k not in mine)]:
+        if key not in mine:
+            if key in disk and disk[key] == base.get(key):
+                out.pop(key)
+            continue
+        if key in base and mine[key] == base[key] and _order(mine[key]) == _order(base[key]):
+            continue
+        old = base.get(key)
+        if key in per_entry and isinstance(mine[key], dict) and isinstance(disk.get(key), dict):
+            out[key] = _merge(
+                old if isinstance(old, dict) else {}, mine[key], disk[key], per_entry[key]
+            )
+        else:
+            out[key] = mine[key]
+    order = [*(k for k in mine if k in out), *(k for k in out if k not in mine)]
+    return {k: out[k] for k in order}
+
+
+def _merge_recent(
+    base: list[str], mine: list[str], disk: list[str], forgotten: set[str]
+) -> list[str]:
+    """The recent projects: the ones this hub opened since ``base`` first, then the file's
+    in its order, less the ones this hub forgot (``forgotten``, by ``_key``: not the ones
+    that only fell off the end of its list, which another hub may have opened again)."""
+    if mine == base:
+        return disk[:MAX_RECENT]
+    known = {_key(p) for p in base}
+    fresh = [p for p in mine if _key(p) not in known]
+    if mine and (not base or _key(mine[0]) != _key(base[0])):
+        fresh.insert(0, mine[0])
+    out: list[str] = []
+    seen: set[str] = set()
+    for p in [*fresh, *disk]:
+        if isinstance(p, str) and _key(p) not in seen and _key(p) not in forgotten:
+            seen.add(_key(p))
+            out.append(p)
+    return out[:MAX_RECENT]
+
+
+def _trim(entries: Any) -> None:
+    """Drop the oldest entries of a per-root dict beyond what one hub keeps (as many as
+    ``layout.MAX_PROJECTS`` for the per-project layouts in ``ui``)."""
+    while isinstance(entries, dict) and len(entries) > 3 * MAX_RECENT:
+        entries.pop(next(iter(entries)))
 
 
 def default_path() -> Path:
@@ -70,6 +145,12 @@ class HubSettings:
     #: Keys this hub does not know (the earlier hub's python / engine_path): kept on save.
     extra: dict[str, Any] = field(default_factory=dict)
     path: Path | None = None
+    #: What the file held when this hub last read or wrote it: a save writes only what
+    #: changed since, so another hub's changes meanwhile are kept (None: write it all).
+    _base: dict[str, Any] | None = field(default=None, repr=False, compare=False)
+    #: The recent projects this hub removed since ``_base`` (by ``_key``), which a save
+    #: removes from the file too; one only pushed off the end of the list is not one.
+    _forgotten: set[str] = field(default_factory=set, repr=False, compare=False)
 
     @classmethod
     def load(cls, path: str | os.PathLike[str] | None = None) -> HubSettings:
@@ -101,7 +182,7 @@ class HubSettings:
         selection = data.get("last_selection")
         ingestors = data.get("ingestors")
         ids = data.get("project_ids")
-        return cls(
+        settings = cls(
             dcc_executables={
                 str(k).lower(): str(v) for k, v in (dccs or {}).items() if isinstance(v, str)
             }
@@ -132,11 +213,11 @@ class HubSettings:
             extra={k: v for k, v in data.items() if k not in known},
             path=target,
         )
+        settings._base = copy.deepcopy(settings._data())
+        return settings
 
-    def save(self) -> None:
-        """Write the file (temp file, then rename). Never raises: settings are a convenience."""
-        target = self.path or default_path()
-        data = {
+    def _data(self) -> dict[str, Any]:
+        return {
             **self.extra,
             "dcc_executables": self.dcc_executables,
             "recent_projects": self.recent_projects[:MAX_RECENT],
@@ -149,13 +230,58 @@ class HubSettings:
             "ingestors": self.ingestors,
             "project_ids": self.project_ids,
         }
+
+    def save(self) -> None:
+        """Write the file (temp file, then rename). Never raises: settings are a convenience.
+
+        Several hubs run at once (one per DCC, and the standalone one): the file is read
+        again and only what this hub changed since it last read or wrote it is written
+        over it, so a hub closing late does not undo what another saved meanwhile."""
+        target = self.path or default_path()
+        mine = copy.deepcopy(self._data())
+        data = mine
+        if self._base is not None:
+            try:
+                disk = json.loads(target.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                disk = None
+            if not isinstance(disk, dict):
+                disk = self._base
+            data = _merge(self._base, mine, disk, _PER_ENTRY)
+            recent = disk.get("recent_projects")
+            data["recent_projects"] = _merge_recent(
+                self._base.get("recent_projects") or [],
+                mine["recent_projects"],
+                recent if isinstance(recent, list) else [],
+                self._forgotten,
+            )
+            data = copy.deepcopy(data)
+            _trim(data.get("last_selection"))
+            _trim(data.get("project_ids"))
+            ui = data.get("ui")
+            if isinstance(ui, dict):
+                _trim(ui.get("projects"))
+        # Each process its own temp file: two hubs saving at once never share one.
+        tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            tmp = target.with_name(target.name + ".tmp")
             tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-            os.replace(tmp, target)
+            for attempt in range(5):
+                try:
+                    os.replace(tmp, target)
+                    break
+                except PermissionError:  # Windows: another hub has the file open a moment
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.05)
         except OSError:
-            pass
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            return
+        self._base = mine
+        self._forgotten = set()
 
     def remember_project(self, root: str, project_id: str | None = None) -> list[str]:
         """Put ``root`` first in the recent list. With ``project_id``, every other root
@@ -172,11 +298,14 @@ class HubSettings:
                 self.project_ids.pop(old, None)
                 if old in self.last_selection and norm not in self.last_selection:
                     self.last_selection[norm] = self.last_selection.pop(old)
+            self.project_ids.pop(norm, None)  # to the end: the trim below evicts the oldest
             self.project_ids[norm] = project_id
             if moved and any(_key(p) in moved for p in self.bookmarks):
                 self.bookmarks = [p for p in self.bookmarks if _key(p) not in moved]
                 self.add_bookmark(root)
         gone = {norm, *moved}
+        self._forgotten.discard(norm)
+        self._forgotten.update(moved)
         kept = [p for p in self.recent_projects if _key(p) not in gone]
         self.recent_projects = [root, *kept][:MAX_RECENT]
         while len(self.project_ids) > 3 * MAX_RECENT:  # oldest first
@@ -185,6 +314,7 @@ class HubSettings:
 
     def forget_project(self, root: str) -> None:
         norm = os.path.normcase(os.path.normpath(root))
+        self._forgotten.add(norm)
         self.recent_projects = [
             p for p in self.recent_projects if os.path.normcase(os.path.normpath(p)) != norm
         ]
@@ -195,12 +325,6 @@ class HubSettings:
         """The user's projects root, else the studio's for this OS, else ""."""
         return self.projects_root or self.studio_projects_root
 
-    def projects_root_source(self) -> str:
-        """Where the projects root comes from: ``user``, ``studio`` or ``""``."""
-        if self.projects_root:
-            return "user"
-        return "studio" if self.studio_projects_root else ""
-
     def effective_bookmarks(self) -> list[str]:
         """The bookmarks Set Project shows: the user's own list once they set one (even
         emptied), else the studio's, each found by its project id where this hub has
@@ -210,10 +334,19 @@ class HubSettings:
         by_id = {}
         for root, project_id in self.project_ids.items():
             by_id.setdefault(project_id, root)
+        # The project_ids keys are normcased (lowercase on Windows): show the root as it
+        # was opened, from the recent list, else the studio's own spelling of it.
+        spelled = {_key(p): p for p in reversed(self.recent_projects)}
         out: list[str] = []
+        seen: set[str] = set()
         for entry in self.studio_bookmarks:
-            path = by_id.get(entry.get("project_id") or "") or entry.get("path") or ""
-            if path and path not in out:
+            given = entry.get("path") or ""
+            path = by_id.get(entry.get("project_id") or "") or ""
+            if path:
+                path = spelled.get(path) or (given if _key(given) == path else path)
+            path = path or given
+            if path and _key(path) not in seen:
+                seen.add(_key(path))
                 out.append(os.path.normpath(path))
         return out
 

@@ -76,6 +76,44 @@ def test_badges_counts_and_the_newest_reachable(local):
     window.settle()
 
 
+def test_a_reload_keeps_the_version_picked(local):
+    """The newest reachable version is the default for a new list only: a reload (a
+    teammate's save, a tracker sync) keeps the version the user picked."""
+    window, info, theirs = local["window"], local["info"], local["theirs"]
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    rows = _rows(window.works_panel.versions)
+    for picked in (theirs.id, rows[-1]["id"]):
+        window.works_panel.versions.setCurrentRow(
+            next(i for i, v in enumerate(rows) if v["id"] == picked)
+        )
+        window.settle()
+        window.set_status("")
+        window.reload()
+        window.settle()
+        assert window.works_panel.selected_version()["id"] == picked
+        assert "is the newest you can open" not in window.status_text.text()
+
+
+def test_host_lost_is_not_offered_for_your_own_machine():
+    """The principal id decides who owns a version, even when the login holds '@'."""
+    from types import SimpleNamespace
+
+    from tik_manager5_hub.main_window import MainWindow
+
+    def choices(project, owner):
+        window = SimpleNamespace(api=SimpleNamespace(project=project))
+        window.me_id = lambda: MainWindow.me_id(window)
+        state = {"owner": owner, "host": "ws2", "unsent": True}
+        return [key for key, _, _ in MainWindow._local_choices(window, "elsewhere", {}, state)]
+
+    me = "login:akutlu@studio.local"
+    project = {"actor": f"{me}@ws1", "principal": {"id": me}}
+    assert choices(project, me) == ["ask", "lost"]
+    assert choices({"actor": f"{me}@ws1"}, me) == ["ask", "lost"]
+    assert choices(project, "login:anil") == ["ask", "lost", "host_lost"]
+
+
 def test_a_teammates_unsent_version_cannot_be_opened_and_can_be_asked_for(local, dialogs):
     window, info, theirs = local["window"], local["info"], local["theirs"]
     window.reveal(info["anim_category_id"], info["anim_work_id"], theirs.id)
@@ -101,6 +139,46 @@ def test_a_teammates_unsent_version_cannot_be_opened_and_can_be_asked_for(local,
     assert [(r["record_id"], r["note"]) for r in asked] == [(theirs.id, "for lighting")]
 
 
+def test_a_redraw_of_the_selected_version_does_not_locate_it_again(local, monkeypatch):
+    """Each local.locate refreshes under the project lock and checks files on the share:
+    redraws of the same selection (files checked, presence, a theme) reuse the answer; a
+    new selection or a new list of versions asks again."""
+    window, info, theirs = local["window"], local["info"], local["theirs"]
+    located = []
+    real = window.api.call
+
+    def call(method, **params):
+        if method == "local.locate":
+            located.append(params["record_id"])
+        return real(method, **params)
+
+    monkeypatch.setattr(window.api, "call", call)
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    selected = window.works_panel.selected_version()
+    assert selected["newer_elsewhere"] and located.count(selected["id"]) == 1
+    window.reload_views_only()
+    window.settle()
+    assert located.count(selected["id"]) == 1
+    card = window.details.findChild(QFrame, "local_state")
+    assert card is not None and "Newer: " in card.findChild(type(window.status_text)).text()
+    # Another version, then back: asked again.
+    rows = _rows(window.works_panel.versions)
+    window.works_panel.versions.setCurrentRow(
+        next(i for i, v in enumerate(rows) if v["id"] == theirs.id)
+    )
+    window.settle()
+    window.works_panel.versions.setCurrentRow(
+        next(i for i, v in enumerate(rows) if v["id"] == selected["id"])
+    )
+    window.settle()
+    assert located.count(theirs.id) >= 1 and located.count(selected["id"]) == 2
+    # The versions listed again: asked again.
+    window.on_work_selected(window.works_panel.selected_work())
+    window.settle()
+    assert located.count(selected["id"]) == 3
+
+
 def test_the_owner_sees_the_request_and_sends(local):
     window, mine = local["window"], local["mine"]
     local["anil"].request_send(mine["id"], "need it")
@@ -116,6 +194,19 @@ def test_the_owner_sees_the_request_and_sends(local):
     assert not window.requests_banner.isVisible()
     assert window.api.call("local.locate", record_id=mine["id"])["where"] == "origin"
     assert not window.send_all_button.isVisible()
+
+
+def test_a_request_names_a_work_outside_the_selected_category(local):
+    """Found: the banner read "anil asked for a work v001" unless the requested work's
+    category was the one selected."""
+    window, info, mine = local["window"], local["info"], local["mine"]
+    local["anil"].request_send(mine["id"], "")
+    window.tree_panel.select(info["layout_category_id"])
+    window.reload()
+    window.settle()
+    assert mine["parent_id"] not in {w["id"] for w in window.works}
+    text = window.requests_banner.findChildren(type(window.status_text))[0].text()
+    assert text == f"anil asked for {window.tree_panel.nodes[mine['parent_id']]['label']} v001"
 
 
 def _wait_for_the_queue(qtbot, window):
@@ -280,3 +371,72 @@ def test_send_when_idle(qtbot, local):
     window.run_local_queue()
     _wait_for_the_queue(qtbot, window)
     assert window.api.call("local.locate", record_id=local["mine"]["id"])["where"] == "origin"
+
+
+def test_closing_the_project_forgets_its_local_work(local):
+    """Found: after closing a project with unsent versions the status bar and Send All
+    stayed on the start page, and Send All queued the closed project's versions."""
+    window = local["window"]
+    assert window.local_overview.get("mine_here")
+    assert window.send_all_button.isVisibleTo(window)
+    held = []
+    real = window.background
+    window.background = type("Held", (), {"run": lambda _s, *job: held.append(job)})()
+    window.load_local_jobs()  # a transfers poll still on its way when the project closes
+    window.background = real
+    window.close_project()
+    _fetch, show, failed = held[0]
+    show({"running": True, "jobs": [{"state": "running"}], "summary": {"count": 7}})
+    failed(RuntimeError("late"))
+    assert not window._jobs_timer.isActive() and not window._queue_was_running
+    assert window.local_overview == {} and window.local_jobs == {}
+    assert not window.local_bar.isVisibleTo(window)
+    assert not window.send_all_button.isVisibleTo(window)
+    assert not window.requests_banner.isVisibleTo(window)
+    assert not window._local_enabled()
+    window.send_versions(None)
+    assert window.status_text.text() == "Nothing to send."
+
+
+def test_a_row_refresh_keeps_where_the_file_is(qtbot):
+    from tik_manager5_hub.views.works_panel import WorksPanel
+
+    panel = WorksPanel()
+    qtbot.addWidget(panel)
+    version = {
+        "id": "v1",
+        "kind": "work_version",
+        "number": 1,
+        "badge_tip": "Not sent",
+        "tooltip": "Only on ws12. 2 requests to send it.",
+    }
+    panel.set_versions([version])
+    assert "Only on ws12" in panel.versions.item(0).toolTip()
+    panel.update_rows(panel.versions, lambda v: {**v, "open_by_names": ["anil"]})
+    tip = panel.versions.item(0).toolTip()
+    assert "Only on ws12" in tip and "Not sent" in tip
+
+
+def test_unsent_work_shows_the_oldest_version_in_local_time(qtbot):
+    """The report's oldest is a zoned ISO time: Oldest shows it in local time, like every
+    other view (it printed the UTC clock as if it were local)."""
+    from types import SimpleNamespace
+
+    from tik_manager5_hub.views.display import local_time
+    from tik_manager5_hub.views.local_files_dialog import LocalFilesDialog
+
+    oldest = "2026-10-24T09:12:33.123000+00:00"
+
+    class Background:
+        def run(self, fetch, done, failed):
+            done(fetch())
+
+    def call(method, **params):
+        if method == "local.report":
+            return {"groups": [{"owner": "anil", "host": "ws1", "versions": [], "oldest": oldest}]}
+        return {}
+
+    dialog = LocalFilesDialog(SimpleNamespace(call=call), Background())
+    qtbot.addWidget(dialog)
+    dialog.load_report()
+    assert dialog.report.topLevelItem(0).text(2) == local_time(oldest)

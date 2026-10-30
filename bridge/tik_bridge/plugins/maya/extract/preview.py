@@ -139,7 +139,8 @@ class Preview(Extractor):
             raise PluginSkipped("Previews need Maya's viewport; batch mode has none.")
         values = _extract.category_settings(self, context)
         options = preview_options(values, context)
-        cameras = list(values.get("cameras") or [])
+        # Empty means every camera but the startup ones (a layer may store an empty list).
+        cameras = list(values.get("cameras") or self.collect())
         if not cameras:
             raise PluginSkipped("There is no camera to playblast (startup cameras are left out).")
         missing = [c for c in cameras if not cmds.objExists(c)]

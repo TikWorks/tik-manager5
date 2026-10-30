@@ -1,9 +1,10 @@
 """Source: the Houdini scene itself (TM4's ``extract/source.py``).
 
 Better than TM4: a publish runs from a sealed work version (TM5-106), so when the scene
-has no unsaved changes the work version's own file is copied, byte for byte; only a scene
-with unsaved changes is written through ``hou.hipFile.saveAsBackup()`` (as TM4 always
-did), which never renames the open scene. The license decides the extension, as it does
+has no unsaved changes (as the handler judges them: in hython, compared with the scene as
+the handler opened or saved it) the work version's own file is copied, byte for byte;
+only a scene with unsaved changes is written through ``hou.hipFile.saveAsBackup()`` (as
+TM4 always did), which never renames the open scene. The license decides the extension, as it does
 for saves (``.hip``, ``.hiplc``, ``.hipnc``).
 
 Python 3.9 syntax: this runs inside Houdini.
@@ -33,8 +34,10 @@ class Source(Extractor):
 
     def extract(self, output_dir: Path, context: PluginContext) -> List[ExtractedElement]:
         hip = _houdini.hou().hipFile
-        current = _houdini.handler(context).current_scene()
-        if current and os.path.isfile(current) and not hip.hasUnsavedChanges():
+        dcc = _houdini.handler(context)
+        current = dcc.current_scene()
+        # Not hip.hasUnsavedChanges(): hython reports changes even right after a save.
+        if current and os.path.isfile(current) and not dcc.is_modified():
             source, move = current, False
         else:
             try:

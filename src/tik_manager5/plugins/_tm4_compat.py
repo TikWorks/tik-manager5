@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from tik_manager5.core.files import bundle_files
+
 __all__ = ["Metaitem", "Metadata", "Settings", "ValidateCore", "ExtractCore", "IngestCore"]
 
 LOG = logging.getLogger("tik_manager5.plugins.tm4")
@@ -402,7 +404,7 @@ class ExtractCore:
         root = Path(self.resolve_output())
         if not root.is_dir():
             return
-        for path in sorted(p for p in root.rglob("*") if p.is_file()):
+        for path in bundle_files(root):
             self._bundle_info[path.stem] = {
                 "extension": path.suffix,
                 "path": path.relative_to(root).as_posix(),

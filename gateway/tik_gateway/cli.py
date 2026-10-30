@@ -8,6 +8,7 @@ machine)::
     python gateway/run_gateway.py invite D:/Projects/Show --task Shots/SH010/anim --name "Jane Doe"
     python gateway/run_gateway.py list-seats
     python gateway/run_gateway.py revoke <seat id> --reason "job done"
+    python gateway/run_gateway.py rotate-key D:/Projects/Show
     python gateway/run_gateway.py audit export --out audit.jsonl
 
 Each freelancer then runs ``tik seat join <invitation>``. See docs/installing.md, "Running a
@@ -28,6 +29,7 @@ from tik_gateway.db import GatewayDb, ProjectRow
 from tik_manager5.commands._common import CommandError, cli_principal
 from tik_manager5.core.errors import TikError
 from tik_manager5.core.ids import is_id
+from tik_manager5.core.iters import zip_equal
 from tik_manager5.core.records import Record
 from tik_manager5.engine import METADATA_DIR, Engine
 from tik_manager5.engine.auth import live_assignments
@@ -103,6 +105,13 @@ def build_parser() -> argparse.ArgumentParser:
     revoke.add_argument("--user", help="principal id to write as (default: $TIK_USER or login)")
     db_arg(revoke)
     revoke.set_defaults(func=run_revoke)
+
+    rotate = actions.add_parser(
+        "rotate-key", help="a new token key: every access token of a project stops working at once"
+    )
+    rotate.add_argument("project", help="the project folder or id")
+    db_arg(rotate)
+    rotate.set_defaults(func=run_rotate_key)
 
     seats = actions.add_parser("list-seats", help="the seats and their tasks")
     seats.add_argument("project", nargs="?", help="only this project (folder or id)")
@@ -271,7 +280,7 @@ def run_invite(args: argparse.Namespace) -> int:
     finally:
         db.close()
     print(f"Seat {principal.id} for {args.name}, assigned to:")
-    for task, assignment in zip(tasks, assignments, strict=True):
+    for task, assignment in zip_equal(tasks, assignments):
         print(f"  {_path(engine, task)}  (assignment {assignment.id})")
     print(f"Invitation (one use, {args.days:g} days); send it to them privately:")
     print(protocol.encode_invitation(url, token))
@@ -298,6 +307,20 @@ def run_revoke(args: argparse.Namespace) -> int:
             ended += 1
     word = "Revoked" if changed else "Already revoked:"
     print(f"{word} seat {seat.seat_id} ({seat.name}); {ended} assignment(s) ended.")
+    return 0
+
+
+def run_rotate_key(args: argparse.Namespace) -> int:
+    db = GatewayDb(args.db)
+    try:
+        row = _project_row(db, args.project)
+        db.rotate_key(row.project_id)
+    finally:
+        db.close()
+    print(
+        f"Rotated the token key of {row.name!r} ({row.project_id}): every access token of it "
+        "is refused now. Seats that are not revoked get a new one with their refresh token."
+    )
     return 0
 
 

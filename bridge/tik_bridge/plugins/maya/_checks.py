@@ -41,23 +41,34 @@ def startup_nodes() -> set:
 
 def own(nodes: Iterable[str]) -> List[str]:
     """``nodes`` without referenced and startup nodes, order kept."""
-    skip = referenced() | startup_nodes()
+    nodes = list(nodes)
+    if not nodes:
+        return []  # ls([]) with flags can list the whole scene
+    # Filter the candidates only, not every node of every reference (this runs after
+    # every save, and referenced rigs hold far more nodes than the candidates).
+    skip = set(cmds().ls(nodes, referencedNodes=True, long=True) or []) | startup_nodes()
     return [n for n in nodes if n not in skip]
 
 
 def own_meshes() -> List[str]:
     """The artist's mesh shapes (full paths), intermediate (deformer input) shapes left out."""
-    c = cmds()
-    return [
-        m
-        for m in own(c.ls(type="mesh", long=True) or [])
-        if not c.getAttr(m + ".intermediateObject")
-    ]
+    # noIntermediate in the one ls call, not a getAttr per mesh (this runs after every save).
+    return own(cmds().ls(type="mesh", long=True, noIntermediate=True) or [])
 
 
 def parent_of(shape: str) -> str:
     parents = cmds().listRelatives(shape, parent=True, fullPath=True)
     return parents[0] if parents else shape
+
+
+def parent_path(node: str) -> str:
+    """``parent_of`` read off a full path (no Maya call); asks Maya when the path does not
+    hold the parent (a short name, a world node, an underworld node)."""
+    if node.startswith("|") and "->" not in node:
+        parent = node.rsplit("|", 1)[0]
+        if parent:
+            return parent
+    return parent_of(node)
 
 
 def delete(nodes: Sequence[str]) -> None:

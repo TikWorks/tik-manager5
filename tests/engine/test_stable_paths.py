@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
-import json
 import os
+from pathlib import Path
+from unittest import mock
 
 import pytest
 
+from tik_manager5.core import settings
+from tik_manager5.core.records import Record
+from tik_manager5.engine import publishing
 from tik_manager5.engine import stable_paths as sp
+from tik_manager5.engine.protect import unprotect, writable_files
 
 from .conftest import FakeSceneHandler
 
@@ -110,6 +115,73 @@ def test_a_refresh_that_fails_never_fails_the_publish(engine, shot, monkeypatch)
     assert problems == ["LIVE: hero.abc is open in Maya"]
 
 
+def _package(tmp_path, files):
+    for rel, data in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_bytes(data)
+    elements = [{"role": role, "path": rel} for rel, role in zip(files, ("fbx", "fbx_lod1"))]
+    return Record.new("publish_version", None, "arda", {"number": 3, "elements": elements})
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"v003/lod0/hero_v003.fbx": b"LOD0", "v003/lod1/hero_v003.fbx": b"LOD1"},
+        {"v003/hero_v003.abc": b"versioned", "v003/hero.abc": b"plain"},
+        {"v003/a/Hero.abc": b"upper", "v003/b/hero.abc": b"lower"},
+    ],
+)
+def test_two_elements_with_one_stable_name_never_share_a_file(tmp_path, files):
+    record = _package(tmp_path, files)
+    info = sp.write_stable_folder(tmp_path, "live", record, lambda p: tmp_path / p)
+    for rel, data in files.items():  # the package is never written to
+        assert (tmp_path / rel).read_bytes() == data
+    paths = [info["elements"][role]["path"] for role in ("fbx", "fbx_lod1")]
+    assert len({p.casefold() for p in paths}) == 2
+    assert paths[0] == sp.stable_name(paths[0])  # the first keeps its name
+    for rel, role in zip(files, ("fbx", "fbx_lod1")):
+        assert (tmp_path / "LIVE" / info["elements"][role]["path"]).read_bytes() == files[rel]
+
+
+def test_a_link_never_writes_over_an_existing_file(tmp_path, monkeypatch):
+    source, target = tmp_path / "source.abc", tmp_path / "target.abc"
+    source.write_bytes(b"new")
+    target.write_bytes(b"published")
+    with pytest.raises(FileExistsError):
+        sp._link(source, target)
+    assert target.read_bytes() == b"published"
+
+    def refuse(*_args, **_kwargs):
+        raise OSError("not on this share")
+
+    monkeypatch.setattr(os, "link", refuse)
+    monkeypatch.setattr(os, "symlink", refuse)
+    fresh = tmp_path / "fresh.abc"
+    assert sp._link(source, fresh) == "copy" and fresh.read_bytes() == b"new"
+
+
+def test_a_failed_swap_puts_the_old_folder_back(engine, shot, monkeypatch):
+    engine.set_setting("publish", "stable_paths", "live")
+    v1 = _publish(engine, shot, "v001")
+    folder = engine.publishing.stable_dir(v1.parent_id)
+    real = os.replace
+
+    def held_open(src, dst):
+        name = os.path.basename(src)
+        if name.startswith(".LIVE.") and ".old." not in name:
+            raise PermissionError("held open by the indexer")
+        return real(src, dst)
+
+    monkeypatch.setattr(sp.os, "replace", held_open)
+    _publish(engine, shot, "v002")
+    assert engine.publishing.refresh_stable_paths(v1.parent_id) == [
+        "LIVE: held open by the indexer"
+    ]
+    assert _stable(engine, v1.parent_id)["number"] == 1
+    assert (folder / "LIVE" / "hero.abc").read_text() == "alembic v001"
+    assert sorted(p.name for p in folder.iterdir()) == ["LIVE", "v001", "v002"]
+
+
 def test_clean_auto_live_holds_live_on_an_ignored_check(engine, shot):
     engine.set_setting("categories", "Animation", {"type": "shot"})  # no required checks
     engine.set_setting("publish", "auto_live", "clean")
@@ -148,4 +220,202 @@ def test_branches_for_is_strict():
     assert sp.branches_for("live") == ("live",)
     assert sp.branches_for("live_promoted") == ("live", "promoted")
     assert sp.branches_for("none") == () and sp.branches_for("False") == ()
-    assert json.loads(json.dumps(sp.MODES)) == ["none", "live", "live_promoted"]
+    # The setting offers exactly the modes this module knows, and each but "none" has branches.
+    assert settings.section("publish").key("stable_paths").choices == sp.MODES
+    assert all(sp.branches_for(mode) or mode == "none" for mode in sp.MODES)
+
+
+def _protected_roots(monkeypatch):
+    roots = []
+    real = publishing.protect_tree
+
+    def recorded(root):
+        roots.append(os.path.abspath(root))
+        return real(root)
+
+    monkeypatch.setattr(publishing, "protect_tree", recorded)
+    return roots
+
+
+def test_a_publish_protects_only_its_own_package(engine, shot, monkeypatch):
+    versions = [_publish(engine, shot, f"v00{n}") for n in (1, 2, 3)]
+    roots = _protected_roots(monkeypatch)
+    v4 = _publish(engine, shot, "v004")
+    packages = [str(engine.publishing.package_dir(v)) for v in versions]
+    assert str(engine.publishing.package_dir(v4)) in roots
+    assert not set(packages) & set(roots)  # the older packages are not walked again
+
+
+def test_packages_whose_links_were_removed_are_protected_again(engine, shot, monkeypatch):
+    engine.set_setting("publish", "stable_paths", "live")
+    v1, v2, v3 = (_publish(engine, shot, f"v00{n}") for n in (1, 2, 3))
+    if _stable(engine, v1.parent_id)["elements"]["cache"]["via"] != "hardlink":
+        pytest.skip("no hard links here")
+    real = sp.remove_tree
+
+    def as_windows(folder):
+        # Removing a hard link to a read-only file clears the attribute every link shares.
+        for path in sorted(folder.rglob("*")):
+            if path.is_file() and not path.is_symlink():
+                unprotect(path)
+        real(folder)
+
+    monkeypatch.setattr(sp, "remove_tree", as_windows)
+    roots = _protected_roots(monkeypatch)
+    engine.set_live_publish_version(v1.id)  # LIVE held v003
+    package = engine.publishing.package_dir
+    assert set(roots) == {str(package(v3))}  # v001's links were only added
+    assert all(writable_files(package(v)) == [] for v in (v1, v2, v3))
+
+    roots.clear()
+    engine.set_setting("publish", "stable_paths", "none")
+    assert engine.publishing.refresh_stable_paths(v1.parent_id) == []
+    assert roots == [str(package(v1))]
+    assert all(writable_files(package(v)) == [] for v in (v1, v2, v3))
+
+
+def test_a_live_publish_walks_its_own_package_once(engine, shot, monkeypatch):
+    engine.set_setting("publish", "stable_paths", "live")
+    v1 = _publish(engine, shot, "v001")
+    roots = _protected_roots(monkeypatch)
+    v2 = _publish(engine, shot, "v002")
+    package = engine.publishing.package_dir
+    assert sorted(roots) == sorted([str(package(v1)), str(package(v2))])  # LIVE held v001
+
+
+def test_a_stable_write_that_fails_partway_protects_its_package_again(engine, shot, monkeypatch):
+    engine.set_setting("publish", "stable_paths", "live")
+    v1, v2 = (_publish(engine, shot, f"v00{n}") for n in (1, 2))
+    if _stable(engine, v1.parent_id)["elements"]["cache"]["via"] != "hardlink":
+        pytest.skip("no hard links here")
+
+    def fails(publish_dir, branch, record, abs_path, publish_name=""):
+        # Windows: the staging folder linked the files, then removing it (the write
+        # failed) made them writable.
+        for path in sorted(engine.publishing.package_dir(record).rglob("*")):
+            if path.is_file() and not path.is_symlink():
+                unprotect(path)
+        raise PermissionError("a file is held open")
+
+    monkeypatch.setattr(sp, "write_stable_folder", fails)
+    monkeypatch.setattr(engine.publishing, "_pointed", lambda pointer, publish_id: v1)
+    roots = _protected_roots(monkeypatch)
+    problems = engine.publishing.refresh_stable_paths(v1.parent_id)  # LIVE held v002
+    assert any("LIVE" in problem for problem in problems)
+    assert str(engine.publishing.package_dir(v1)) in roots
+    assert writable_files(engine.publishing.package_dir(v1)) == []
+
+
+@pytest.mark.parametrize("path", ["unwanted", "pointing_at_nothing"])
+def test_a_removal_that_fails_partway_protects_the_package_again(engine, shot, monkeypatch, path):
+    engine.set_setting("publish", "stable_paths", "live_promoted")
+    v1 = _publish(engine, shot, "v001")
+    engine.promote_publish_version(v1.id)
+    if _stable(engine, v1.parent_id, "promoted")["elements"]["cache"]["via"] != "hardlink":
+        pytest.skip("no hard links here")
+
+    def held_open(folder):
+        # Windows: the first link is made writable (and with it the package's file),
+        # then a file held open (a Maya reference) stops the removal.
+        first = next(
+            p for p in sorted(folder.rglob("*")) if p.is_file() and p.name != "stable.json"
+        )
+        unprotect(first)
+        raise PermissionError(f"{first} is held open")
+
+    monkeypatch.setattr(sp, "remove_tree", held_open)
+    if path == "unwanted":
+        engine.set_setting("publish", "stable_paths", "live")
+    else:
+        monkeypatch.setattr(engine.publishing, "_pointed", lambda pointer, publish_id: None)
+    problems = engine.publishing.refresh_stable_paths(v1.parent_id)
+    assert any("PROMOTED" in problem for problem in problems)
+    assert writable_files(engine.publishing.package_dir(v1)) == []
+
+
+def _old_link_tree_layout(source):
+    """What the rglob walk this replaced put in a rebuilt bundle folder."""
+    layout = {}
+    for child in sorted(source.rglob("*")):
+        rel = child.relative_to(source).as_posix()
+        if child.is_dir():
+            layout[rel] = "dir"
+        elif child.is_file():
+            layout[rel] = child.read_bytes()
+    return layout
+
+
+def _layout(target):
+    return {
+        child.relative_to(target).as_posix(): "dir" if child.is_dir() else child.read_bytes()
+        for child in target.rglob("*")
+    }
+
+
+def test_a_bundle_is_rebuilt_as_the_rglob_walk_did_one_link_per_file(tmp_path, monkeypatch):
+    source = tmp_path / "bundle"
+    (source / "a" / "b").mkdir(parents=True)
+    (source / "a" / "b" / "deep.txt").write_bytes(b"deep")
+    (source / "a-c").write_bytes(b"dash")
+    (source / ".hidden").write_bytes(b"dot")
+    (source / "empty").mkdir()
+    try:
+        os.symlink(source / "a-c", source / "file_link")
+        os.symlink(source / "missing", source / "broken_link")
+        os.symlink(source / "a", source / "folder_link", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pass
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(source / "pipe")
+    expected = _old_link_tree_layout(source)
+    assert sp._link_tree(source, tmp_path / "out") == "hardlink"
+    assert _layout(tmp_path / "out") == expected
+    assert os.path.samefile(source / "a" / "b" / "deep.txt", tmp_path / "out/a/b/deep.txt")
+
+    frames = tmp_path / "frames"
+    frames.mkdir()
+    for frame in range(50):
+        (frames / f"f.{frame:04d}.exr").write_bytes(b"x")
+    stat = mock.patch("os.stat", wraps=os.stat)
+    lstat = mock.patch("os.lstat", wraps=os.lstat)
+    mkdir = mock.patch("pathlib.Path.mkdir", autospec=True, side_effect=Path.mkdir)
+    with stat as stat, lstat as lstat, mkdir as mkdir:
+        assert sp._link_tree(frames, tmp_path / "frames_out") == "hardlink"
+    assert mkdir.call_count == 1  # the folder itself, not once per file
+    assert stat.call_count + lstat.call_count < 10
+    assert len(list((tmp_path / "frames_out").iterdir())) == 50
+
+
+def test_deleting_a_version_moves_its_stable_folders_off_it(engine, shot):
+    engine.set_setting("publish", "stable_paths", "live_promoted")
+    v1, v2 = (_publish(engine, shot, f"v00{n}") for n in (1, 2))
+    folder = engine.publishing.stable_dir(v1.parent_id)
+    engine.promote_publish_version(v2.id)
+    engine.delete_version(v2.id)
+    # As resolve: live drops to the newest one left, nothing promoted is served.
+    assert _stable(engine, v1.parent_id)["number"] == 1
+    assert (folder / "LIVE" / "hero.abc").read_text() == "alembic v001"
+    assert not (folder / "PROMOTED").exists()
+    # The pointers were left alone: a restore brings both back.
+    engine.restore_version(v2.id)
+    assert _stable(engine, v1.parent_id)["number"] == 2
+    assert _stable(engine, v1.parent_id, "promoted")["number"] == 2
+
+
+def test_a_deleted_versions_package_is_protected_again(engine, shot, monkeypatch):
+    engine.set_setting("publish", "stable_paths", "live")
+    v1, v2 = (_publish(engine, shot, f"v00{n}") for n in (1, 2))
+    if _stable(engine, v1.parent_id)["elements"]["cache"]["via"] != "hardlink":
+        pytest.skip("no hard links here")
+    real = sp.remove_tree
+
+    def as_windows(folder):
+        for path in sorted(folder.rglob("*")):
+            if path.is_file() and not path.is_symlink():
+                unprotect(path)
+        real(folder)
+
+    monkeypatch.setattr(sp, "remove_tree", as_windows)
+    engine.delete_version(v2.id)  # LIVE held v002 and drops to v001
+    assert _stable(engine, v1.parent_id)["number"] == 1
+    assert writable_files(engine.publishing.package_dir(v2)) == []

@@ -164,7 +164,7 @@ class PluginsDialog(QDialog):
         footer = QHBoxLayout()
         footer.addStretch(1)
         refresh = QPushButton("Refresh")
-        refresh.clicked.connect(self.load)
+        refresh.clicked.connect(lambda: self.load())
         close = QPushButton("Close")
         close.clicked.connect(self.accept)
         footer.addWidget(refresh)
@@ -183,12 +183,13 @@ class PluginsDialog(QDialog):
 
         self.background.run(lambda: self.api.raw(method, **params), done, failed)
 
-    def load(self) -> None:
-        self._call("plugins.overview", self.show_overview)
+    def load(self, note: str = "") -> None:
+        """Read the plugins again; ``note`` stays above the folders line once they land."""
+        self._call("plugins.overview", lambda overview: self.show_overview(overview, note))
 
     # -- showing ---------------------------------------------------------------------------
 
-    def show_overview(self, overview: dict[str, Any]) -> None:
+    def show_overview(self, overview: dict[str, Any], note: str = "") -> None:
         self.overview = overview
         plugins = overview.get("plugins") or []
         problems = [e for e in overview.get("errors") or [] if not e.get("dcc_only")]
@@ -197,14 +198,12 @@ class PluginsDialog(QDialog):
             text += f", {len(problems)} did not load"
         self.header.setText(text)
         folders = overview.get("folders") or []
-        self.message.setText(
-            "Folders: "
-            + "; ".join(
-                f"{scope_text(f['scope'])}: {f['path']}" + ("" if f.get("exists") else " (none)")
-                for f in folders
-            )
+        folders_text = "Folders: " + "; ".join(
+            f"{scope_text(f['scope'])}: {f['path']}" + ("" if f.get("exists") else " (none)")
+            for f in folders
         )
-        set_role(self.message, "muted")
+        self.message.setText(f"{note}\n{folders_text}" if note else folders_text)
+        set_role(self.message, "" if note else "muted")
         self.show_plugins()
         self.show_errors()
 
@@ -292,12 +291,10 @@ class PluginsDialog(QDialog):
             return
 
         def done(result: dict[str, Any]) -> None:
-            self.message.setText(
-                f"Wrote {result['path']}. Edit it, then try it with "
+            self.load(
+                note=f"Wrote {result['path']}. Edit it, then try it with "
                 f"tik plugins test {result['name']} <scene>."
             )
-            set_role(self.message, "")
-            self.load()
 
         self._call("plugins.new", done, **dialog.values())
 

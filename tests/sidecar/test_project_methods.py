@@ -224,6 +224,42 @@ def test_import_failure_is_reported_by_the_job(rpc, tm4, monkeypatch):
     assert status["error"] == {"message": "disk full", "type": "RpcError"}
 
 
+def _imported_records(tm4):
+    from tik_manager5.sidecar.api import file_store_factory
+
+    return list(file_store_factory(tm4, "reader@ws1").iter_records("work_version"))
+
+
+def test_import_in_an_untrusted_sidecar_takes_the_principal_only_as_a_request(tm4):
+    # Open mode honours it, but the records say the login was not the evidence.
+    rpc = Dispatcher(SidecarApi(host="ws1"))
+    job = rpc.call("tm4.import", {"tm4_path": str(tm4), "principal": "mallory"})["job"]
+    status = wait_for(rpc, job)
+    assert status["state"] == "done", status
+    records = _imported_records(tm4)
+    assert records
+    assert all(r.meta["identity"]["source"] == "requested" for r in records)
+
+
+def test_import_with_no_principal_acts_as_the_sidecars_request(tm4):
+    # --principal on the sidecar: the import resolves who acts as project.open does.
+    rpc = Dispatcher(SidecarApi(host="ws1", requested="mallory"))
+    status = wait_for(rpc, rpc.call("tm4.import", {"tm4_path": str(tm4)})["job"])
+    assert status["state"] == "done", status
+    records = _imported_records(tm4)
+    assert records  # created_by stays the TM4 author; meta.identity says who imported
+    assert all(r.meta["identity"]["source"] == "requested" for r in records)
+
+
+def test_import_in_an_untrusted_sidecar_refuses_a_principal_outside_open_mode(tm4, monkeypatch):
+    monkeypatch.setattr("tik_manager5.engine.access.mode_for", lambda engine: "guardrails")
+    rpc = Dispatcher(SidecarApi(host="ws1"))
+    job = rpc.call("tm4.import", {"tm4_path": str(tm4), "principal": "mallory"})["job"]
+    status = wait_for(rpc, job)
+    assert status["state"] == "failed" and "mallory" in status["error"]["message"]
+    assert _imported_records(tm4) == []
+
+
 def test_methods_need_no_handle():
     from tik_manager5.sidecar.api import REGISTRY
 
@@ -414,6 +450,47 @@ def test_a_drive_root_or_the_home_folder_never_becomes_a_project(tmp_path, monke
     monkeypatch.setenv("USERPROFILE", str(tmp_path))  # where Windows looks for "~"
     assert check_adopt_folder(tmp_path, "Home").code == "home_folder"
     assert check_adopt_folder(tmp_path / "missing", "X").code == "folder_missing"
+
+
+def test_a_sidecar_runtime_folder_in_home_does_not_make_home_a_project(tmp_path, monkeypatch):
+    """A ~/.tik/run left by older sidecars (before the runtime folder moved) holds no store."""
+    from tik_manager5.engine.new_project import check_adopt_folder, unsafe_project_folder
+    from tik_manager5.sidecar.discovery import write_discovery
+
+    home = tmp_path / "home"
+    (home / "projects" / "Old").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    write_discovery(home / ".tik" / "run", {"pid": 1, "port": 1, "token": "t"})
+    assert check_new_project(str(home / "projects"), "Show").ok
+    assert unsafe_project_folder(home / "projects" / "Show") is None
+    assert check_adopt_folder(home / "projects" / "Old", "Old").ok
+    (home / ".tik" / "records").mkdir()  # a real store makes it a project again
+    assert check_new_project(str(home / "projects"), "Show").code == "inside_project"
+
+
+def test_the_runtime_folder_without_xdg_runtime_dir_is_not_under_home_tik(tmp_path, monkeypatch):
+    """The sidecar's fallback runtime folder must not create ~/.tik (TM5 project marker)."""
+    import sys
+
+    from tik_manager5.sidecar import discovery
+
+    if discovery._IS_WINDOWS:
+        pytest.skip("Windows keeps it under %LOCALAPPDATA%")
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    for platform in ("linux", "darwin"):
+        monkeypatch.setattr(sys, "platform", platform)
+        folder = discovery.default_runtime_dir()
+        assert home / ".tik" not in (folder, *folder.parents)
+        assert home in folder.parents
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    assert discovery.default_runtime_dir() == tmp_path / "cache" / "tik" / "run"
 
 
 def test_save_template_for_the_studio_and_manage_it(rpc, tmp_path, monkeypatch):

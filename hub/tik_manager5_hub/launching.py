@@ -49,9 +49,38 @@ LAUNCH_WAIT_S = 600.0
 WATCH_MS = 500
 
 
+def _installed_key(configured: dict[str, str]) -> tuple:
+    """What the installed DCCs depend on besides the disk: the paths set in Settings and the
+    environment the resolver reads."""
+    env = [os.environ.get(f"TIK_{d.upper()}_EXE") for d in KNOWN_DCCS]
+    return (
+        tuple(sorted(configured.items())),
+        os.environ.get("PATH"),
+        os.environ.get("ProgramFiles"),
+        tuple(env),
+    )
+
+
+def _scan_installed(configured: dict[str, str]) -> tuple[str, ...]:
+    """The KNOWN_DCCS found on this machine, in their order: thousands of stats and dozens
+    of globs on Windows, so the hub does it once, not on every menu."""
+    resolver = DccResolver(configured)
+    found = []
+    for dcc in KNOWN_DCCS:
+        try:
+            exe = resolver.resolve(dcc)
+        except OSError:
+            exe = None
+        if exe is not None:
+            found.append(dcc)
+    return tuple(found)
+
+
 class LaunchActions:
     #: ``subprocess.Popen`` unless a test puts its own here.
     popen: Callable[..., Any] | None = None
+    #: (key, names) of the installed DCCs the Launch menus list; None: not scanned yet.
+    _installed_dccs: tuple[tuple, tuple[str, ...]] | None = None
 
     # -- what to launch ------------------------------------------------------------------
 
@@ -67,6 +96,30 @@ class LaunchActions:
             i["key"]: i["value"] for i in resolved.get("items", []) if i["section"] == "launch"
         }
         return profiles_from(values)
+
+    def installed_dccs(self: MainWindow) -> tuple[str, ...]:
+        """The DCCs installed here, scanned once per DCC Applications setting (and again
+        after Settings closes or a project opens); scanned now if no scan finished yet."""
+        configured = dict(self.settings.dcc_executables)
+        key = _installed_key(configured)
+        cached = self._installed_dccs
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        names = _scan_installed(configured)
+        self._installed_dccs = (key, names)
+        return names
+
+    def warm_installed_dccs(self: MainWindow) -> None:
+        """Scan for the installed DCCs off the UI thread, so a Launch menu finds them ready
+        (a DCC installed meanwhile shows after the next scan)."""
+        configured = dict(self.settings.dcc_executables)
+        key = _installed_key(configured)
+
+        def done(names):
+            if _installed_key(dict(self.settings.dcc_executables)) == key:
+                self._installed_dccs = (key, names)
+
+        self.background.run(lambda: _scan_installed(configured), done, lambda _exc: None)
 
     def task_of(self: MainWindow, record_id: str | None) -> dict[str, Any] | None:
         """The task ``record_id`` (a task, a category, or a work's category) is in."""
@@ -111,8 +164,7 @@ class LaunchActions:
             )
             action.setToolTip(f"Launch profile {profile.name}")
         with_profile = {p.dcc for p in profiles}
-        resolver = DccResolver(self.settings.dcc_executables)
-        others = [d for d in KNOWN_DCCS if d not in with_profile and resolver.resolve(d)]
+        others = [d for d in self.installed_dccs() if d not in with_profile]
         if others:
             if profiles:
                 menu.addSeparator()
@@ -136,7 +188,9 @@ class LaunchActions:
 
     def show_launch_menu(self: MainWindow) -> None:
         button = self.launch_button
-        self.build_launch_menu().exec(button.mapToGlobal(button.rect().bottomLeft()))
+        menu = self.build_launch_menu()
+        menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
+        menu.deleteLater()  # its actions have run; kept, one would pile up per click
 
     # -- launching -----------------------------------------------------------------------
 
@@ -226,7 +280,7 @@ class LaunchActions:
             def failed(exc):
                 self.fail(exc, f"Could not attach to {display_name(dcc)}")
 
-            self.background.run(lambda: connect_dcc(runtime_dir, timeout=30.0), done, failed)
+            self.background.run(lambda: connect_dcc(runtime_dir), done, failed)
 
         timer.timeout.connect(look)
         timer.start()
@@ -240,12 +294,11 @@ class LaunchActions:
         if self.api.dcc:
             self.set_status(f"{name} started; it runs on its own (this hub follows another DCC).")
             return False
-        root = self.api.project_root if self.api.is_open else ""
+        root = self._root_to_reopen()
         if self.api.is_open:
             self.close_project()
         self._own_api = self.api
         self.api = api
-        self._launched = process
         self.attach_dcc()
         # Its windows own the hub, as they do a hub opened from its menu: the hub stays in
         # front of the DCC however the artist clicks around it. An owned window outlives an
@@ -261,6 +314,19 @@ class LaunchActions:
             timer.start()
         return True
 
+    def _root_to_reopen(self: MainWindow) -> str:
+        """The project to open again through the api about to take over: the open one, or
+        the one still being opened. An open in flight is dropped (its handle belongs to the
+        old api's sidecar) so that it opens again, not "already being opened"."""
+        if self.api.is_open:
+            return self.api.project_root
+        root = self._opening_root
+        if root:
+            self._open_token += 1
+            self._opening = ""
+            self._opening_root = ""
+        return root
+
     def _launched_exited(self: MainWindow, api: Any, process: Any, timer: QTimer) -> None:
         if process.poll() is None:
             return
@@ -275,12 +341,12 @@ class LaunchActions:
         if own is None:
             return
         name = display_name((self.api.dcc or {}).get("name"))
-        root = self.api.project_root if self.api.is_open else ""
+        root = self._root_to_reopen()
         self.stop_dcc()
         self.disown()
         if self.api.is_open:
             self.close_project()
-        self.api, self._own_api, self._launched = own, None, None
+        self.api, self._own_api = own, None
         self._dcc_state = None
         self.dcc_bar.hide()
         self.dcc_bar_holder.hide()

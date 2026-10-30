@@ -63,6 +63,20 @@ def _connect(page, tracker: str, url: str, login: str, secret: str) -> None:
     assert page.wait()
 
 
+class _Held:
+    """A background that runs a job only when told to."""
+
+    def __init__(self):
+        self.jobs = []
+
+    def run(self, fn, done, failed):
+        self.jobs.append((fn, done, failed))
+
+    def finish(self):
+        fn, done, _failed = self.jobs.pop(0)
+        done(fn())
+
+
 def _link_kitsu(window, qtbot, kitsu):
     dialog = _settings(window, qtbot)
     page = dialog.tracker_page
@@ -126,6 +140,36 @@ def test_a_saved_login_is_used_without_typing(window, qtbot, opened, kitsu):
     assert page.login_text.text().startswith("Connected as")
 
 
+def test_an_address_changed_while_connecting_drops_the_old_servers_projects(
+    window, qtbot, opened, kitsu
+):
+    """The old server's answer must not list its projects (and so link one of them) under
+    the address typed since."""
+    page = _settings(window, qtbot).tracker_page
+    page.background = held = _Held()
+    page.server.setText(kitsu.url)
+    page._server_edited(kitsu.url)
+    page.login_field.setText(LOGIN)
+    page.secret_field.setText(PASSWORD)
+    page.connect_tracker()
+    assert page.busy and not page.server.isEnabled()
+    page.server.setText("https://other.example.com")  # a script, or a restore
+    page._server_edited("https://other.example.com")
+    held.finish()
+    assert not page.busy and page.server.isEnabled()
+    assert "kitsu" not in page.found and "kitsu" not in page.connected
+    assert not page.project.isEnabled()
+    assert page.wanted() is None
+    assert not page.login_text.text().startswith("Connected as")
+    page.server.setText(kitsu.url)
+    page._server_edited(kitsu.url)
+    page.connect_tracker()
+    held.finish()
+    assert page.login_text.text().startswith("Connected as")
+    page.select_project("Sintel Shorts")
+    assert page.wanted()["url"] == kitsu.url
+
+
 def test_sync_previews_then_applies(window, qtbot, opened, kitsu):
     _link_kitsu(window, qtbot, kitsu)
     dialog = SyncDialog(window.api, "kitsu", "Kitsu", window.background, parent=window)
@@ -158,6 +202,22 @@ def test_sync_previews_then_applies(window, qtbot, opened, kitsu):
     assert not again.apply_button.isVisible()
 
 
+def test_cancel_waits_for_the_sync_being_written(window, qtbot, opened, kitsu):
+    _link_kitsu(window, qtbot, kitsu)
+    held = _Held()
+    dialog = SyncDialog(window.api, "kitsu", "Kitsu", held, parent=window)
+    qtbot.addWidget(dialog)
+    dialog.start()
+    held.finish()
+    dialog.show()
+    dialog.apply()
+    assert not dialog.cancel_button.isEnabled()
+    dialog.reject()  # Esc or the close box while the changes are written
+    assert dialog.isVisible()
+    held.finish()
+    assert dialog.synced and dialog.result() == dialog.DialogCode.Accepted
+
+
 def test_sync_from_the_window(window, qtbot, opened, kitsu, monkeypatch):
     _link_kitsu(window, qtbot, kitsu)
 
@@ -183,6 +243,57 @@ def test_tracker_down_shows_why(window, qtbot, opened, kitsu):
     assert dialog.problem.text()
     assert dialog.summary.text() == "Could not sync with Kitsu."
     assert not dialog.apply_button.isEnabled()
+
+
+def test_a_rebuild_keeps_unsaved_tracker_picks(window, qtbot, opened, kitsu):
+    _link_kitsu(window, qtbot, kitsu)
+    dialog = _settings(window, qtbot)
+    page = dialog.tracker_page
+    page.toggle_unlink()
+    dialog.reload()  # as a People or Studio action does
+    page = dialog.tracker_page
+    assert page.unlinking == {"kitsu"}
+    assert "Will unlink from Kitsu on Apply" in page.state_text.text()
+    page.toggle_unlink()
+    page.publish_status.setText("Waiting For Approval")
+    page._changed()
+    dialog.reload()
+    page = dialog.tracker_page
+    assert page.publish_status.text() == "Waiting For Approval"
+    assert page.has_changes and dialog.apply_button.isEnabled()
+    assert dialog.apply()
+    assert dialog.tracker_page.links["kitsu"]["publish_status"] == "Waiting For Approval"
+
+
+def _count_calls(window, monkeypatch) -> dict[str, int]:
+    calls: dict[str, int] = {}
+    transport = window.api._transport
+
+    def counting(method, params):
+        calls[method] = calls.get(method, 0) + 1
+        return transport(method, params)
+
+    monkeypatch.setattr(window.api, "_transport", counting)
+    return calls
+
+
+def test_the_page_reads_the_links_and_the_login_once(window, qtbot, opened, kitsu, monkeypatch):
+    """The login is read from the OS secret store (a subprocess): once per build, rebuild
+    and Connect, not once per path that shows it."""
+    _link_kitsu(window, qtbot, kitsu)
+    calls = _count_calls(window, monkeypatch)
+    dialog = _settings(window, qtbot)
+    assert (calls.get("tracker.status"), calls.get("tracker.credentials")) == (1, 1)
+    calls.clear()
+    dialog.reload()  # as Apply or a People or Studio action does
+    assert (calls.get("tracker.status"), calls.get("tracker.credentials")) == (1, 1)
+    page = dialog.tracker_page
+    assert page.tracker == "kitsu" and page.server.text() == kitsu.url
+    calls.clear()
+    page.connect_tracker()
+    assert page.wait()
+    assert calls.get("tracker.credentials") == 1
+    assert page.login_text.text().startswith("Connected as")
 
 
 def test_unlink_on_apply(window, qtbot, opened, kitsu):

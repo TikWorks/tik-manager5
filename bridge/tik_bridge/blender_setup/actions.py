@@ -7,11 +7,9 @@ Python 3.9 syntax.
 from __future__ import annotations
 
 import os
-from typing import List
 
-from tik_bridge import dcc_launch
 from tik_bridge.handlers.blender import BlenderHandler
-from tik_bridge.session import find_project_root
+from tik_bridge.session import EngineUnavailable, Session, find_project_root
 
 __all__ = ["context_label", "make_session", "refresh"]
 
@@ -31,10 +29,17 @@ def make_session(handler=None):
     cached = _STATE["session"]
     if cached is not None and root and root == _STATE["root"] and cached.handler is handler:
         return cached, None
-    reasons: List[str] = []
-    session = dcc_launch.make_session(handler, reasons.append)
+    session, why = None, "Open a scene inside a Tik Manager project, or set TIK_PROJECT_ROOT."
+    if root:
+        # the menu actions' Engine: one full read of the project per Blender session
+        from tik_bridge.blender_setup import launch
+
+        try:
+            session, why = Session(launch.ATTACH.engine_for(root), handler), None
+        except EngineUnavailable as exc:
+            why = str(exc)
     _STATE["session"], _STATE["root"] = session, (root if session is not None else None)
-    return session, (reasons[0] if reasons else None)
+    return session, why
 
 
 def context_label(handler=None, refresh: bool = False) -> str:

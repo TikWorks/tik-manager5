@@ -463,7 +463,12 @@ tik relay offline D:\Dropbox\MyShow off
 ```
 
 While offline mode is on, two people can get the same number again; `tik verify` lists any
-duplicate. To stop using the relay for the whole team: `tik relay disable <folder>`.
+duplicate. To stop using the relay for the whole team: `tik relay disable <folder>`. To take a
+project off the relay itself (its secret stops working), on the relay computer:
+
+```
+bin\tik-relay remove-project D:\Dropbox\MyShow --db D:\relay\relay.sqlite3
+```
 
 ## Linking a production tracker
 
@@ -700,6 +705,13 @@ a folder of them).
 ```
 python gateway\run_gateway.py list-seats --db D:\gateway\gateway.sqlite3
 python gateway\run_gateway.py revoke <seat id> --reason "job done" --db D:\gateway\gateway.sqlite3
+```
+
+If a token may have leaked, rotate the project's token key. It refuses every access token of
+the project at once; seats that are not revoked get a new one with their refresh token:
+
+```
+python gateway\run_gateway.py rotate-key D:\Projects\MyShow --db D:\gateway\gateway.sqlite3
 ```
 
 Every request a freelancer makes, file downloads included, is in the gateway's audit log.

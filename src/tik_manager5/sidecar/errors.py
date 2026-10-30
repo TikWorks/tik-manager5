@@ -169,6 +169,8 @@ _EXTRA_ATTRS = (
     "existing_id",
     "expected",
     "folder",
+    "record_id",
+    "tracker",
 )
 
 

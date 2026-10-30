@@ -8,6 +8,7 @@ import pytest
 
 from tik_manager5.engine.errors import (
     NameCollision,
+    NotesRequired,
     ParentDeleted,
     PublishError,
     SourceFileError,
@@ -94,6 +95,25 @@ def test_new_work_from_file_checks_the_name_and_a_deleted_category(engine, shot,
     engine.delete(shot["task"].id)
     with pytest.raises(ParentDeleted):
         engine.create_work_from_file(shot["category"].id, "x", source())
+
+
+def test_required_notes_refuse_new_work_from_file_before_the_work_is_made(
+    engine, shot, source, monkeypatch
+):
+    engine.set_setting("publish", "notes_required", "always")
+    engine.set_setting("publish", "notes_min_length", 5)
+    hooks = []
+    monkeypatch.setattr(engine, "_pre_hooks", lambda *a, **k: hooks.append(a))
+    category = shot["category"].id
+    before = [w.id for w in engine.children(category, "work")]
+    with pytest.raises(NotesRequired):
+        engine.create_work_from_file(category, "layout", source("layout.ma"), notes="tiny")
+    assert [w.id for w in engine.children(category, "work")] == before
+    assert hooks == []  # the pre hooks did not run for a copy that never happened
+    work, version, created = engine.create_work_from_file(
+        category, "layout", source("layout.ma"), notes="from the client"
+    )
+    assert created and version.body["number"] == 1
 
 
 def test_a_deleted_work_still_owns_its_folder(engine, shot, source):

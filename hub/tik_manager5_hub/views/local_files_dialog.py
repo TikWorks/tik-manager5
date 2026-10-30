@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
 
 from tik_manager5_hub.api import HubApi, HubError
 from tik_manager5_hub.theme import set_role
-from tik_manager5_hub.views.display import human_size
+from tik_manager5_hub.views.display import human_size, local_time
 
 __all__ = ["LocalFilesDialog"]
 
@@ -310,7 +310,7 @@ class LocalFilesDialog(QDialog):
                     [
                         f"{group.get('owner')} on {group.get('host')}",
                         str(len(versions)),
-                        str(group.get("oldest") or "")[:16].replace("T", " "),
+                        local_time(group.get("oldest")),
                     ]
                 )
                 for version in versions:

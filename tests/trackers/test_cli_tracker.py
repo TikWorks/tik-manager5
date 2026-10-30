@@ -123,6 +123,8 @@ def test_errors_read_well(tmp_path, capsys, monkeypatch, fake, closed_port):
     monkeypatch.setenv("TIK_KITSU_PASSWORD", PASSWORD)
     code, _, err = _run(capsys, "tracker", "link", root, "--url", fake.url, "--project", "Nope")
     assert code == 1 and "no project matches 'Nope'" in err
+    # One fetch of the project list covers the exact, the case-blind match and the message.
+    assert fake.requests.count(("GET", "/api/data/projects")) == 1
     down = f"http://127.0.0.1:{closed_port}"
     code, _, err = _run(capsys, "tracker", "link", root, "--url", down, "--project", "x")
     assert code == 1 and "Could not reach Kitsu" in err

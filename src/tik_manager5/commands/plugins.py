@@ -172,7 +172,10 @@ def run_test(args: argparse.Namespace) -> int:
     except (HeadlessError, LookupError) as exc:
         raise CommandError(str(exc), code=2) from None
     print(f"Running {args.plugin} in {Path(python).name} ({dcc})...", file=sys.stderr)
-    done = run_batch(command, echo=lambda line: print(line, file=sys.stderr))
+    try:
+        done = run_batch(command, echo=lambda line: print(line, file=sys.stderr))
+    except HeadlessError as exc:
+        raise CommandError(str(exc), code=2) from None
     result = done.result
     if args.json:
         print(json.dumps({"returncode": done.returncode, **result}, indent=2, default=str))

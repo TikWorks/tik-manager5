@@ -7,27 +7,40 @@ Nothing is lost, but nobody chose the shown value. This module lists those field
 every competing value and who wrote it, says it in plain words, and resolves one by
 writing a new annotation of the chosen value through the ordinary annotate path. That
 annotation supersedes every head its writer saw, so the field has one head again; the
-rule itself is unchanged.
+rule itself is unchanged. A field its own command writes (``studio``, ``thumbnail``,
+``storage``...) is written again as that command would, with the permission that command
+checks (a version's author keeps their own thumbnail, preview or storage); for
+``promoted`` and ``live_set`` the publish's pointer is then moved to match the kept value.
+A ``parent`` move that loops with a move made on another machine (TM5-171) is listed too,
+with its one value: the record stays where it was created, and keeping the move sends the
+other moves on the loop back where their records were created.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from tik_manager5.core import metadata as md
-from tik_manager5.core.annotations import tracker_of
+from tik_manager5.core.annotations import RESERVED_ANNOTATION_FIELDS, input_of, tracker_of
 from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.core.iters import zip_equal
 from tik_manager5.core.records import Record
 from tik_manager5.engine.auth import Principal
 from tik_manager5.engine.context import EngineContext
 from tik_manager5.engine.errors import NotConflicted
+from tik_manager5.engine.index import moves_to_undo
 from tik_manager5.engine.project import Projects
+
+if TYPE_CHECKING:
+    from tik_manager5.engine.publishing import Publishing
 
 __all__ = ["ConflictValue", "FieldConflict", "NotConflicted", "Conflicts", "describe"]
 
 _NOTE_CHARS = 60
+
+#: Fields whose own command moves a pointer after writing them, and that command's action.
+_POINTER_FIELDS = {"promoted": "promote_publish_version", "live_set": "set_live_publish_version"}
 
 
 @dataclass(frozen=True)
@@ -65,6 +78,9 @@ class FieldConflict:
     deleted: bool
     field: str
     values: tuple[ConflictValue, ...]
+    #: A ``parent`` move that loops with a move made on another machine: its one value is
+    #: not shown, since the record stays where it was created until one of them moves.
+    looped: bool = False
 
     @property
     def key(self) -> str | None:
@@ -89,9 +105,10 @@ class FieldConflict:
             "deleted": self.deleted,
             "field": self.field,
             "key": self.key,
-            "shown_id": self.shown.annotation_id,
+            "shown_id": None if self.looped else self.shown.annotation_id,
             "values": [v.to_dict() for v in self.values],
             "text": self.text,
+            "looped": self.looped,
         }
 
 
@@ -174,6 +191,13 @@ def _join(parts: list[str]) -> str:
 def describe(conflict: FieldConflict) -> str:
     """The conflict in one sentence, e.g. "Renamed to “Hero” by anil and to “Villain” by
     arda at the same time; showing “Villain”." Values are listed by writer name."""
+    if conflict.looped:
+        value = conflict.values[0]
+        return (
+            f"Moved under {value.text} by {value.by}, which loops with a move made on "
+            "another machine; it stays where it was created until one of them is moved "
+            "again."
+        )
     pairs = sorted(
         zip_equal(conflict.values, _who(conflict.values)), key=lambda p: (p[1], p[0].text)
     )
@@ -194,9 +218,13 @@ def describe(conflict: FieldConflict) -> str:
 class Conflicts:
     """Lists and resolves conflicted fields, as one principal sees them."""
 
-    def __init__(self, ctx: EngineContext, projects: Projects):
+    def __init__(
+        self, ctx: EngineContext, projects: Projects, publishing: Publishing | None = None
+    ):
         self.ctx = ctx
         self.projects = projects
+        #: Moves ``live/`` and ``promoted/`` after a ``live_set`` or ``promoted`` is kept.
+        self.publishing = publishing
 
     def _readable(self, principal: Principal, record_id: str) -> bool:
         try:
@@ -219,14 +247,15 @@ class Conflicts:
         index = self.ctx.index
         lineage = index.lineage(target.id)
         path = tuple(self._name(i) for i in reversed(lineage))
+        looped = field == "parent" and len(heads) == 1
         values = tuple(
             ConflictValue(
                 annotation_id=r.id,
                 value=r.body.get("value"),
                 by=r.created_by,
                 host=r.host,
-                shown=i == 0,
-                text=value_text(field, r.body.get("value")),
+                shown=i == 0 and not looped,
+                text=self._value_text(field, r.body.get("value")),
             )
             for i, r in enumerate(heads)
         )
@@ -239,7 +268,15 @@ class Conflicts:
             deleted=index.is_deleted(target.id),
             field=field,
             values=values,
+            looped=looped,
         )
+
+    def _value_text(self, field: str, value: Any) -> str:
+        """``value_text``, with a ``parent`` read as the label it names."""
+        index = self.ctx.index
+        if field == "parent" and isinstance(value, str) and index.find(value) is not None:
+            return _quote(self._name(value))
+        return value_text(field, value)
 
     def list(
         self, principal: Principal, record_id: str | None = None, *, subtree: bool = False
@@ -263,7 +300,7 @@ class Conflicts:
             if not self._readable(principal, target_id):
                 continue
             heads = index.conflicts(target_id, field)
-            if len(heads) > 1:
+            if len(heads) > 1 or (field == "parent" and heads):  # one head: a looped move
                 out.append(self._conflict(target, field, heads))
         return out
 
@@ -283,4 +320,64 @@ class Conflicts:
                 f"the {what} of {label!r} has no competing value {annotation_id}; someone "
                 f"may have settled it already. Refresh and look again."
             )
-        return self.projects.annotate(principal, target_id, field, chosen.body.get("value"))
+        value = chosen.body.get("value")
+        if field == "parent" and len(heads) == 1:
+            return self._keep_looped_move(principal, index.get(target_id), chosen)
+        if field in _POINTER_FIELDS:
+            # As Promote and Set Live write it; then the pointer follows the kept value.
+            record = self.projects.annotate(
+                principal, target_id, field, value, reserved=True, action=_POINTER_FIELDS[field]
+            )
+            if self.publishing is not None:
+                branch = "promoted" if field == "promoted" else "live"
+                self.publishing.repair_pointers(target_id, branches=(branch,))
+            return record
+        # A field its own command writes: the kept value is one that command wrote already.
+        reserved = field in RESERVED_ANNOTATION_FIELDS or input_of(field) is not None
+        action = self._owning_action(principal, target_id, field, value) if reserved else None
+        return self.projects.annotate(
+            principal, target_id, field, value, reserved=reserved, action=action
+        )
+
+    def _keep_looped_move(self, principal: Principal, target: Record, chosen: Record) -> Record:
+        """Keep a move that loops with moves made on another machine: those moves go back
+        where their records were created (null ``parent`` annotations), so this one stands.
+        Returns the last annotation written."""
+        index = self.ctx.index
+        undo = moves_to_undo(index, target)
+        if not undo:
+            where = index.label(index.parent_of(target.id) or "")
+            raise ValueError(
+                f"{index.label(target.id)!r} cannot move under "
+                f"{self._value_text('parent', chosen.body.get('value'))} without looping: "
+                f"move it again, or keep it under {where!r}"
+            )
+        record = chosen
+        for record_id in undo:
+            record = self.projects.annotate(principal, record_id, "parent", None)
+        return record
+
+    def _owning_action(
+        self, principal: Principal, target_id: str, field: str, value: Any
+    ) -> str | None:
+        """The action the command that writes ``field`` checks, where it is not the field's
+        own ``annotate.<field>``: a version's author replaces its thumbnail or preview, and
+        sends or marks lost their own file, without ``review`` or ``configure``."""
+        if field not in ("thumbnail", "preview", "storage"):
+            return None
+        record = self.ctx.get(target_id)
+        if field == "thumbnail":
+            from tik_manager5.engine.thumbnails import thumbnail_action
+
+            return thumbnail_action(record, principal)
+        if field == "preview":
+            from tik_manager5.engine.previews import preview_action
+
+            return preview_action(record, principal)
+        # As Send and Mark as Lost check it (localization.send / localization.actions).
+        author = str(record.body.get("author") or record.created_by or "")
+        if author != principal.id:
+            return "configure"
+        if isinstance(value, dict) and value.get("state") == "lost":
+            return "mark_lost"
+        return "publish" if record.kind == "publish_version" else "send_version"

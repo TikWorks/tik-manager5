@@ -16,7 +16,7 @@ from typing import List, Optional
 
 from tik_bridge.maya_setup import _engine_arg, bridge_dir
 
-__all__ = ["SCRIPT_NAME", "install", "is_tik_script", "startup_text", "uninstall"]
+__all__ = ["SCRIPT_NAME", "install", "startup_text"]
 
 SCRIPT_NAME = "tik_manager5.py"
 MARKER = "# Tik Manager 5 for Substance 3D Painter: written by tik dcc install."
@@ -57,15 +57,6 @@ def startup_text(bridge_path: str, engine_path: Optional[str] = None) -> str:
     )
 
 
-def is_tik_script(path: str) -> bool:
-    """True when ``path`` is a startup module this installer wrote."""
-    try:
-        with open(path, encoding="utf-8") as handle:
-            return handle.readline().strip() == MARKER
-    except OSError:
-        return False
-
-
 def install(
     startup_dir: str, bridge_path: Optional[str] = None, engine_path: Optional[str] = None
 ) -> List[str]:
@@ -76,13 +67,3 @@ def install(
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(startup_text(bridge_path or bridge_dir(), _engine_arg(engine_path)))
     return [path]
-
-
-def uninstall(startup_dir: str) -> List[str]:
-    """Remove what :func:`install` wrote (never a file of the same name it did not
-    write); return what was removed."""
-    path = os.path.join(startup_dir, SCRIPT_NAME)
-    if os.path.isfile(path) and is_tik_script(path):
-        os.remove(path)
-        return [path]
-    return []

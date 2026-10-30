@@ -305,6 +305,18 @@ class _Page(QScrollArea):
         self.search_rows: dict[str, tuple[str, list[QWidget]]] = {}
         #: The rows a search is showing; None shows every row.
         self.search_hits: set[str] | None = None
+        #: A page that reads the sidecar fills itself here on first show or search, not
+        #: when the dialog is built (every open and every Apply); None: filled already.
+        self.fill_later: Callable[[], None] | None = None
+
+    def ensure_filled(self) -> None:
+        fill, self.fill_later = self.fill_later, None
+        if fill is not None:
+            fill()
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt's name
+        self.ensure_filled()
+        super().showEvent(event)
 
     def add(self, widget: QWidget, stretch: int = 0) -> None:
         self.layout_.addWidget(widget, stretch)
@@ -320,6 +332,8 @@ class _Page(QScrollArea):
         """Narrow the page to the rows matching every word; returns how many matches the
         page holds (0: none). No words, or a match on the page's own heading or help,
         shows the page whole."""
+        if words:
+            self.ensure_filled()  # a search sees the rows of a page not shown yet
         if not words or _matches(self.own_text, words):
             self.search_hits = None
             self.show_search_rows()
@@ -974,6 +988,17 @@ class _DccPage(_Page):
             self.table.removeRow(row)
             self.dialog.dccs_changed()
 
+    def rows(self) -> list[tuple[str, str, str]]:
+        """Every row as typed (dcc, version, path), in order, incomplete ones too."""
+        out: list[tuple[str, str, str]] = []
+        for row in range(self.table.rowCount()):
+            combo = self.table.cellWidget(row, 0)
+            index = combo.findText(combo.currentText())
+            dcc = combo.itemData(index) if index >= 0 else combo.currentText()
+            version = self.table.cellWidget(row, 1).text()
+            out.append((dcc, version, self.table.cellWidget(row, 2).text()))
+        return out
+
     def executables(self) -> dict[str, str]:
         out: dict[str, str] = {}
         for row in range(self.table.rowCount()):
@@ -1328,7 +1353,32 @@ class SettingsDialog(QDialog):
         item = self.nav.currentItem()
         return item.data(0, PAGE_ROLE) if item is not None else ""
 
+    def _hub_draft(self) -> dict[str, Any] | None:
+        """The hub settings the pages show but Apply has not saved yet (None: none)."""
+        if not self._hub_dirty or getattr(self, "dcc_page", None) is None:
+            return None
+        draft: dict[str, Any] = {"dcc_rows": self.dcc_page.rows()}
+        general = self.pages.get("user/general")
+        if isinstance(general, _GeneralPage):
+            draft["theme"] = general.theme.currentData()
+            draft["projects_root"] = general.projects_root.value()
+            draft["plugin_dirs"] = general.plugin_dirs_value()
+        return draft
+
+    def _restore_hub_draft(self, draft: dict[str, Any]) -> None:
+        """Show ``draft`` (``_hub_draft`` before a rebuild) on the rebuilt pages."""
+        general = self.pages.get("user/general")
+        if isinstance(general, _GeneralPage) and "theme" in draft:
+            general.theme.setCurrentIndex(max(general.theme.findData(draft["theme"]), 0))
+            general.projects_root.set_value(draft["projects_root"])
+            general.plugin_dirs.setPlainText("\n".join(draft["plugin_dirs"]))
+        self.dcc_page.table.setRowCount(0)
+        for dcc, version, path in draft["dcc_rows"]:
+            self.dcc_page._add_row(dcc, version, path)
+        self._hub_dirty = True
+
     def _build(self, page: str) -> None:
+        hub_draft = self._hub_draft()  # a rebuild keeps unsaved hub settings
         self.nav.blockSignals(True)
         self.nav.clear()
         while self.stack.count():
@@ -1468,6 +1518,8 @@ class SettingsDialog(QDialog):
                 self._add_page(
                     group, "studio/templates", "Templates", TemplatesPage(self.api, "studio")
                 )
+        if hub_draft is not None:
+            self._restore_hub_draft(hub_draft)
         self.nav.expandAll()
         self.nav.blockSignals(False)
         self.select_page(page if page in self.pages else "user/general")
@@ -1479,11 +1531,14 @@ class SettingsDialog(QDialog):
         from tik_manager5_hub.views.trackers import TrackerPage
 
         previous = self.tracker_page
-        self.tracker_page = TrackerPage(self, where)
-        if previous is not None:  # a rebuild keeps what was picked and found
-            self.tracker_page.found = previous.found
-            self.tracker_page.connected = previous.connected
-            self.tracker_page.load(previous.tracker)
+        if previous is None:
+            self.tracker_page = TrackerPage(self, where)
+        else:  # a rebuild keeps what was picked and found
+            draft = previous.draft()
+            self.tracker_page = TrackerPage(
+                self, where, previous.tracker, previous.found, previous.connected
+            )
+            self.tracker_page.restore(draft)
         self._add_page(group, "project/tracker", "Production Tracker", self.tracker_page)
 
     def _group(self, label: str, detail: str) -> QTreeWidgetItem:
@@ -1515,7 +1570,11 @@ class SettingsDialog(QDialog):
     def _page_picked(self, item: QTreeWidgetItem | None, _previous=None) -> None:
         name = item.data(0, PAGE_ROLE) if item is not None else None
         if name in self.pages:
-            self.stack.setCurrentWidget(self.pages[name])
+            page = self.pages[name]
+            fill = getattr(page, "ensure_filled", None)
+            if fill is not None:
+                fill()
+            self.stack.setCurrentWidget(page)
 
     # -- searching -----------------------------------------------------------------------
 
@@ -1550,6 +1609,9 @@ class SettingsDialog(QDialog):
                 elif isinstance(page, _Page):
                     count = page.apply_search(words)
                 else:
+                    fill = getattr(page, "ensure_filled", None)
+                    if fill is not None:
+                        fill()
                     count = 1 if _matches(_page_text(page), words) else 0
                 if count:
                     found[name] = count

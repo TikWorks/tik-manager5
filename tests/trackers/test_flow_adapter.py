@@ -3,6 +3,10 @@ the publish (Version, Note, status), failures."""
 
 from __future__ import annotations
 
+import http.client
+import socket
+import urllib.error
+
 import pytest
 
 from tik_manager5.trackers import (
@@ -14,9 +18,16 @@ from tik_manager5.trackers import (
     open_tracker,
 )
 from tik_manager5.trackers.credentials import Credentials
-from tik_manager5.trackers.flow import FlowTracker
+from tik_manager5.trackers.flow import FlowTracker, web_login_poll
 
-from .fake_trackers import FLOW_LOGIN, FLOW_PASSWORD, FLOW_SCRIPT, FLOW_SCRIPT_KEY, FakeFlow
+from .fake_trackers import (
+    FLOW_LOGIN,
+    FLOW_PASSWORD,
+    FLOW_SCRIPT,
+    FLOW_SCRIPT_KEY,
+    FakeFlow,
+    entities_of,
+)
 
 SCRIPT = Credentials(FLOW_SCRIPT, token=FLOW_SCRIPT_KEY)
 
@@ -84,7 +95,7 @@ def test_bad_address():
 def test_pull_maps_flow_to_the_port(flow):
     snapshot = FlowTracker(flow.url, SCRIPT, page_size=4).pull(flow.project_id)  # pages of 4
     assert snapshot.project.name == "Sintel Shorts"
-    assert [e.id for e in snapshot.of("asset_type")] == [
+    assert [e.id for e in entities_of(snapshot, "asset_type")] == [
         "AssetType:Character",
         "AssetType:Environment",
         "AssetType:Prop",
@@ -114,15 +125,16 @@ def test_episodes_when_the_site_has_them(flow):
     flow.add_episode("EP01")
     flow.add_sequence("SQ030", episode="EP01")
     snapshot = FlowTracker(flow.url, SCRIPT).pull(flow.project_id)
-    (episode,) = snapshot.of("episode")
-    assert next(e for e in snapshot.of("sequence") if e.name == "SQ030").parent_id == episode.id
+    (episode,) = entities_of(snapshot, "episode")
+    sq30 = next(e for e in entities_of(snapshot, "sequence") if e.name == "SQ030")
+    assert sq30.parent_id == episode.id
 
 
 def test_a_site_without_episodes():
     with FakeFlow(episodes=False) as flow:
         snapshot = FlowTracker(flow.url, SCRIPT).pull(flow.project_id)
-        assert snapshot.of("episode") == []
-        assert len(snapshot.of("sequence")) == 2
+        assert entities_of(snapshot, "episode") == []
+        assert len(entities_of(snapshot, "sequence")) == 2
 
 
 def test_unknown_project(flow):
@@ -171,3 +183,59 @@ def test_an_expired_token_logs_in_again(flow):
     flow.tokens.clear()  # the site forgot every token
     assert port.project(flow.project_id).name == "Sintel Shorts"
     assert flow.requests.count(("POST", "/api/v1/auth/access_token")) == 2
+
+
+class _Stalled:
+    """A response that was accepted but whose body never arrives (or is cut off)."""
+
+    def __init__(self, error):
+        self.error = error
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self):
+        raise self.error
+
+
+@pytest.mark.parametrize(
+    "error", [socket.timeout("timed out"), http.client.IncompleteRead(b"")], ids=repr
+)
+def test_a_stalled_answer_is_unavailable(error):
+    # On Python 3.9 socket.timeout is not a TimeoutError, and urllib does not wrap errors
+    # from reading the body: both must still come out as TrackerUnavailable.
+    def opener(request, **kw):
+        return _Stalled(error)
+
+    with pytest.raises(TrackerUnavailable, match="Could not reach Flow"):
+        FlowTracker("http://flow.test", SCRIPT, opener=opener).projects()
+    with pytest.raises(TrackerUnavailable, match="Could not reach Flow"):
+        web_login_poll("http://flow.test", "r1", opener=opener)
+
+
+class _CutBody:
+    """An error answer whose body is cut off mid-read (a proxy dropping the connection)."""
+
+    def read(self, *args):
+        raise http.client.IncompleteRead(b'{"err')
+
+    def readline(self, *args):
+        raise http.client.IncompleteRead(b"")
+
+    def close(self):
+        pass
+
+
+def _cut_error(code):
+    def opener(request, **kw):
+        raise urllib.error.HTTPError(request.full_url, code, "Bad Gateway", {}, _CutBody())
+
+    return opener
+
+
+def test_a_failure_whose_body_is_cut_off_is_unavailable():
+    with pytest.raises(TrackerUnavailable, match="failed"):
+        FlowTracker("http://flow.test", SCRIPT, opener=_cut_error(502)).projects()

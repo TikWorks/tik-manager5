@@ -328,7 +328,8 @@ class MaxHandler(DccHandler):
                 rt.sliderTime = frame
                 rt.completeRedraw()
                 path = os.path.join(folder, "%s.%04d.%s" % (stem, frame, ext))
-                fit_viewport(path, int(size[0]), int(size[1]), letterbox=False)
+                # The viewport rarely has the preview's aspect: fit it, never stretch it.
+                fit_viewport(path, int(size[0]), int(size[1]), letterbox=True)
         finally:
             if before_camera is not None:
                 view.setCamera(before_camera)
@@ -369,7 +370,7 @@ class MaxHandler(DccHandler):
 
         def add(path) -> None:
             if path:
-                found = os.path.abspath(str(path))
+                found = os.path.abspath(_resolve(path))
                 if found not in paths:
                     paths.append(found)
 
@@ -393,8 +394,12 @@ class MaxHandler(DccHandler):
         rt = _rt()
         rt.clearSelection()
         found = []
+        seen = set()
         for node in nodes:
-            found.extend(n for n in _descendants(node) if n not in found)
+            for n in _descendants(node):
+                if n.handle not in seen:
+                    seen.add(n.handle)
+                    found.append(n)
         if found:
             rt.select(found)
 
@@ -404,12 +409,32 @@ class MaxHandler(DccHandler):
 
     def replace_input(self, node, abs_path: str) -> bool:
         """Point an XRef object, or an Alembic object, at ``abs_path`` in place (its
-        transform and modifiers stay); merged and imported nodes cannot be repathed."""
+        transform and modifiers stay); merged and imported nodes cannot be repathed. The
+        stamp and the objects under it that read the same file as the stamp move (an
+        XRef'd hierarchy, an Alembic import's shapes); XRef or Alembic objects from other
+        files parented under it, or held in a merged ``.max``, keep reading their own."""
         rt = _rt()
-        targets = [n.baseObject for n in _descendants(node)]
-        targets = [t for t in targets if _source_of(t)]
-        if not targets:
+        ext = os.path.splitext(str(abs_path))[1].lower()
+        if ext not in (".max", ".abc"):
             return False
+        if ext == ".max":
+            # Only an XRef object stamp (xref_max stamps each XRef object) repaths; a
+            # merged .max is removed and merged again.
+            merged = self.ingest_info(node).get("mode") == "import"
+            current = _source_of(node.baseObject)
+            if merged or not current.lower().endswith(".max"):
+                return False
+        else:
+            # An Alembic import's stamp is its container; its first shape names the file.
+            sources = [_source_of(n.baseObject) for n in _descendants(node)]
+            current = next((s for s in sources if s.lower().endswith(".abc")), "")
+            if not current:
+                return False
+        targets = [
+            n.baseObject
+            for n in _descendants(node)
+            if _same_file(_source_of(n.baseObject), current)
+        ]
         path = str(abs_path).replace("\\", "/")
         for target in targets:
             if rt.isProperty(target, "filename"):
@@ -652,6 +677,30 @@ class MaxHandler(DccHandler):
         self._export(abs_path, [node], _rt().STL_Export, selected_only=False)
 
 
+def _same_file(a: str, b: str) -> bool:
+    """True when two paths 3ds Max holds name one file (slashes and case aside)."""
+
+    def norm(path: str) -> str:
+        return os.path.normcase(os.path.normpath(str(path).replace("\\", "/"))).lower()
+
+    return bool(a) and bool(b) and norm(a) == norm(b)
+
+
+def _resolve(path) -> str:
+    """``path`` as 3ds Max reads it: a relative asset path is under the project folder,
+    never under Python's working directory. ``""`` stays ``""``."""
+    path = str(path or "")
+    if not path:
+        return ""
+    config = _rt().pathConfig
+    try:
+        if not config.isAbsolutePath(path):
+            path = str(config.convertPathToAbsolute(path))
+    except Exception:  # a pathConfig without them: leave the path as 3ds Max gave it
+        pass
+    return path
+
+
 def _source_of(base) -> str:
     """The file an XRef object or an Alembic object reads, or ``""``."""
     rt = _rt()
@@ -665,8 +714,8 @@ def _source_of(base) -> str:
 
 def fit_viewport(path: str, width: int, height: int, letterbox: bool) -> None:
     """Save the active viewport as an image of ``width`` x ``height`` at ``path``:
-    letterboxed into black (the thumbnail, TM4's way) or stretched to it (a preview frame
-    through a camera, already at its aspect)."""
+    letterboxed into black at its own aspect (thumbnails and preview frames, TM4's way),
+    or stretched to it (only for a viewport already at that aspect)."""
     rt = _rt()
     grab = rt.gw.getViewportDib()
     try:

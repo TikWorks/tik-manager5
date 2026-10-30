@@ -159,3 +159,191 @@ def test_the_transfer_queue_runs_on_its_own_engine(api, opened, monkeypatch, tmp
         opened["call"]("local.queue", record_ids=[second.id], kind="move")
     summary = opened["call"]("local.overview")["summary"]
     assert summary["count"] == 0 and summary["level"] == "none"
+
+
+def test_the_transfer_worker_indexes_in_the_local_cache(backend, monkeypatch, tmp_path):
+    """With cache_dir, the worker's engine opens the project's local cache instead of
+    reading every record on the share again, still sees what others wrote, and closes its
+    connections after each run; closing the project forgets the worker."""
+    from tests.engine.conftest import FakeSceneHandler
+    from tik_manager5.engine.cache_index import CacheIndex
+    from tik_manager5.sidecar.api import Dispatcher, SidecarApi
+    from tik_manager5.store.memory import MemoryStore
+
+    from .conftest import ARDA
+
+    stores = []
+
+    class CountingStore(MemoryStore):
+        scans = 0
+
+        def iter_records(self, *a, **k):
+            self.scans += 1
+            return super().iter_records(*a, **k)
+
+    def factory(root, actor):
+        stores.append(CountingStore(actor, backend))
+        return stores[-1]
+
+    root = tmp_path / "show"
+    root.mkdir()
+    api = SidecarApi(ARDA, store_factory=factory, host="ws1", cache_dir=tmp_path / "caches")
+    rpc = Dispatcher(api)
+    handle = rpc.call("project.open", {"project_root": str(root)})["handle"]
+
+    def c(method, **params):
+        return rpc.call(method, {"handle": handle, **params})
+
+    project = c("create.project", name="Demo")
+    task = c("create.task", parent_id=project["id"], name="anim", categories=["Animation"])
+    (category,) = c("records.children", parent_id=task["id"], kind="category")["records"]
+    work = c("create.work", category_id=category["id"], name="main", dcc="maya")
+    monkeypatch.setenv("TIK_LOCAL_FILES", str(tmp_path / "local"))
+    c(
+        "settings.apply",
+        changes=[
+            {"scope": "project", "section": "localization", "key": "policy", "value": "required"}
+        ],
+    )
+    engine = api.project(handle).engine
+    engine.local.forget_settings()
+    version = engine.new_work_version(work["id"], FakeSceneHandler(content="one"))
+    # Written by someone else after the project opened: the worker must still see it.
+    other = MemoryStore("anil@ws2", backend)
+    note = Record.new("work_version", work["id"], "anil", {"number": 9}, host="ws2")
+    other.put_record(note)
+    other.append_event("record.created", note.id, {"kind": note.kind})
+
+    c("local.queue", record_ids=[version.id])
+    worker = api.local_transfers[handle]
+    worker.thread.join()
+    assert worker._cache._conns == []  # the run closed its connections
+    assert c("local.locate", record_id=version.id)["where"] == "origin"
+    mine = worker.engine()
+    assert isinstance(mine.ctx.index, CacheIndex)
+    assert mine.store.scans == 0  # nothing re-read every record on the share
+    # Asked of the cache itself: CacheIndex.find would fetch a missed record from the store.
+    assert worker._cache.get(note.id) is not None
+    assert worker._cache.get(version.id) is not None
+    assert worker._cache.marks().get("anil@ws2", 0) >= 1
+    worker._cache.close()
+    assert rpc.call("project.close", {"handle": handle})
+    assert handle not in api.local_transfers
+
+
+def test_jobs_compute_the_summary_again_only_when_a_job_moves(api, opened, monkeypatch, tmp_path):
+    """local.jobs is polled every second while transfers run: the unsent summary (a full
+    refresh and a scan of every version) is computed again only when a job's state
+    changed, and on every call once the worker is idle."""
+    from tests.engine.conftest import FakeSceneHandler
+    from tik_manager5.sidecar.local import _transfers
+
+    monkeypatch.setenv("TIK_LOCAL_FILES", str(tmp_path.parent / (tmp_path.name + "-local")))
+    opened["call"](
+        "settings.apply",
+        changes=[
+            {"scope": "project", "section": "localization", "key": "policy", "value": "required"}
+        ],
+    )
+    project = api.project(opened["handle"])
+    engine = project.engine
+    engine.local.forget_settings()
+    version = engine.new_work_version(opened["work"]["id"], FakeSceneHandler(content="one"))
+    (job,) = engine.queue_transfers("send", [version.id])
+    worker = _transfers(api, project)
+    monkeypatch.setattr(worker, "running", lambda: True)
+    computed = []
+    real = engine.unsent_summary
+    monkeypatch.setattr(engine, "unsent_summary", lambda: computed.append(1) or real())
+
+    first = opened["call"]("local.jobs")
+    second = opened["call"]("local.jobs")
+    assert len(computed) == 1
+    assert first["summary"] == second["summary"] and first["summary"]["count"] == 1
+    engine.local.queue().cancel([job.id])
+    assert opened["call"]("local.jobs")["jobs"][0]["state"] == "cancelled"
+    assert len(computed) == 2
+
+    monkeypatch.setattr(worker, "running", lambda: False)
+    idle = opened["call"]("local.jobs")
+    opened["call"]("local.jobs")
+    assert len(computed) == 4
+    assert idle["summary"] == real() and idle["running"] is False
+
+
+def test_latest_reachable_locates_each_version_once(api, opened, monkeypatch):
+    record = _local_version(api, opened)
+    engine = api.project(opened["handle"]).engine
+    located = []
+    real = engine.local.locate
+    monkeypatch.setattr(
+        engine.local, "locate", lambda rid, role=None: located.append(rid) or real(rid, role)
+    )
+    found = opened["call"]("local.latest_reachable", work_id=opened["work"]["id"])
+    assert [(n["number"], n["where"], n["host"]) for n in found["newer"]] == [
+        (7, "elsewhere", "ws2")
+    ]
+    assert located == [record.id]
+
+
+def test_the_transfer_worker_writes_as_the_resolved_identity(backend, monkeypatch, tmp_path):
+    """The worker's records carry meta.identity as the project's do (decision 0013), and
+    its AccessPolicy reads its own engine, not the project's."""
+    from tests.engine.conftest import FakeSceneHandler
+    from tik_manager5.engine import identity as identity_module
+    from tik_manager5.sidecar.api import Dispatcher, SidecarApi
+    from tik_manager5.sidecar.local import _transfers
+    from tik_manager5.store.memory import MemoryStore
+
+    monkeypatch.setattr(identity_module, "os_login", lambda: "arda")
+    monkeypatch.setenv("TIK_LOCAL_FILES", str(tmp_path.parent / (tmp_path.name + "-local")))
+    api = SidecarApi(
+        store_factory=lambda root, actor: MemoryStore(actor, backend), host="ws1", requested="anil"
+    )
+    rpc = Dispatcher(api)
+    handle = rpc.call("project.open", {"project_root": str(tmp_path)})["handle"]
+    project = api.project(handle)
+    engine = project.engine
+    assert engine.identity.source == "requested"  # no studio, open mode: honoured
+    project_id = rpc.call("create.project", {"handle": handle, "name": "Demo"})["id"]
+    task = rpc.call(
+        "create.task",
+        {"handle": handle, "parent_id": project_id, "name": "anim", "categories": ["Animation"]},
+    )
+    (category,) = rpc.call(
+        "records.children", {"handle": handle, "parent_id": task["id"], "kind": "category"}
+    )["records"]
+    work = rpc.call(
+        "create.work",
+        {"handle": handle, "category_id": category["id"], "name": "main", "dcc": "maya"},
+    )
+    rpc.call(
+        "settings.apply",
+        {
+            "handle": handle,
+            "changes": [
+                {
+                    "scope": "project",
+                    "section": "localization",
+                    "key": "policy",
+                    "value": "required",
+                }
+            ],
+        },
+    )
+    engine.local.forget_settings()
+    version = engine.new_work_version(work["id"], FakeSceneHandler(content="one"))
+    (job,) = rpc.call("local.queue", {"handle": handle, "record_ids": [version.id]})["jobs"]
+    worker = _transfers(api, project)
+    worker.thread.join()
+    state = {j["id"]: j for j in rpc.call("local.jobs", {"handle": handle})["jobs"]}
+    assert state[job["id"]]["state"] == "done"
+    reader = MemoryStore("reader@ws1", backend)
+    (storage,) = [
+        r
+        for r in reader.iter_records("annotation")
+        if r.parent_id == version.id and r.body.get("field") == "storage"
+    ]
+    assert storage.meta["identity"] == engine.identity.meta()
+    own = worker.engine()
+    assert own.ctx.policy is not engine.ctx.policy and own.ctx.policy.engine is own

@@ -39,6 +39,23 @@ def test_every_template_is_a_working_commented_plugin(tmp_path, kind, dcc):
     assert info.label == "Studio check"
 
 
+@pytest.mark.parametrize("kind", TEMPLATE_KINDS)
+@pytest.mark.parametrize(
+    "label", ['Check "ngons"', "ends with \\", "100% ok", "it's", 'a """ b', "two\nlines"]
+)
+def test_any_label_makes_a_template_that_loads(tmp_path, kind, label):
+    from types import SimpleNamespace
+
+    path = new_plugin(kind, "studio_check", folder=tmp_path, label=label)
+    registry = PluginRegistry()
+    (info,) = registry.load_file(path)
+    assert not registry.errors and info.label == label
+    if kind == "hook":
+        record = SimpleNamespace(body={"number": 3})
+        event = SimpleNamespace(record_kind="publish_version", record=record)
+        assert info.plugin().post(event) == f"{label}: saw publish_version v003."
+
+
 def test_a_template_never_overwrites_and_names_are_checked(tmp_path):
     new_plugin("validator", "naming", folder=tmp_path)
     with pytest.raises(TemplateError, match="exists"):
@@ -47,6 +64,13 @@ def test_a_template_never_overwrites_and_names_are_checked(tmp_path):
     for bad in ("Naming", "1st", "class", "with-dash", ""):
         with pytest.raises(TemplateError, match="not a plugin name"):
             render("validator", bad)
+    # Names whose class would be a keyword or shadow a name the template imports.
+    for bad in ("none", "true", "false", "path", "validation_result", "input_stamp", "hook"):
+        with pytest.raises(TemplateError, match="not a plugin name"):
+            render("validator", bad)
+    for kind in TEMPLATE_KINDS:
+        for name in ("naming", "my_validator", "a_b"):
+            compile(render(kind, name), name, "exec")
     with pytest.raises(TemplateError, match="say one of"):
         render("workflow", "x")
 
@@ -104,6 +128,85 @@ def test_the_overview_lists_each_plugin_with_scope_version_dccs_and_errors(tmp_p
         (p["kind"] for p in found["plugins"]),
         key=["validator", "extractor", "ingestor", "hook"].index,
     )
+
+
+def test_errors_from_a_symlinked_folder_keep_their_scope(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "broken.py").write_text("raise RuntimeError('broken on import')\n")
+    (real / "blocked.py").write_text("X = 1\n")
+    link = tmp_path / "link"
+    try:
+        os.symlink(real, link, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("this system cannot make a symlink")
+    broken = plugin_overview(
+        dccs=["standalone"],
+        folders=[PluginFolder("studio", link)],
+        entry_points=False,
+        builtin=False,
+    )
+    assert [(Path(e["source"]).name, e["scope"]) for e in broken["errors"]] == [
+        ("broken.py", "studio")
+    ]
+    blocked = plugin_overview(
+        dccs=["standalone"],
+        folders=[PluginFolder("studio", link, approved=frozenset())],
+        entry_points=False,
+        builtin=False,
+    )
+    assert {e["scope"] for e in blocked["errors"]} == {"studio"}
+
+
+def test_the_overview_loads_each_folders_own_files_once_for_every_dcc(tmp_path, monkeypatch):
+    import collections
+    import hashlib
+
+    from tik_manager5.plugins import registry as registry_module
+
+    folders = _scopes(tmp_path)
+    studio, project = (f.path for f in folders)
+    new_plugin("validator", "naming", "maya", folder=project)  # project/maya over both roots
+    gated = tmp_path / "gated"
+    new_plugin("hook", "approved", folder=gated)
+    new_plugin("hook", "planted", folder=gated)
+    ok = hashlib.sha256((gated / "approved.py").read_bytes()).hexdigest()
+    folders.append(PluginFolder("project", gated, frozenset({ok})))
+    imported = collections.Counter()
+    real_import = registry_module._import_file
+
+    def counting(path, source=None):
+        imported[Path(path).relative_to(tmp_path).as_posix()] += 1
+        return real_import(path, source)
+
+    monkeypatch.setattr(registry_module, "_import_file", counting)
+    dccs = ["maya", "nuke", "houdini"]
+    found = plugin_overview(dccs=dccs, folders=folders, entry_points=False)
+    assert imported["studio/plugins/naming.py"] == 1 and imported["studio/plugins/broken.py"] == 1
+    assert imported["show/.tik/plugins/naming.py"] == 1 and imported["gated/approved.py"] == 1
+    assert imported["studio/plugins/maya/notes.py"] == 1 and "gated/planted.py" not in imported
+    rows = {(p["kind"], p["name"], p["scope"], p["dcc"]): p for p in found["plugins"]}
+    assert rows[("validator", "naming", "studio", "*")]["replaced_by"] == "project"
+    assert rows[("validator", "naming", "project", "*")]["dccs"] == dccs
+    assert rows[("validator", "naming", "project", "maya")]["dccs"] == ["maya"]
+    assert rows[("hook", "approved", "project", "*")]["dccs"] == dccs
+    errors = {Path(e["source"]).name: e for e in found["errors"]}
+    assert errors["broken.py"]["dccs"] == dccs and errors["planted.py"]["dccs"] == dccs
+    assert errors["planted.py"]["origin"] == "approval"
+    assert errors["maya_only.py"]["dccs"] == ["maya"]
+    # Nothing outlives one overview: a file changed since is read again.
+    new_plugin("validator", "naming", folder=project, label="Renamed", force=True)
+    again = plugin_overview(dccs=dccs, folders=folders, entry_points=False)
+    (row,) = [
+        p
+        for p in again["plugins"]
+        if p["scope"] == "project" and p["dcc"] == "*" and p["name"] == "naming"
+    ]
+    assert (
+        row["label"] == "Renamed"
+        and row["sha256"] != rows[("validator", "naming", "project", "*")]["sha256"]
+    )
+    assert imported["show/.tik/plugins/naming.py"] == 2
 
 
 def test_tik_plugins_list(tmp_path, monkeypatch, capsys):

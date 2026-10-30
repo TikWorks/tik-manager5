@@ -19,7 +19,7 @@ from typing import Any
 from tik_manager5.core.annotations import annotation_actor
 from tik_manager5.core.records import Record
 
-__all__ = ["history"]
+__all__ = ["causal_order", "history", "newest_first"]
 
 
 def _name(rights, principal_id: str, names: dict[str, str] | None = None) -> str:
@@ -37,7 +37,7 @@ def _actor(record: Record) -> str:
     return annotation_actor(record.created_by, record.host, None)[0]
 
 
-def _ordered(annotations: list[Record]) -> list[tuple[Record, bool]]:
+def causal_order(annotations: list[Record]) -> list[tuple[Record, bool]]:
     """Causal order: within an actor by its own clock, across actors by ``supersedes``.
     Each with whether something else is concurrent with it."""
     by_actor: dict[str, list[Record]] = {}
@@ -56,37 +56,51 @@ def _ordered(annotations: list[Record]) -> list[tuple[Record, bool]]:
         for older in record.body.get("supersedes") or ():
             if older in after:
                 after[record.id].add(str(older))
-    # x is concurrent with y when neither comes (transitively) after the other.
+    # x is concurrent with y when neither comes (transitively) after the other. Depth
+    # first with an explicit stack: one actor's chain of writes can be thousands long.
     ancestors: dict[str, set[str]] = {}
-
-    def ancestors_of(rid: str, trail: frozenset = frozenset()) -> set[str]:
-        if rid in ancestors:
-            return ancestors[rid]
-        found: set[str] = set()
-        for dep in after[rid]:
-            if dep in trail:
-                continue  # a cycle (a hand-written record)
-            found.add(dep)
-            found |= ancestors_of(dep, trail | {rid})
-        ancestors[rid] = found
-        return found
+    for root in after:
+        if root in ancestors:
+            continue
+        stack = [(root, iter(after[root]), set())]
+        on_stack = {root}
+        while stack:
+            rid, deps, reached = stack[-1]
+            for dep in deps:
+                if dep in on_stack:
+                    continue  # a cycle (a hand-written record)
+                reached.add(dep)
+                if dep in ancestors:
+                    reached |= ancestors[dep]
+                    continue
+                stack.append((dep, iter(after[dep]), set()))
+                on_stack.add(dep)
+                break
+            else:
+                stack.pop()
+                on_stack.discard(rid)
+                ancestors[rid] = reached
+                if stack:
+                    stack[-1][2].update(reached)
 
     ids = list(after)
-    for rid in ids:
-        ancestors_of(rid)
     field_of = {r.id: r.body.get("field") for r in annotations}
     # Only changes of the same field compete; other fields' writes are simply unordered.
+    same_field: dict[Any, list[str]] = {}
+    for rid in ids:
+        same_field.setdefault(field_of[rid], []).append(rid)
     concurrent = {
         rid: any(
-            other != rid
-            and field_of[other] == field_of[rid]
-            and other not in ancestors[rid]
-            and rid not in ancestors[other]
-            for other in ids
+            other != rid and other not in ancestors[rid] and rid not in ancestors[other]
+            for other in same_field[field_of[rid]]
         )
         for rid in ids
     }
     waiting = {rid: set(deps) for rid, deps in after.items()}
+    dependents: dict[str, list[str]] = {rid: [] for rid in after}
+    for rid, deps in after.items():
+        for dep in deps:
+            dependents[dep].append(rid)
     heap = [position[rid] + (rid,) for rid, deps in waiting.items() if not deps]
     heapq.heapify(heap)
     found = {r.id: r for r in annotations}
@@ -96,7 +110,8 @@ def _ordered(annotations: list[Record]) -> list[tuple[Record, bool]]:
         _actor_name, _i, rid = heapq.heappop(heap)
         done.add(rid)
         out.append((found[rid], concurrent[rid]))
-        for other, deps in waiting.items():
+        for other in dependents[rid]:
+            deps = waiting[other]
             if rid in deps:
                 deps.discard(rid)
                 if not deps and other not in done:
@@ -104,6 +119,17 @@ def _ordered(annotations: list[Record]) -> list[tuple[Record, bool]]:
     # A cycle (a hand-written record) cannot hide anything: the rest follow by actor.
     rest = sorted((r for r in annotations if r.id not in done), key=lambda r: position[r.id])
     out.extend((r, True) for r in rest)
+    return out
+
+
+def newest_first(index, target_id: str, field: str) -> list[Record]:
+    """Every annotation of ``field`` on the target, causally newest first and the one that
+    resolves (``index.current``) at the front. Never by clock across machines."""
+    annotations = list(index.annotations(target_id, field))
+    out = [record for record, _concurrent in reversed(causal_order(annotations))]
+    winner = index.current(target_id, field)
+    if winner is not None:
+        out.sort(key=lambda record: record.id != winner.id)  # stable: the rest keep order
     return out
 
 
@@ -151,7 +177,7 @@ def history(engine, record_id: str) -> list[dict[str, Any]]:
             "concurrent": False,
         }
     ]
-    for annotation, concurrent in _ordered(annotations):
+    for annotation, concurrent in causal_order(annotations):
         field = str(annotation.body.get("field", ""))
         entries.append(
             {

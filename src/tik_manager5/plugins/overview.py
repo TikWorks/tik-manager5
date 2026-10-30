@@ -88,12 +88,17 @@ def _description(cls: type) -> str:
 
 def _scope_of(source: str, folders: Sequence[PluginFolder]) -> str:
     """The scope of the folder ``source`` (a file path, maybe ``path::Class``) is in."""
-    path = os.path.normcase(os.path.abspath(source.split("::", 1)[0]))
+    raw = source.split("::", 1)[0]
+    # An import error names the resolved path, an approval error the folder's: a folder
+    # reached through a symlink or a mapped drive matches either way.
+    paths = {os.path.normcase(f(raw)) for f in (os.path.abspath, os.path.realpath)}
     best = ("", -1)
     for folder in folders:
-        base = os.path.normcase(os.path.abspath(str(folder.path)))
-        if (path == base or path.startswith(base + os.sep)) and len(base) > best[1]:
-            best = (folder.scope, len(base))
+        for f in (os.path.abspath, os.path.realpath):
+            base = os.path.normcase(f(str(folder.path)))
+            inside = any(p == base or p.startswith(base + os.sep) for p in paths)
+            if inside and len(base) > best[1]:
+                best = (folder.scope, len(base))
     return best[0] or ("package" if "=" in source else "")
 
 
@@ -122,9 +127,15 @@ def plugin_overview(
     folders = list(folders)
     plugins: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     errors: dict[str, dict[str, Any]] = {}
+    # Entry points and each folder's own files are the same in every DCC: loaded (read,
+    # hashed, imported) once here, then replayed into each DCC's registry in load order.
+    packages = PluginRegistry()
+    package_infos = packages.load_entry_points() if entry_points else []
+    root_cache: dict = {}
     for dcc in dccs:
         registry = PluginRegistry()
-        load_plugins(registry, dcc, folders=folders, entry_points=entry_points)
+        registry._replay(packages, package_infos)
+        load_plugins(registry, dcc, folders=folders, entry_points=False, root_cache=root_cache)
         winners = {info.key: info for info in registry.plugins()}
         loaded = [info for info in registry.plugins(dcc=dcc)]
         loaded += [old for old, _ in registry.shadowed if old.runs_in(dcc)]
@@ -169,8 +180,6 @@ def plugin_overview(
             if winner is not None and winner.plugin is not info.plugin:
                 entry["replaced_by"] = winner.scope or winner.source
         for error in registry.errors:
-            if error.message == "plugin directory does not exist":
-                continue
             entry = errors.get(error.source)
             if entry is None:
                 entry = errors[error.source] = {

@@ -8,19 +8,22 @@ gives a transform's shapes unique names (TM4 renamed them all to the same name).
 
 from __future__ import annotations
 
-import re
-
 from tik_bridge.plugins.maya import _checks
 from tik_bridge.plugins.maya._maya import cmds, unique_name
 from tik_manager5.plugins import ValidationResult, Validator
 
 
 def _expected(shape: str) -> str:
-    return _checks.short(_checks.parent_of(shape)) + "Shape"
+    return _checks.short(_checks.parent_path(shape)) + "Shape"
 
 
 def _well_named(shape: str) -> bool:
-    return re.match(r"^%s\d*$" % re.escape(_expected(shape)), _checks.short(shape)) is not None
+    # The expected name plus optional digits; a string test, not a regex compiled per
+    # transform (this runs after every save). isdecimal matches what \d matches.
+    name, expected = _checks.short(shape), _expected(shape)
+    return name.startswith(expected) and (
+        len(name) == len(expected) or name[len(expected) :].isdecimal()
+    )
 
 
 class ShapeNames(Validator):
@@ -31,9 +34,8 @@ class ShapeNames(Validator):
     ignorable = False
 
     def _shapes(self):
-        c = cmds()
-        found = _checks.own(c.ls(shapes=True, long=True) or [])
-        return [s for s in found if not c.getAttr(s + ".intermediateObject")]
+        # noIntermediate in the ls call, not a getAttr per shape (runs after every save).
+        return _checks.own(cmds().ls(shapes=True, long=True, noIntermediate=True) or [])
 
     def check(self, context):
         bad = [s for s in self._shapes() if not _well_named(s)]
@@ -53,4 +55,4 @@ class ShapeNames(Validator):
         return self.check(context)
 
     def select(self, context, result):
-        _checks.select([_checks.parent_of(s) for s in result.items])
+        _checks.select([_checks.parent_path(s) for s in result.items])

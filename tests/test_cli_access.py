@@ -34,6 +34,13 @@ def test_roles_grants_mode_and_recovery(tmp_path, capsys, monkeypatch):
         capsys, "access", "grant", "anil", "lead", "--project", root, "--at", "Shots/SQ010"
     )
     assert code == 0, out
+    # --at without --project must not fall back to a studio-wide grant or revoke
+    for argv in (("grant", "anil", "admin"), ("revoke", "anil")):
+        code, _, err = _run(capsys, "access", *argv, "--at", "Shots/SQ010")
+        assert code == 1 and "--at needs --project" in err
+    code, out, _ = _run(capsys, "access", "show", "--json")
+    anils = [g for g in json.loads(out)["grants"] if g["name"] == "Anil"]
+    assert anils and all(g["where"] != "Studio" for g in anils), anils
     login["login"] = "anil"
     code, out, _ = _run(
         capsys, "access", "can", "create_task", "--project", root, "--at", "Shots/SQ010"

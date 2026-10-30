@@ -100,7 +100,13 @@ def license_suffix(commercial: str) -> str:
 def _objects() -> List[Any]:
     root = hou().node("/obj")
     found = root.allSubChildren(recurse_in_locked_nodes=False) if root is not None else []
-    return [n for n in found if not n.name().startswith(EXPORT_PREFIX)]
+    # Objects only (also inside subnets): never the SOPs inside a geometry object,
+    # which a pattern like /obj/hero* would match too.
+    return [
+        n
+        for n in found
+        if not n.name().startswith(EXPORT_PREFIX) and n.type().category().name() == "Object"
+    ]
 
 
 def export_objects(values: Mapping[str, Any]) -> List[Any]:

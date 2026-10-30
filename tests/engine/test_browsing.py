@@ -6,6 +6,7 @@ from __future__ import annotations
 import pytest
 
 from tik_manager5.engine.errors import BatchRefused
+from tik_manager5.engine.task_kinds import task_kinds
 
 
 def test_one_task_under_many_subprojects_is_one_checked_batch(engine):
@@ -53,7 +54,7 @@ def test_task_kinds_come_from_mode_metadata_or_the_nearest_typed_subproject(engi
         "misc": engine.create_task(misc.id, "notes"),
     }
     engine.set_metadata(tasks["misc"].id, "mode", "shot")  # a task's own mode wins
-    kinds = engine.task_kinds()
+    kinds = task_kinds(engine.index)
     assert {k: kinds[t.id] for k, t in tasks.items()} == {
         "root": "global",
         "hero": "asset",

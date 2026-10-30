@@ -5,6 +5,7 @@ governable."""
 
 from __future__ import annotations
 
+import dataclasses
 import time
 
 import pytest
@@ -12,7 +13,9 @@ import pytest
 from tik_manager5.cli import main
 from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.engine import Engine, Principal
+from tik_manager5.engine import grants as grants_module
 from tik_manager5.engine import identity as identity_module
+from tik_manager5.engine.auth import expand
 from tik_manager5.engine.grants import Grants
 from tik_manager5.engine.identity import apply
 from tik_manager5.engine.people import People
@@ -186,6 +189,53 @@ def test_a_forged_assignment_gives_no_admin_right(world, login):
         ann.create_category(world["hero"].id, "Forged")
 
 
+def test_a_forged_role_definition_gives_no_admin_right(world, login):
+    from tik_manager5.core.records import Record
+    from tik_manager5.core.settings import field_for
+    from tik_manager5.engine.grants import Rights
+
+    ann = _as(world, login, "ann")
+    forged = Record.new(
+        "annotation",
+        world["project"].id,
+        world["ids"]["ann"],
+        {
+            "field": field_for("roles", "artist"),
+            "value": {"label": "Artist", "capabilities": ["configure"]},
+        },
+    )
+    ann.ctx.write(forged)  # the project store is writable, so this is no studio role
+    ann.refresh()
+    caps = Rights(world["studio"], ann).capabilities(ann.principal, world["hero"].id)
+    assert "manage_access" not in caps
+    assert "delete_nonempty" not in caps
+    with pytest.raises(PermissionDenied):
+        ann.delete(world["hero"].id)
+    with pytest.raises(PermissionDenied):
+        ann.create_category(world["hero"].id, "Forged")
+    # The resolved settings say so too: the project's role does not apply here.
+    item = ann.settings().item("roles", "artist")
+    assert item.scopes["project"]["capabilities"] == ["configure"]
+    assert item.ignored == ("project",)
+    assert (item.source, item.value) == ("default", None)
+
+
+def test_a_studio_projects_roles_resolve_from_the_studio_only(world, login):
+    from tik_manager5.core.settings import field_for
+
+    owner = _as(world, login, "arda")
+    world["studio"].set("roles", "supervisor", {"label": "Sup", "capabilities": ["promote"]})
+    owner.annotate(
+        world["project"].id,
+        field_for("roles", "supervisor"),
+        {"label": "Sup", "capabilities": ["configure"]},
+    )
+    item = owner.settings().item("roles", "supervisor")
+    assert (item.source, item.value["capabilities"]) == ("studio", ["promote"])
+    assert item.ignored == ("project",)
+    assert owner.settings().to_dict()["items"][-1]["ignored"] == []
+
+
 def test_the_rules_that_keep_a_studio_governable(world, login):
     studio = world["studio"]
     ids = world["ids"]
@@ -308,3 +358,90 @@ def test_promote_needs_supervisor_and_is_attributed(world, login):
     lee.promote_publish_version(world["published"].id, reason="dailies")
     history = lee.index.current(world["published"].parent_id, "promoted")
     assert history.created_by == world["ids"]["lee"]
+
+
+def test_holders_and_refusals_match_each_persons_capabilities(world, login):
+    owner = _as(world, login, "arda")
+    shots = owner.create_subproject(world["project"].id, "Shots", "sequence")
+    Grants(world["studio"]).set_role(
+        world["ids"]["ann"], "lead", scope_id=shots.id, project_engine=owner
+    )
+    rights = Grants(world["studio"]).rights(owner)
+    everyone = People(world["studio"]).list(include_inactive=False)
+    for target in (None, world["hero"].id, shots.id):
+        for capability in ("create_task", "delete_version", "manage_access"):
+            # holders reads the roles and the studio once for everyone: the same answer
+            # as asking each person in turn.
+            expected = [
+                p.name for p in everyone if capability in rights.capabilities(p.principal(), target)
+            ]
+            assert rights.holders(capability, target) == expected
+            refusal = rights.refusal(Principal("obi"), capability, target)
+            assert refusal.holders == expected
+            assert refusal.granters == rights.holders("manage_access", target)
+    # A person found by a login, case-insensitively, through one alias map.
+    ann = rights.person_for(world["ids"]["ann"])
+    assert rights.person_for("ANN") == ann and rights.person_for("lee").name == "Lee"
+    assert rights.person_for("nobody") is None
+
+
+def test_preview_losses_reads_everyone_once_with_the_same_answer(world, login, monkeypatch):
+    owner = _as(world, login, "arda")
+    shots = owner.create_subproject(world["project"].id, "Shots", "sequence")
+    ids = world["ids"]
+    Grants(world["studio"]).set_role(ids["ann"], "lead", scope_id=shots.id, project_engine=owner)
+    owner.assign([world["hero"].id], [ids["obi"], ids["lee"]])
+    owner.unassign([world["hero"].id], [ids["lee"]])
+    project_id = world["project"].id
+    rights = Grants(world["studio"]).rights(owner)
+    everyone = People(world["studio"]).list(include_inactive=False)
+    write = set(grants_module._WRITE_CAPABILITIES)
+
+    def reference(current, mode, roles):
+        # Each person in turn, through capabilities: the answer before the shared read.
+        out = []
+        for person in everyone:
+            principal = person.principal()
+            before = write if current == "open" else set(rights.capabilities(principal, project_id))
+            new_mode = mode or current
+            if new_mode == "open":
+                after = write
+            elif new_mode == "enforced":
+                after = set()
+            else:
+                with monkeypatch.context() as m:
+                    if roles is not None:
+                        m.setattr(rights, "roles", lambda: roles)
+                    after = set(rights.capabilities(principal, project_id))
+            lost = sorted((before - after) & write)
+            if lost:
+                out.append({"id": person.id, "name": person.name, "lost": lost})
+        return out
+
+    narrowed = dict(rights.roles())
+    narrowed["artist"] = dataclasses.replace(narrowed["artist"], capabilities=expand(["read_meta"]))
+    scans = []
+    real_records = owner.index.records
+    monkeypatch.setattr(
+        owner.index, "records", lambda kind=None: scans.append(kind) or real_records(kind)
+    )
+    for current in ("guardrails", "open"):
+        monkeypatch.setattr(rights, "mode", lambda current=current: current)
+        for mode in (None, "open", "guardrails", "enforced"):
+            expected = reference(current, mode, None)
+            scans.clear()
+            assert grants_module.preview_losses(rights, mode=mode) == expected
+            # One pass over the assignments and the grants, however many people.
+            assert scans.count("assignment") == 1 and scans.count("grant") == 1
+        expected = reference(current, None, narrowed)
+        losses = grants_module.preview_losses(rights, role="artist", capabilities=["read_meta"])
+        assert losses == expected
+        if current == "guardrails":  # narrowing the artist role costs Ann something
+            assert any(row["id"] == ids["ann"] for row in losses)
+    # The assignment on Hero counts through the shared read as it does per person.
+    rights = Grants(world["studio"]).rights(owner)
+    hero = world["hero"].id
+    for capability in ("write_work_versions", "submit"):
+        assert rights.holders(capability, hero) == [
+            p.name for p in everyone if capability in rights.capabilities(p.principal(), hero)
+        ]

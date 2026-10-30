@@ -382,12 +382,13 @@ def run_link(args: argparse.Namespace) -> int:
         port = open_tracker(args.tracker, args.url)
         port.connect()
         wanted = args.project.strip()
-        found = [p for p in port.projects() if wanted in (p.id, p.name)]
+        projects = port.projects()
+        found = [p for p in projects if wanted in (p.id, p.name)]
         if not found:
-            folded = [p for p in port.projects() if p.name.casefold() == wanted.casefold()]
+            folded = [p for p in projects if p.name.casefold() == wanted.casefold()]
             found = folded
         if len(found) != 1:
-            names = ", ".join(p.name for p in port.projects()) or "none"
+            names = ", ".join(p.name for p in projects) or "none"
             what = "several projects match" if found else "no project matches"
             raise CommandError(f"{label}: {what} {wanted!r} (projects: {names})")
         status_name = pick_status(port, args.status)

@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from tik_manager5.core.settings import category_names
 from tik_manager5.plugins.ingest import bundle_extensions, rank_ingestors
 from tik_manager5_hub.api import HubError
 from tik_manager5_hub.dccs import (
@@ -264,7 +265,7 @@ def _presets(
     kind (asset or shot) and those for any task come ticked; the other kind's are offered
     unticked. Without definitions, TM4's defaults.
     """
-    kind = "shot" if (subproject_type or "") in SHOT_TYPES else "asset"
+    kind = "shot" if str(subproject_type or "").strip().lower() in SHOT_TYPES else "asset"
     if categories is None:
         if kind == "shot":
             return [*SHOT_CATEGORIES, *ASSET_CATEGORIES], [
@@ -274,13 +275,8 @@ def _presets(
                 "Comp",
             ]
         return [*ASSET_CATEGORIES, *SHOT_CATEGORIES], ["Model", "Rig", "LookDev"]
-    live = [
-        (name, (value or {}).get("type", ""))
-        for name, value in categories.items()
-        if isinstance(value, dict) and not value.get("archived")
-    ]
-    ticked = [name for name, t in live if t in (kind, "")]
-    rest = [name for name, t in live if t not in (kind, "")]
+    ticked = category_names(categories, kind=kind)
+    rest = [name for name in category_names(categories) if name not in ticked]
     return [*ticked, *rest], ticked
 
 
@@ -310,7 +306,7 @@ class StructureActions:
         tree.delete_node.connect(self.delete_node)
         tree.restore_node.connect(self.restore_node)
         tree.omit_node.connect(lambda node: self.omit_record(node, "task"))
-        tree.revive_node.connect(lambda node: self.revive_record(node, "task"))
+        tree.revive_node.connect(lambda node: self.revive_record(node))
         tree.open_in_tracker.connect(lambda node, name: self.open_in_tracker(node["id"], name))
 
     def _where(self: MainWindow, node: dict[str, Any] | None) -> str:
@@ -347,7 +343,7 @@ class StructureActions:
         line.addWidget(toggle)
         line.addStretch(1)
         dialog.body.addLayout(line)
-        editor = MetadataEditor(self.api, parent["id"], "subproject")
+        editor = MetadataEditor(self.api, parent["id"])
         editor.inherit_only = True
         editor.hide()
         editor.changed.connect(dialog.recheck)
@@ -370,7 +366,6 @@ class StructureActions:
             dialog.adjustSize()
 
         toggle.toggled.connect(show_metadata)
-        dialog.show_metadata = show_metadata
         dialog.validate = lambda d: editor.problem_text() if state["loaded"] else ""
 
         def apply(d):
@@ -396,7 +391,6 @@ class StructureActions:
         dialog.apply = apply
         if dialog.exec() == QDialog.DialogCode.Accepted:
             created = dialog.result_value or {}
-            self.tree_panel.set_nodes(self.nodes)
             self.reload_and_select(created.get("id"))
             self.set_status(f"Created subproject {dialog.value('name').strip()}")
 
@@ -785,7 +779,7 @@ class StructureActions:
         self.set_status(f"Omitted {label}")
         return True
 
-    def revive_record(self: MainWindow, target: dict[str, Any], kind: str, label: str = "") -> bool:
+    def revive_record(self: MainWindow, target: dict[str, Any], label: str = "") -> bool:
         label = label or str(target.get("label", ""))
         try:
             self.api.call("records.revive", record_id=target["id"])
@@ -999,6 +993,7 @@ class VersionActions:
             items, start, lambda item: self.thumbnail_caption(item["version"]), parent=self
         )
         box.exec()
+        box.deleteLater()  # freed on the next event-loop pass; nothing keeps a closed lightbox
         return box
 
     def thumbnail_folder(self: MainWindow) -> str:
@@ -1144,15 +1139,13 @@ class VersionActions:
         if self.works_panel.tab == WorksPanel.PUBLISH and work.get("publish_id"):
             target = {"id": work["publish_id"]}
             if work.get("publish_omitted"):
-                menu.addAction(
-                    "Revive Publish", lambda: self.revive_record(target, "publish", label)
-                )
+                menu.addAction("Revive Publish", lambda: self.revive_record(target, label))
             else:
                 menu.addAction(
                     "Omit Publish...", lambda: self.omit_record(target, "publish", label)
                 )
         elif work.get("status") == "omitted":
-            menu.addAction("Revive Work", lambda: self.revive_record(work, "work"))
+            menu.addAction("Revive Work", lambda: self.revive_record(work))
         else:
             menu.addAction("Omit Work...", lambda: self.omit_record(work, "work"))
 
@@ -2073,6 +2066,7 @@ class DccActions:
             )
         self._add_plan_card(dialog)
         dcc = str((self.api.dcc or {}).get("name") or "")
+        cache = self._plan_cache(dialog)
 
         def validate(d):
             category_id = chosen()
@@ -2083,16 +2077,24 @@ class DccActions:
             if typed.strip() and name_problem(typed, "work name"):
                 self._show_plan(d, None)
                 return ""  # the name's own problem shows under it
+            name = d.value("name").strip()
+            fmt = d.value("format") or default or None
+            key = (category_id, name, fmt)
+            if cache.get("key") == key:
+                return self._show_plan(d, cache["plan"])
+            cache.clear()
             try:
                 plan = self.api.call(
                     "work_versions.plan_new",
                     category_id=category_id,
-                    name=d.value("name").strip(),
+                    name=name,
                     dcc=dcc,
-                    file_format=d.value("format") or default or None,
+                    file_format=fmt,
                 )
             except HubError as exc:
                 return self._show_plan(d, {"ok": False, "problem": exc.message})
+            if plan.get("ok"):
+                cache.update(key=key, plan=plan)
             return self._show_plan(d, plan)
 
         dialog.validate = validate
@@ -2111,20 +2113,36 @@ class DccActions:
 
     def _plan_next(self: MainWindow, dialog: FormDialog, work_id: str | None, default: str):
         """Show the next work version of ``work_id`` in the dialog as it changes."""
+        cache = self._plan_cache(dialog)
 
         def validate(d) -> str:
             if not work_id:
                 return ""
             fmt = d.value("format") if "format" in d.fields else default
+            key = (work_id, fmt or default or None)
+            if cache.get("key") == key:
+                return self._show_plan(d, cache["plan"])
+            cache.clear()
             try:
-                plan = self.api.call(
-                    "work_versions.plan_next", work_id=work_id, file_format=fmt or default or None
-                )
+                plan = self.api.call("work_versions.plan_next", work_id=work_id, file_format=key[1])
             except HubError as exc:
                 return self._show_plan(d, {"ok": False, "problem": exc.message})
+            if plan.get("ok"):
+                cache.update(key=key, plan=plan)
             return self._show_plan(d, plan)
 
         dialog.validate = validate
+
+    def _plan_cache(self: MainWindow, dialog: FormDialog) -> dict[str, Any]:
+        """Where a dialog keeps its last dry-run plan, so typing notes asks the sidecar
+        nothing (the plan never depends on them). It empties when OK is pressed and when a
+        problem shows, so the check before saving, and the one after a failed save, plan
+        afresh with what other machines claimed meanwhile. A failed plan is never kept: its
+        problem disables OK, so only the next keystroke can ask again (say after a restore)."""
+        cache: dict[str, Any] = {}
+        dialog.ok_button.pressed.connect(cache.clear)
+        dialog.problem_shown.connect(lambda _text: cache.clear())
+        return cache
 
     def increment_version(self: MainWindow) -> None:
         ctx = (self.dcc_state or {}).get("context")
@@ -2249,8 +2267,13 @@ class DccActions:
             size = _resolution(d.value("resolution"))
             return start, end, size
 
+        # The cameras as last validated, read on the UI thread: ``apply`` runs on a worker
+        # and must not touch the list widget (locked while it runs).
+        picked: list[str] = []
+
         def validate(d):
-            if cameras.listed and not cameras.chosen():
+            picked[:] = cameras.chosen()
+            if cameras.listed and not picked:
                 return "Pick at least one camera."
             start, end, size = read(d)
             if start is None or end is None:
@@ -2268,7 +2291,7 @@ class DccActions:
             return _ok(
                 self.api.call(
                     "dcc.create_preview",
-                    cameras=cameras.chosen() or None,
+                    cameras=list(picked) or None,
                     start_frame=start,
                     end_frame=end,
                     resolution=list(size) if size else None,
@@ -2601,7 +2624,7 @@ class DccActions:
             params["follow"] = follow
         self.background.run(lambda: _ok(self.api.call(f"dcc.{mode}", **params)), done, failed)
 
-    def show_dependencies(self: MainWindow, version: dict[str, Any], start: str = "") -> None:
+    def show_dependencies(self: MainWindow, version: dict[str, Any]) -> None:
         """What ``version`` used and who uses its work's publish (TM5-30). A publish
         version opens on "Used by", a work version on "Uses"."""
         from tik_manager5_hub.views.dependencies_dialog import DependenciesDialog
@@ -2611,11 +2634,10 @@ class DccActions:
         def go_to(node: dict[str, Any]) -> None:
             self.reveal(node["category_id"], node["work_id"])
 
-        start = start or ("down" if version.get("kind") == "publish_version" else "up")
+        start = "down" if version.get("kind") == "publish_version" else "up"
         dialog = DependenciesDialog(
             self.api, self.background, work, version, go_to, start=start, parent=self
         )
-        self.dependencies_dialog = dialog
         dialog.exec()
 
     def ingest_pieces(self: MainWindow, version: dict[str, Any], element: dict[str, Any]) -> None:

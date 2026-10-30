@@ -35,7 +35,9 @@ remembered. A login with a password is renewed once the same way.
 
 from __future__ import annotations
 
+import http.client
 import json
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -68,6 +70,9 @@ __all__ = ["KitsuTracker", "METADATA_PAIRING"]
 METADATA_PAIRING = {"frame_in": "start_frame", "frame_out": "end_frame", "fps": "fps"}
 
 DEFAULT_TIMEOUT = 15.0
+
+#: How old (seconds) the kept persons list may be before an unknown email reads it again.
+PERSONS_FRESH = 60.0
 
 Opener = Callable[..., Any]
 
@@ -102,7 +107,13 @@ class KitsuTracker:
         #: Called with ``session()`` whenever the tokens change (sign-in, renewal).
         self.on_session: Callable[[dict[str, str]], None] | None = None
         self._user: TrackerUser | None = None
+        #: A remembered session was checked with the server once (``connect``); later
+        #: requests still find out if it ends.
+        self._verified = False
+        self._status_rows: list[dict[str, Any]] | None = None
         self._status_names: dict[str, str] | None = None
+        self._persons: dict[str, str] | None = None
+        self._persons_at = 0.0
 
     # Transport ------------------------------------------------------------------------
     def _request(
@@ -169,7 +180,7 @@ class KitsuTracker:
                     f"Kitsu at {self.url} failed ({exc.code}: {detail}); try again later"
                 ) from None
             raise _Refused(f"Kitsu refused {method} {path} ({exc.code}: {detail})") from None
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+        except (OSError, http.client.HTTPException) as exc:
             reason = getattr(exc, "reason", exc)
             raise TrackerUnavailable(
                 f"Could not reach Kitsu at {self.url}: {reason}. Check the address and that "
@@ -272,12 +283,13 @@ class KitsuTracker:
         resumed = bool(self.credentials.token or self.credentials.refresh_token)
         if not self._token or (self.credentials.token and self._token == self.credentials.token):
             self._login()
-        if self._user is None or resumed:
+        if self._user is None or (resumed and not self._verified):
             answer = self._request("GET", "auth/authenticated")
             user = answer.get("user") if isinstance(answer, dict) else None
             if not isinstance(answer, dict) or not answer.get("authenticated") or not user:
                 raise TrackerAuthError(f"Kitsu at {self.url} did not accept the token")
             self._user = _user(user)
+            self._verified = True
         return self._user
 
     def entity_url(
@@ -379,44 +391,56 @@ class KitsuTracker:
         tasks.sort(key=lambda t: (t.entity_id, t.order, t.name.casefold(), t.id))
         return TrackerSnapshot(project, tuple(entities), tuple(tasks))
 
+    def _task_statuses(self, refresh: bool = False) -> list[dict[str, Any]]:
+        """``data/task-status``, read once per adapter (and again on ``refresh``)."""
+        if refresh or self._status_rows is None:
+            self._status_rows = self._get_list("data/task-status")
+            self._status_names = None
+        return self._status_rows
+
+    def _find_status(self, wanted: str, key: str, artist: bool) -> str | None:
+        """``key`` of the status whose name or short name is ``wanted``. A miss on the
+        statuses read earlier reads them again, in case Kitsu has a new one."""
+        cached = self._status_rows is not None
+        for refresh in (False, True) if cached else (False,):
+            for status in self._task_statuses(refresh):
+                names = {
+                    str(status.get("name") or "").casefold(),
+                    str(status.get("short_name") or "").casefold(),
+                }
+                if wanted not in names or not status.get(key):
+                    continue
+                if not artist or status.get("is_artist_allowed", True):
+                    return str(status[key])
+        return None
+
     def _statuses_by_id(self) -> dict[str, str]:
+        rows = self._task_statuses()
         if self._status_names is None:
             self._status_names = {
                 str(s["id"]): str(s.get("name") or s.get("short_name") or "")
-                for s in self._get_list("data/task-status")
+                for s in rows
                 if s.get("id")
             }
         return self._status_names
 
     def statuses(self) -> list[str]:
-        """Status names an artist may set, as TM4's Kitsu publish dialog offers them."""
-        found = self._get_list("data/task-status")
+        """Status names an artist may set, as TM4's Kitsu publish dialog offers them.
+        Always read afresh (a reused adapter lives for minutes, TM5-146)."""
+        found = self._task_statuses(refresh=True)
         return [
             str(s.get("name")) for s in found if s.get("name") and s.get("is_artist_allowed", True)
         ]
 
     def resolve_status(self, text: str) -> str | None:
         """The name of the artist status whose name or short name is ``text``."""
-        wanted = text.strip().casefold()
-        for status in self._get_list("data/task-status"):
-            names = {
-                str(status.get("name") or "").casefold(),
-                str(status.get("short_name") or "").casefold(),
-            }
-            if wanted in names and status.get("name") and status.get("is_artist_allowed", True):
-                return str(status["name"])
-        return None
+        return self._find_status(text.strip().casefold(), "name", artist=True)
 
     def _status_id(self, name: str) -> str:
-        wanted = name.strip().casefold()
-        for status in self._get_list("data/task-status"):
-            names = {
-                str(status.get("name") or "").casefold(),
-                str(status.get("short_name") or "").casefold(),
-            }
-            if wanted in names and status.get("id"):
-                return str(status["id"])
-        raise TrackerError(f"Kitsu has no task status {name!r}")
+        found = self._find_status(name.strip().casefold(), "id", artist=False)
+        if found is None:
+            raise TrackerError(f"Kitsu has no task status {name!r}")
+        return found
 
     def post_publish(
         self,
@@ -448,18 +472,28 @@ class KitsuTracker:
         return PostedComment(str(comment["id"]), task_id, status_name)
 
     def person_id(self, email: str) -> str:
-        """The Kitsu person with this email, or ""."""
+        """The Kitsu person with this email, or "". ``data/persons`` is read once and
+        kept; an email not in it reads it again when it is ``PERSONS_FRESH`` seconds old."""
         wanted = email.strip().casefold()
         if not wanted:
             return ""
         try:
-            persons = self._get_list("data/persons")
+            persons = self._persons_by_email()
+            if wanted not in persons and time.monotonic() - self._persons_at >= PERSONS_FRESH:
+                persons = self._persons_by_email(refresh=True)
         except (TrackerNotFound, _Refused):
             return ""
-        for person in persons:
-            if str(person.get("email") or "").strip().casefold() == wanted and person.get("id"):
-                return str(person["id"])
-        return ""
+        return persons.get(wanted, "")
+
+    def _persons_by_email(self, refresh: bool = False) -> dict[str, str]:
+        if self._persons is None or refresh:
+            found: dict[str, str] = {}
+            for person in self._get_list("data/persons"):
+                key = str(person.get("email") or "").strip().casefold()
+                if key and person.get("id"):
+                    found.setdefault(key, str(person["id"]))
+            self._persons, self._persons_at = found, time.monotonic()
+        return self._persons
 
     def attach_media(
         self,
@@ -501,7 +535,7 @@ class KitsuTracker:
 def _error_text(exc: urllib.error.HTTPError) -> str:
     try:
         body = json.loads(exc.read().decode("utf-8"))
-    except (ValueError, OSError, UnicodeDecodeError):
+    except (ValueError, OSError, UnicodeDecodeError, http.client.HTTPException):
         body = None
     if isinstance(body, dict):
         message = body.get("message") or body.get("error")

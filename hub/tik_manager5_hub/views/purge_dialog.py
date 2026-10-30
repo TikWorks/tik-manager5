@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -70,6 +70,13 @@ class PurgeDialog(QDialog):
         self.older_than.setRange(0, 3650)
         self.older_than.setSuffix(" days ago")
         self.older_than.setSpecialValueText("any time")
+        # A plan stats every deleted version's files, so typed digits and held arrows
+        # settle first: one plan for the value the owner stops on.
+        self.older_than.setKeyboardTracking(False)
+        self._reload = QTimer(self)
+        self._reload.setSingleShot(True)
+        self._reload.setInterval(400)
+        self._reload.timeout.connect(self.load)
         row.addWidget(self.older_than)
         row.addStretch(1)
         outer.addLayout(row)
@@ -102,13 +109,14 @@ class PurgeDialog(QDialog):
         buttons.addWidget(self.purge_button)
         outer.addLayout(buttons)
 
-        self.older_than.valueChanged.connect(lambda _v: self.load())
+        self.older_than.valueChanged.connect(lambda _v: self._reload.start())
         self.list.itemChanged.connect(lambda *_a: self._update_summary())
 
     def days(self) -> int | None:
         return self.older_than.value() or None
 
     def load(self) -> bool:
+        self._reload.stop()
         try:
             found = self.api.call("purge.plan", older_than_days=self.days())
         except HubError as exc:
@@ -163,7 +171,22 @@ class PurgeDialog(QDialog):
         self.problem.setText(text)
         self.problem.setVisible(bool(text))
 
+    def done(self, result: int) -> None:
+        self._reload.stop()  # a closed dialog plans nothing (main_window keeps it alive)
+        super().done(result)
+
     def purge(self) -> bool:
+        # Typed digits are not committed until Enter or focus-out; a click on Purge
+        # need not take focus, so commit them here. A cutoff whose plan has not run yet
+        # is planned and shown, never purged unseen (a new plan ticks every item again).
+        self.older_than.interpretText()
+        if self._reload.isActive():
+            self._reload.stop()
+            if self.load() and self.items:
+                self.summary.setText(
+                    f"{self.summary.text()} The cutoff changed: review the list, then purge."
+                )
+            return False
         chosen = self.checked()
         if not chosen:
             return False
@@ -194,5 +217,12 @@ class PurgeDialog(QDialog):
             f"Purged {_count(len(result['purged']), 'item')}, {human_size(result['freed'])} "
             f"freed.{gone}"
         )
+        failed = result.get("failed") or []
+        if failed:
+            paths = ", ".join(f["path"] for f in failed)
+            self.show_problem(
+                f"{_count(len(failed), 'file')} could not be removed (in use, or outside the "
+                f"project): {paths}. Close what holds them and purge again, or remove them by hand."
+            )
         self.purged.emit()
         return True

@@ -62,10 +62,9 @@ class LocalizationPage(_Page):
         self.dialog = dialog
         self.items = {k: v for (s, k), v in items.items() if s == SECTION}
         self.status: dict[str, Any] = {}
-        self._read_status()
         project = (dialog.resolved.get("where") or {}).get("project") or None
         self.project_id = project.get("id") if project else None
-        policy = self.status.get("effective", {}).get("policy", "")
+        self.policy = ""
 
         grid_holder = QWidget()
         grid = QGridLayout(grid_holder)
@@ -96,7 +95,6 @@ class LocalizationPage(_Page):
 
         folder_row = QHBoxLayout()
         self.folder = QLineEdit()
-        self.folder.setPlaceholderText(str(self.status.get("default_folder") or ""))
         browse = QPushButton("Browse...")
         browse.clicked.connect(self._browse)
         folder_row.addWidget(self.folder, 1)
@@ -145,8 +143,14 @@ class LocalizationPage(_Page):
         set_role(note, "muted")
         self.add(note)
         self.finish()
+        # local.status refreshes the engine and walks every version record: read it on
+        # first show or search, not on every Settings open and Apply.
+        self.fill_later = self._fill
 
-        self.policy = policy
+    def _fill(self) -> None:
+        self._read_status()
+        self.folder.setPlaceholderText(str(self.status.get("default_folder") or ""))
+        self.policy = self.status.get("effective", {}).get("policy", "")
         self._load()
         self.switch.toggled.connect(lambda v: self._stage("enabled", bool(v)))
         self.project_choice.currentIndexChanged.connect(self._project_changed)

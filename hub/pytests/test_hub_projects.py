@@ -43,6 +43,51 @@ def test_set_project_lists_the_projects_root(qtbot, window, settings, project, t
     assert [i.text() for i in _rows(dialog.folders) if not i.isHidden()] == ["other"]
 
 
+def test_picking_a_listed_folder_uses_what_the_listing_found(
+    qtbot, window, settings, project, tmp_path, monkeypatch
+):
+    """The listing already looked for each folder's .tik: picking one does not look again,
+    a bookmark does."""
+    from tik_manager5_hub.views import project_dialog
+
+    shows = _projects_root(project, tmp_path)
+    settings.projects_root = str(shows)
+    dialog = ProjectDialog(settings, lambda p: None, window.background, "", None, lambda p: True)
+    qtbot.addWidget(dialog)
+    rows = lambda: _rows(dialog.folders)  # noqa: E731
+    qtbot.waitUntil(lambda: bool(rows()) and all(i.data(PROJECT_ROLE) is not None for i in rows()))
+    looked = []
+    real = project_dialog.is_project
+    monkeypatch.setattr(project_dialog, "is_project", lambda p: looked.append(p) or real(p))
+    by_name = {i.text(): i for i in rows()}
+    dialog.folders.setCurrentItem(by_name["notes"])
+    assert dialog.adopt_button.isEnabled()
+    dialog.folders.setCurrentItem(by_name["demo"])
+    assert not dialog.adopt_button.isEnabled()
+    assert looked == []
+    dialog.add_bookmark(str(shows / "notes"))
+    mark = next(i for i in _rows(dialog.bookmarks) if i.data(PATH_ROLE) == str(shows / "notes"))
+    dialog.bookmarks.setCurrentItem(mark)
+    assert looked == [str(shows / "notes")] and dialog.adopt_button.isEnabled()
+
+
+def test_a_derived_projects_root_is_listed_not_remembered(
+    qtbot, window, settings, project, tmp_path
+):
+    """No projects root set: the last project's folder is listed, but only a folder the
+    user chooses becomes the projects root (a studio's root still applies later)."""
+    shows = _projects_root(project, tmp_path)
+    settings.projects_root = ""
+    settings.recent_projects = [str(shows / "demo")]
+    dialog = ProjectDialog(settings, lambda p: None, window.background)
+    qtbot.addWidget(dialog)
+    assert dialog.look_in.text() == os.path.normpath(str(shows))
+    qtbot.waitUntil(lambda: dialog.folders.count() > 0)
+    assert settings.projects_root == ""
+    dialog.set_root(str(tmp_path))  # Look in / Browse
+    assert settings.projects_root == os.path.normpath(str(tmp_path))
+
+
 def test_set_project_opens_and_bookmarks(qtbot, window, settings, project, tmp_path):
     shows = _projects_root(project, tmp_path)
     settings.projects_root = str(shows)

@@ -47,6 +47,29 @@ def test_opens_a_project_and_remembers_it(window, project, settings):
     assert top == ["Assets", "Sequences"]
 
 
+def test_a_click_that_also_activates_a_recent_project_opens_it_once(window, project, monkeypatch):
+    """Where a single click activates (KDE), Qt sends itemClicked and itemActivated for the
+    same click: the second must not start a second open of the same project."""
+    root, _info = project
+    jobs = []
+
+    def run(work, done, failed):
+        if work.__qualname__.startswith("MainWindow.open_project."):
+            jobs.append((work, done, failed))
+
+    monkeypatch.setattr(window.background, "run", run)
+    window.start_page.set_recent([str(root)])
+    item = window.start_page.recent.item(0)
+    window.start_page.recent.itemClicked.emit(item)
+    window.start_page.recent.itemActivated.emit(item)
+    assert len(jobs) == 1
+    work, done, _failed = jobs[0]
+    done(work())
+    assert window.project_label.text() == "Demo Show"
+    window.open_project(str(root))  # opening it again later is not blocked
+    assert len(jobs) == 2
+
+
 def test_category_lists_works_and_versions_newest_first(window, project):
     root, info = project
     window.open_project(str(root))
@@ -254,6 +277,37 @@ def test_delete_and_restore_a_subproject(window, project, dialogs):
     window.restore_node(deleted)
     window.settle()
     assert not next(n for n in window.nodes if n["id"] == lantern["id"])["deleted"]
+
+
+def _set_quietly(box, checked):
+    box.blockSignals(True)
+    box.setChecked(checked)
+    box.blockSignals(False)
+
+
+def test_opening_a_project_follows_its_own_show_deleted(window, project, dialogs):
+    """The worker reads the tree under the box as the last project left it; the opened
+    project's saved box decides what is listed, ticked or not."""
+    window.open_project(str(project[0]))
+    window.settle()
+    lantern = _node(window, "subproject", "Lantern")
+    dialogs.answers = [{}]
+    window.delete_node(lantern)
+    window.settle()
+    box = window.tree_panel.show_deleted
+    window.close_project()  # saves the layout: Show deleted unticked
+    _set_quietly(box, True)  # left ticked by another project
+    window.open_project(str(project[0]))
+    window.settle()
+    assert not box.isChecked()
+    assert all(n["id"] != lantern["id"] for n in window.nodes)
+    _set_quietly(box, True)
+    window.close_project()  # saved ticked
+    _set_quietly(box, False)
+    window.open_project(str(project[0]))
+    window.settle()
+    assert box.isChecked()
+    assert next(n for n in window.nodes if n["id"] == lantern["id"])["deleted"]
 
 
 def test_edit_notes_keeps_the_version_selected(window, project, dialogs):
@@ -566,13 +620,161 @@ def test_a_failed_read_shows_the_start_page_with_why(window, project, monkeypatc
 
     root, _info = project
 
-    def broken(_root):
-        raise HubError("the project's events cannot be read", "Corrupt")
+    raw = window.api.raw
 
-    monkeypatch.setattr(window.api, "open_project", broken)
+    def broken(method, **params):
+        if method == "project.open":
+            raise HubError("the project's events cannot be read", "Corrupt")
+        return raw(method, **params)
+
+    monkeypatch.setattr(window.api, "raw", broken)
     monkeypatch.setattr(window, "fail", lambda *a, **k: None)
     window.show_opening(str(root))
     assert window.open_project(str(root))
     window.settle()
     assert window.stack.currentWidget() is window.start_page
     assert "cannot be read" in window.start_page.problem.text()
+
+
+def test_a_slow_open_finishing_after_a_later_one_does_not_take_the_api(
+    window, project, tmp_path, monkeypatch
+):
+    """Found: opening A (slow), then B from the Projects menu, and B finishing first left
+    the window showing B while A's late open closed B's handle and put the api on A."""
+    import shutil
+
+    root_a, _info = project
+    root_b = tmp_path / "other" / "demo"
+    shutil.copytree(root_a, root_b)
+    jobs = []
+    monkeypatch.setattr(
+        window.background, "run", lambda fn, done=None, failed=None: jobs.append((fn, done, failed))
+    )
+    closed = []
+    raw = window.api.raw
+
+    def spying(method, **params):
+        if method == "project.close":
+            closed.append(params["handle"])
+        return raw(method, **params)
+
+    monkeypatch.setattr(window.api, "raw", spying)
+    assert window.open_project(str(root_a))
+    assert window.open_project(str(root_b))
+    (work_a, done_a, _), (work_b, done_b, _) = jobs
+    done_b(work_b())
+    handle_b = window.api.handle
+    assert window.api.project_root == str(root_b)
+    result_a = work_a()
+    done_a(result_a)
+    while len(jobs) > 2:  # the close of A's unadopted handle
+        jobs.pop()[0]()
+    assert window.api.project_root == str(root_b)
+    assert window.api.handle == handle_b
+    assert closed == [result_a[0]["handle"]]
+    assert window.stack.currentIndex() == 1
+
+
+def _spy_handles(api, monkeypatch):
+    """The handles ``api`` was called with, and the ones it closed."""
+    seen, closed = [], []
+    raw = api.raw
+
+    def spying(method, **params):
+        if "handle" in params:
+            seen.append(params["handle"])
+        if method == "project.close":
+            closed.append(params["handle"])
+        return raw(method, **params)
+
+    monkeypatch.setattr(api, "raw", spying)
+    return seen, closed
+
+
+def _swap_while_opening(window, project, monkeypatch, swap):
+    """Open the project, swap the window's api with ``swap`` while the open's reads are
+    done but not yet adopted, then let everything finish."""
+    root, _info = project
+    jobs = []
+    monkeypatch.setattr(
+        window.background, "run", lambda fn, done=None, failed=None: jobs.append((fn, done, failed))
+    )
+    assert window.open_project(str(root))
+    work, done, _failed = jobs[0]
+    result = work()
+    swap()
+    assert len(jobs) == 2  # it opens again, through the new api
+    done(result)  # dropped: its handle is the old sidecar's
+    jobs.pop()[0]()  # ... which closes it there
+    work, done, _failed = jobs[1]
+    done(work())
+    return root, result[0]["handle"]
+
+
+def test_a_dcc_attaching_while_a_project_opens_reopens_it_through_the_dcc(
+    window, project, monkeypatch
+):
+    """Found: Maya launched from the hub attaching while a slow project opened. The open's
+    handle (the hub's own sidecar's) went into Maya's api, and every call failed with an
+    unknown handle."""
+    from tik_manager5_hub.api import local_api
+
+    own = window.api
+    dcc = local_api(read_max_age=0.0)  # a sidecar of its own, its own handles
+    dcc.hello()
+    own_seen, own_closed = _spy_handles(own, monkeypatch)
+    dcc_seen, _ = _spy_handles(dcc, monkeypatch)
+    try:
+        root, handle = _swap_while_opening(
+            window, project, monkeypatch, lambda: window.adopt_launched_dcc(dcc)
+        )
+        assert window.api is dcc and dcc.project_root == str(root)
+        assert handle in own_closed and handle not in dcc_seen
+        assert dcc.handle not in own_seen
+        assert window.stack.currentIndex() == 1
+    finally:
+        dcc.close_project()
+
+
+def test_a_launched_dcc_exiting_while_a_project_opens_reopens_it_on_the_hubs_own(
+    window, project, monkeypatch
+):
+    """The mirror: the launched DCC closing while a project opened through it."""
+    from tik_manager5_hub.api import local_api
+
+    dcc = window.api
+    own = local_api(read_max_age=0.0)
+    own.hello()
+    window._own_api = own
+    dcc_seen, dcc_closed = _spy_handles(dcc, monkeypatch)
+    own_seen, _ = _spy_handles(own, monkeypatch)
+    try:
+        root, handle = _swap_while_opening(window, project, monkeypatch, window.detach_launched_dcc)
+        assert window.api is own and own.project_root == str(root)
+        assert handle in dcc_closed and handle not in own_seen
+        assert own.handle not in dcc_seen
+    finally:
+        own.close_project()
+
+
+def test_a_late_background_tree_read_does_not_undo_a_newer_reload(window, project):
+    """A live update reads the tree on a worker; an action's reload meanwhile reads it on
+    the window's thread. The older answer arriving last is dropped, and a Refresh it
+    overtook does not stay "Refreshing..."."""
+    root, _info = project
+    window.open_project(str(root))
+    window.settle()
+    held = []
+    real = window.background
+    window.background = type("Held", (), {"run": lambda _s, *job: held.append(job)})()
+    window.refresh()
+    window.refresh(quiet=True)
+    window.background = real
+    assert window.status_text.text() == "Refreshing..."
+    window.reload()
+    nodes = window.nodes
+    assert nodes
+    for _fetch, done, _failed in held:
+        done({"nodes": []})
+    assert window.nodes is nodes and window.tree_panel.nodes
+    assert window.status_text.text() == "" and window.refresh_button.isEnabled()

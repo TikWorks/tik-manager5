@@ -20,7 +20,7 @@ from tik_bridge.handlers.katana import KatanaHandler, _qt
 from tik_bridge.hub_attach import HubAttach
 from tik_bridge.main_thread import QtMainThread
 
-__all__ = ["ATTACH", "MAIN", "MENU_ACTIONS", "menu_action", "notify"]
+__all__ = ["ATTACH", "MAIN", "MENU_ACTIONS", "menu_action", "notify", "scene_replaced"]
 
 MAIN = QtMainThread(("pyqt", "pyside"))
 
@@ -67,6 +67,13 @@ MENU_ACTIONS = (
 def notify(*_args, **_kwargs) -> None:
     """Katana's scene callbacks call this: the project changed."""
     ATTACH.notify()
+
+
+def scene_replaced(*_args, **_kwargs) -> None:
+    """The open scene is another one (opened or new): drop the ingests held for the
+    one before (``Session.scene_replaced``). The scene callbacks call this before
+    :func:`notify`."""
+    ATTACH.scene_replaced()
 
 
 def menu_action(name: str):

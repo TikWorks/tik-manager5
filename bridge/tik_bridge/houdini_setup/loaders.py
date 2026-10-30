@@ -26,6 +26,7 @@ Python 3.9 syntax. ``hou`` is imported when a function runs.
 from __future__ import annotations
 
 import os
+import time
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 __all__ = [
@@ -52,6 +53,11 @@ LOP_TYPE = "tik_manager5::tik_lop_import::" + ASSET_VERSION
 ASSET_FILE = "tik_manager5_loaders.hda"
 #: How a loader picks its version (the ``tik_follow`` menu), with labels.
 FOLLOW = (("live", "LIVE"), ("promoted", "PROMOTED"), ("pinned", "Pinned version"))
+#: Seconds a loader's element menu that still cannot resolve waits before reading the
+#: share again: another machine's promote or new version shows in the menu within this.
+MENU_RETRY_SECONDS = 5.0
+#: node path -> (the parameters it failed with, when it last refreshed for the menu).
+_MENU_MISSES: Dict[str, Tuple[Tuple[str, str, int, str], float]] = {}
 
 ALEMBIC = (".abc",)
 USD = (".usd", ".usda", ".usdc", ".usdz", ".usdnc", ".usdlc")
@@ -100,10 +106,18 @@ def _value(node, name: str, default: Any = "") -> Any:
     return parm.eval() if parm is not None else default
 
 
+def _raw(parm) -> Optional[str]:
+    """A string parameter's unexpanded value (``$JOB/...``), else None."""
+    try:
+        return parm.unexpandedString()
+    except Exception:  # not a string parameter (hou.OperationFailed)
+        return None
+
+
 def _set(node, name: str, value: Any) -> None:
     """Set a parameter only when it changes (no needless dirty scene), locked ones too."""
     parm = node.parm(name)
-    if parm is None or parm.eval() == value:
+    if parm is None or parm.eval() == value or _raw(parm) == value:
         return
     locked = getattr(parm, "locked", False) or (hasattr(parm, "isLocked") and parm.isLocked())
     if locked:
@@ -166,8 +180,9 @@ def _entry(record, role: str) -> Mapping[str, Any]:
     return picked[0]
 
 
-def resolve(node) -> Tuple[Any, Mapping[str, Any], str]:
-    """``(publish version, element, absolute path)`` the node reads now."""
+def resolve(node, refresh: bool = True) -> Tuple[Any, Mapping[str, Any], str]:
+    """``(publish version, element, absolute path)`` the node reads now. ``refresh=False``
+    resolves from the engine's index as it is (the caller just refreshed it)."""
     publish_id = str(_value(node, "tik_publish_id") or "")
     if not publish_id:
         raise LookupError("Pick a publish.")
@@ -176,7 +191,7 @@ def resolve(node) -> Tuple[Any, Mapping[str, Any], str]:
     pinned = int(_value(node, "tik_number") or 0) if follow == "pinned" else None
     via = "promoted" if follow == "promoted" else "live"
     try:
-        record = engine.resolve(publish_id, pinned, via=via)
+        record = engine.resolve(publish_id, pinned, via=via, refresh=refresh)
     except Exception as exc:  # unknown id, missing number, no access
         raise LookupError(str(exc) or type(exc).__name__) from exc
     if record is None:
@@ -184,7 +199,8 @@ def resolve(node) -> Tuple[Any, Mapping[str, Any], str]:
             "Nothing is promoted yet." if via == "promoted" else "The publish has no versions."
         )
     entry = _entry(record, str(_value(node, "tik_element") or ""))
-    abs_path = os.path.abspath(str(engine.ctx.abs_path(entry.get("path"))))
+    # This machine's fresh local copy when it holds one (decision 0014), else the share.
+    abs_path = os.path.abspath(str(engine.ctx.file_path(record, str(entry.get("path") or ""))))
     sequence = entry.get("sequence")
     if isinstance(sequence, Mapping) and sequence.get("first_file"):
         abs_path = os.path.join(abs_path, *str(sequence["first_file"]).split("/"))
@@ -204,13 +220,13 @@ def _reader(node, abs_path: str) -> Tuple[str, Optional[int]]:
     raise LookupError("A SOP loader cannot read %s files." % (ext or "these"))
 
 
-def update(node) -> str:
+def update(node, refresh: bool = True) -> str:
     """Resolve the node, point its reader at the file and stamp it. Returns "" or what
-    is wrong (also shown on the node, in ``tik_resolved``)."""
+    is wrong (also shown on the node, in ``tik_resolved``). ``refresh`` as in ``resolve``."""
     from tik_bridge.handlers.houdini import HoudiniHandler, job_relative
 
     try:
-        record, entry, abs_path = resolve(node)
+        record, entry, abs_path = resolve(node, refresh=refresh)
         parm, index = _reader(node, abs_path)
     except Exception as exc:  # shown on the node; a cook never breaks on it
         message = str(exc) or type(exc).__name__
@@ -248,7 +264,26 @@ def element_menu(node) -> List[str]:
     ``[token, label, ...]`` as Houdini menu scripts return."""
     items = ["", "Entry element"]
     try:
-        record, _entry_found, _path = resolve(node)
+        # Houdini runs this on every pane redraw: no read of every event log on the share
+        # each time. update() and Reload refresh; an index without the publish yet does
+        # too, at most once per MENU_RETRY_SECONDS while the same parameters keep failing
+        # (nothing promoted, a missing number or role).
+        try:
+            record, _entry_found, _path = resolve(node, refresh=False)
+        except Exception:
+            state = (
+                str(_value(node, "tik_publish_id") or ""),
+                str(_value(node, "tik_follow") or ""),
+                int(_value(node, "tik_number") or 0),
+                str(_value(node, "tik_element") or ""),
+            )
+            missed = _MENU_MISSES.get(node.path())
+            now = time.monotonic()
+            if missed is not None and missed[0] == state and now - missed[1] < MENU_RETRY_SECONDS:
+                return items
+            _MENU_MISSES[node.path()] = (state, now)
+            record, _entry_found, _path = resolve(node)
+        _MENU_MISSES.pop(node.path(), None)
     except Exception:  # no publish picked yet
         return items
     for entry in _elements(record):
@@ -270,9 +305,10 @@ def publish_choices(engine) -> Dict[str, str]:
     for publish in index.records("publish"):
         if index.is_deleted(publish.id) or not index.publish_versions(publish.id):
             continue
-        names = [
-            index.label(r.id) for r in reversed(index.ancestors(publish.id)) if r.kind != "project"
-        ]
+        chain = index.ancestors(publish.id)
+        if any(index.is_deleted(r.id) for r in chain):  # deletion does not cascade
+            continue
+        names = [index.label(r.id) for r in reversed(chain) if r.kind != "project"]
         found["/".join(n.replace("/", "_") for n in names)] = publish.id
     return found
 
@@ -301,23 +337,47 @@ def pick(kwargs) -> Optional[str]:
     return choices[picked[0]]
 
 
+def _under(path: str, folder: str) -> bool:
+    """``path`` is ``folder`` or inside it (both normcased absolute paths)."""
+    return path == folder or path.startswith(folder + os.sep)
+
+
 def retarget(node, abs_path: str) -> bool:
     """Make the loader read the version whose element is ``abs_path`` (the scene
     inventory's Update). A version that is not the one it follows pins it."""
+    from tik_manager5.engine import stable_paths as sp
+
     try:
         engine = engine_for(project_root(node))
         publish_id = str(_value(node, "tik_publish_id") or "")
         wanted = os.path.normcase(os.path.abspath(abs_path))
         role = str(_value(node, "tik_element") or "")
         current, _entry_found, _path = resolve(node)
+        follow = str(_value(node, "tik_follow") or "live")
+        if follow in sp.BRANCH_FOLDERS:
+            # The inventory hands a LIVE or PROMOTED loader its branch folder only when
+            # the version wanted is the one that branch holds: it re-resolves to it.
+            branch = os.path.join(
+                str(engine.publishing.stable_dir(publish_id)), sp.BRANCH_FOLDERS[follow]
+            )
+            if _under(wanted, os.path.normcase(os.path.abspath(branch))):
+                return not update(node, refresh=False)  # resolve() above refreshed
         for record in engine.index.publish_versions(publish_id, include_deleted=True):
-            entry = _entry(record, role)
-            found = os.path.normcase(os.path.abspath(str(engine.ctx.abs_path(entry.get("path")))))
-            if wanted in (found, os.path.dirname(found)) or wanted.startswith(found + os.sep):
+            try:
+                entry = _entry(record, role)
+            except LookupError:  # this version has no such element: not the one wanted
+                continue
+            rel = str(entry.get("path") or "")
+            # The local copy (decision 0014) or the share: either names this version.
+            found = [
+                os.path.normcase(os.path.abspath(str(path)))
+                for path in (engine.ctx.file_path(record, rel), engine.ctx.abs_path(rel))
+            ]
+            if any(wanted == os.path.dirname(f) or _under(wanted, f) for f in found):
                 if record.id != current.id:
                     _set(node, "tik_follow", "pinned")
                     _set(node, "tik_number", int(record.body.get("number", 0)))
-                return not update(node)
+                return not update(node, refresh=False)  # resolve() above refreshed
     except Exception:  # anything unknown: let the inventory bring it in again
         return False
     return False
@@ -329,12 +389,29 @@ def loaders_in_scene() -> List[Any]:
 
 
 def refresh_scene() -> int:
-    """Re-resolve every LIVE and PROMOTED loader (on scene open). Returns how many."""
+    """Re-resolve every LIVE and PROMOTED loader (on scene open). Returns how many.
+    Each project's engine refreshes once for the pass, not once per loader: nothing
+    new is read between two loaders of one pass anyway."""
     count = 0
+    refreshed = {}  # id(engine) -> whether its refresh worked
     for node in loaders_in_scene():
-        if str(_value(node, "tik_follow") or "live") != "pinned":
-            update(node)
-            count += 1
+        if str(_value(node, "tik_follow") or "live") == "pinned":
+            continue
+        fresh = False
+        try:
+            engine = engine_for(project_root(node))
+        except Exception:  # no project: update() reports it on the node
+            engine = None
+        if engine is not None:
+            if id(engine) not in refreshed:
+                try:
+                    engine.refresh()
+                    refreshed[id(engine)] = True
+                except Exception:  # update() refreshes and reports it on the node
+                    refreshed[id(engine)] = False
+            fresh = refreshed[id(engine)]
+        update(node, refresh=not fresh)
+        count += 1
     return count
 
 

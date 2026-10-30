@@ -1,8 +1,11 @@
 import pytest
 
+from tests.grant_helper import grant
 from tik_manager5.core.errors import PermissionDenied
+from tik_manager5.core.settings import field_for
 from tik_manager5.engine import AllowAllPolicy, GrantPolicy, Principal, authorize
 from tik_manager5.engine.auth import capability_for
+from tik_manager5.engine.grants import Grants, Rights
 
 from .conftest import FakeSceneHandler
 
@@ -63,7 +66,7 @@ def test_allow_all_policy():
 
 def test_grant_subtree_scoping(tree):
     admin = tree["admin"]
-    admin.create_grant(tree["project"].id, ARTIST.id, tree["sh10"].id, ["write_work_versions"])
+    grant(admin, tree["project"].id, ARTIST.id, tree["sh10"].id, ["write_work_versions"])
     policy = GrantPolicy(admin.store)
     authorize(ARTIST, "new_work_version", tree["w10"].id, policy)  # below the scope
     authorize(ARTIST, "new_work_version", tree["sh10"].id, policy)  # the scope itself
@@ -94,7 +97,7 @@ def test_external_default_deny(tree):
     for action in ("read", "open_work_version", "new_work_version", "publish", "configure"):
         with pytest.raises(PermissionDenied):
             authorize(VENDOR, action, tree["w10"].id, policy)
-    admin.create_grant(tree["project"].id, VENDOR.id, tree["sh20"].id, ["read_meta", "review"])
+    grant(admin, tree["project"].id, VENDOR.id, tree["sh20"].id, ["read_meta", "review"])
     authorize(VENDOR, "read", tree["w20"].id, policy)  # policy refreshes and sees the grant
     authorize(VENDOR, "annotate.status", tree["w20"].id, policy)
     with pytest.raises(PermissionDenied):
@@ -105,24 +108,24 @@ def test_external_default_deny(tree):
 
 def test_unknown_target_denied(tree):
     policy = GrantPolicy(tree["admin"].store)
-    tree["admin"].create_grant(tree["project"].id, VENDOR.id, tree["project"].id, ["read_meta"])
+    grant(tree["admin"], tree["project"].id, VENDOR.id, tree["project"].id, ["read_meta"])
     with pytest.raises(PermissionDenied):
         authorize(VENDOR, "read", "01890000-0000-7000-8000-000000000000", policy)
 
 
 def test_revoked_grant(tree):
     admin = tree["admin"]
-    grant = admin.create_grant(tree["project"].id, VENDOR.id, tree["sh10"].id, ["read_meta"])
+    revoked = grant(admin, tree["project"].id, VENDOR.id, tree["sh10"].id, ["read_meta"])
     policy = GrantPolicy(admin.store)
     authorize(VENDOR, "read", tree["w10"].id, policy)
-    admin.annotate(grant.id, "deleted", True)
+    admin.annotate(revoked.id, "deleted", True)
     with pytest.raises(PermissionDenied):
         authorize(VENDOR, "read", tree["w10"].id, policy)
 
 
 def test_grants_are_per_principal(tree):
     admin = tree["admin"]
-    admin.create_grant(tree["project"].id, ARTIST.id, tree["project"].id, ["publish"])
+    grant(admin, tree["project"].id, ARTIST.id, tree["project"].id, ["publish"])
     policy = GrantPolicy(admin.store)
     authorize(ARTIST, "publish", tree["w20"].id, policy)
     with pytest.raises(PermissionDenied):
@@ -131,7 +134,7 @@ def test_grants_are_per_principal(tree):
 
 def test_engine_enforces_grant_policy(tree, make_engine):
     admin = tree["admin"]
-    admin.create_grant(tree["project"].id, ARTIST.id, tree["sh10"].id, ["write_work_versions"])
+    grant(admin, tree["project"].id, ARTIST.id, tree["sh10"].id, ["write_work_versions"])
     policy = GrantPolicy(admin.store)
     artist = make_engine(ARTIST, policy=policy)
     v = artist.new_work_version(tree["w10"].id, FakeSceneHandler())
@@ -151,3 +154,54 @@ def test_engine_enforces_grant_policy(tree, make_engine):
         vendor.children(tree["project"].id)
     with pytest.raises(PermissionDenied):
         vendor.open_work_version(v.id)
+
+
+def test_a_role_grant_gives_its_role(tree):
+    admin, project = tree["admin"], tree["project"]
+    policy = GrantPolicy(admin.store)
+    Grants(engine=admin).set_role(ARTIST.id, "lead")
+    assert policy.allows(ARTIST, "create_structure", tree["w20"].id)
+    assert not policy.allows(ARTIST, "delete_nonempty", tree["w20"].id)
+    # The project's roles section changes a preset for its grants.
+    lead = {"label": "Lead", "capabilities": ["create_structure", "promote"]}
+    admin.annotate(project.id, field_for("roles", "lead"), lead)
+    assert policy.allows(ARTIST, "promote", tree["w20"].id)
+    Grants(engine=admin).set_role(ARTIST.id, None)
+    assert not policy.allows(ARTIST, "create_structure", tree["w20"].id)
+
+
+def test_a_personal_project_keeps_its_own_roles(tree):
+    admin, project = tree["admin"], tree["project"]
+    Grants(engine=admin).set_role(ARTIST.id, "artist")
+    rights = Rights(None, admin)
+    assert "create_structure" not in rights.capabilities(ARTIST, tree["w20"].id)
+    artist = {"label": "Artist", "capabilities": ["create_structure"]}
+    admin.annotate(project.id, field_for("roles", "artist"), artist)
+    assert "create_structure" in rights.capabilities(ARTIST, tree["w20"].id)
+
+
+def test_a_personal_project_creator_counts_as_a_remaining_owner(tree):
+    grants = Grants(engine=tree["admin"])
+    grants.set_role("bob", "owner")
+    assert grants.owners() == ["admin", "bob"]
+    grants.set_role("bob", "lead")  # the creator still owns the project
+    assert grants.owners() == ["admin"]
+    grants.set_role("bob", "owner")
+    grants.set_role("bob", None)
+    assert grants.owners() == ["admin"]
+
+
+def test_a_personal_project_creator_owns_it_under_their_person_id(make_engine):
+    eng = make_engine(Principal("anil", "Anil", "user"))
+    eng.create_project("Demo")
+    person = "0190aaaa-0000-7000-8000-000000000001"
+    eng.adopt(Principal(person, "Anil", "user", ("anil", "login:anil")))
+    grants = Grants(engine=eng)
+    assert Rights(None, eng).role_names(eng.principal) == ["owner"]
+    assert grants._is_owner()
+    grants.set_role("bob", "admin")
+    grants.set_role("bob", "owner")
+    grants.set_role("bob", None)
+    assert grants.owners() == ["anil"]
+    with pytest.raises(PermissionDenied):
+        grants.set_role("anil", "artist")

@@ -20,6 +20,7 @@ Nothing here orders by wall clock. ``claimed_at`` is only used to derive
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import socket
@@ -41,6 +42,7 @@ from tik_manager5.core.errors import (
     RecordExists,
     RecordNotFound,
     RecordNotReady,
+    SchemaTooNew,
     StoreBusy,
 )
 from tik_manager5.core.ids import id_timestamp_ms, is_id
@@ -64,7 +66,15 @@ from tik_manager5.store.presence import next_note, presence_from_doc
 
 __all__ = ["FileStore"]
 
+log = logging.getLogger(__name__)
+
 _O_BINARY = getattr(os, "O_BINARY", 0)
+#: Default seconds an event-log lock may sit unchanged before a waiter breaks it. It must
+#: outlast an SMB lease break (about 35 s, TM5-24): a holder stalled that long would
+#: otherwise write the seq its breaker writes too.
+_APPEND_STALE_AFTER = 60.0
+#: Times an append takes the lock again after finding it broken before it gives up.
+_APPEND_TRIES = 3
 _SEGMENT = re.compile(r"^(\d{12,})\.jsonl$")
 _MISSING = object()
 
@@ -112,6 +122,8 @@ class FileStore:
         events_per_segment: int = 1000,
         hardlinks: bool = True,
         lock_stale_after: float = 10.0,
+        append_lock_stale_after: float = _APPEND_STALE_AFTER,
+        write_packs: bool = True,
     ):
         """
         ``visibility``: what receipts report. Use ``Visibility.LOCAL`` on a sync
@@ -121,8 +133,12 @@ class FileStore:
         ``hardlinks``: publish write-once files by hard link (falls back
         automatically when the filesystem refuses). ``False`` forces the
         ``O_CREAT|O_EXCL`` path; tests use it.
-        ``lock_stale_after``: seconds a pointer or event lock may sit unchanged
-        before a waiter breaks it.
+        ``lock_stale_after``: seconds a pointer lock may sit unchanged before a
+        waiter breaks it. ``append_lock_stale_after``: the same for an actor's
+        event-log lock; keep it above an SMB stall, or two processes of one actor
+        can write the same seq.
+        ``write_packs``: a scan may write a folder's pack (see ``_scan_folder``).
+        ``False`` keeps reads from writing anything (a studio folder, TM5-25).
         """
         if events_per_segment < 1:
             raise ValueError("events_per_segment must be at least 1")
@@ -134,6 +150,8 @@ class FileStore:
         self._per_segment = events_per_segment
         self._use_link = hardlinks
         self._lock_stale_after = lock_stale_after
+        self._append_stale_after = append_lock_stale_after
+        self._write_packs = write_packs
         self._lock = threading.Lock()
         # Event log state: (segment path, its size after our last append), next
         # seq, current segment start. None until first append.
@@ -165,6 +183,8 @@ class FileStore:
             events_per_segment=self._per_segment,
             hardlinks=self._use_link,
             lock_stale_after=self._lock_stale_after,
+            append_lock_stale_after=self._append_stale_after,
+            write_packs=self._write_packs,
         )
 
     @property
@@ -219,7 +239,9 @@ class FileStore:
             raise RecordNotReady(record_id)
         return Record.from_dict(data)
 
-    def iter_records(self, kind: str | None = None) -> Iterator[Record]:
+    def iter_records(
+        self, kind: str | None = None, *, skip_unreadable: bool = False
+    ) -> Iterator[Record]:
         # One file per record: on a share each read waits on the network, so folders are
         # read side by side, and a folder's pack (see ``_scan_folder``) saves reading its
         # files one by one. Order is still listing order.
@@ -233,7 +255,14 @@ class FileStore:
             for docs in pool.map(self._scan_folder, folders):
                 for data in docs:
                     if kind is None or data.get("kind") == kind:
-                        yield Record.from_dict(data)
+                        try:
+                            record = Record.from_dict(data)
+                        except SchemaTooNew as exc:
+                            if not skip_unreadable:
+                                raise
+                            log.warning("skipping record %s: %s", data.get("id"), exc)
+                            continue
+                        yield record
 
     def _scan_folder(self, folder: Path) -> list[dict[str, Any]]:
         """Every readable record in one shard folder, in listing order.
@@ -259,7 +288,7 @@ class FileStore:
                     continue  # still being written; the next scan will see it
                 unpacked += 1
             docs.append(data)
-        if unpacked >= _PACK_AFTER:
+        if unpacked >= _PACK_AFTER and self._write_packs:
             self._write_pack(folder, docs)
         return docs
 
@@ -497,64 +526,89 @@ class FileStore:
         folder.mkdir(parents=True, exist_ok=True)
         # The thread lock orders this process; the file lock covers another
         # process running as the same actor (two DCCs on one workstation).
-        with self._lock, FileLock(folder / ".append.lock", stale_after=self._lock_stale_after):
-            self._sync_log_state(folder)
-            seq = self._next_seq
-            if self._segment_start is None or seq - self._segment_start >= self._per_segment:
-                self._segment_start = seq
-            path = folder / f"{self._segment_start:012d}.jsonl"
-            event = Event(
-                actor=self._actor,
-                seq=seq,
-                type=type,
-                at=utc_now(),
-                record_id=record_id,
-                payload=dict(payload or {}),
-            )
-            line = canonical.dumps(
-                {
-                    "actor": event.actor,
-                    "seq": event.seq,
-                    "type": event.type,
-                    "at": event.at,
-                    "record_id": event.record_id,
-                    "payload": dict(event.payload),
-                }
-            )
-            try:
-                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | _O_BINARY, 0o644)
-                try:
-                    atomic.write_all(fd, line)
-                    size = os.fstat(fd).st_size
-                finally:
-                    os.close(fd)
-            except BaseException:
-                self._log_mark = None  # re-read (and repair) the log on the next append
-                raise
-            self._next_seq = seq + 1
-            self._log_mark = (path.name, size)
-            return event
+        with self._lock:
+            for _ in range(_APPEND_TRIES):
+                lock = FileLock(folder / ".append.lock", stale_after=self._append_stale_after)
+                with lock:
+                    if not self._sync_log_state(folder, lock) or not lock.held():
+                        # Stalled long enough for a waiter to break the lock: it may have
+                        # written the seq just computed. Take the lock again and re-read.
+                        self._log_mark = None
+                        continue
+                    return self._append_locked(folder, type, record_id, payload)
+            raise StoreBusy(f"the event log of {self._actor} keeps losing its lock")
 
-    def _sync_log_state(self, folder: Path) -> None:
+    def _append_locked(
+        self,
+        folder: Path,
+        type: str,
+        record_id: str | None,
+        payload: Mapping[str, Any] | None,
+    ) -> Event:
+        """Write the next event; the caller holds both locks and has synced the log."""
+        seq = self._next_seq
+        if self._segment_start is None or seq - self._segment_start >= self._per_segment:
+            self._segment_start = seq
+        path = folder / f"{self._segment_start:012d}.jsonl"
+        event = Event(
+            actor=self._actor,
+            seq=seq,
+            type=type,
+            at=utc_now(),
+            record_id=record_id,
+            payload=dict(payload or {}),
+        )
+        line = canonical.dumps(
+            {
+                "actor": event.actor,
+                "seq": event.seq,
+                "type": event.type,
+                "at": event.at,
+                "record_id": event.record_id,
+                "payload": dict(event.payload),
+            }
+        )
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | _O_BINARY, 0o644)
+            try:
+                atomic.write_all(fd, line)
+                size = os.fstat(fd).st_size
+            finally:
+                os.close(fd)
+        except BaseException:
+            self._log_mark = None  # re-read (and repair) the log on the next append
+            raise
+        self._next_seq = seq + 1
+        self._log_mark = (path.name, size)
+        return event
+
+    def _sync_log_state(self, folder: Path, lock: FileLock | None = None) -> bool:
         """Make ``_next_seq`` match the log on disk, recovering from a crash if needed.
 
         Cheap when nothing changed: one listing and one stat. Otherwise reads
         backwards from the last segment. A torn last line is cut off (this log
-        is ours alone) so the next line starts clean.
+        is ours alone) so the next line starts clean, but only while ``lock`` is
+        still ours and the file has not grown since the read: a holder that
+        stalled until a waiter broke its lock would otherwise cut the waiter's
+        line in flight. Returns False when the repair was skipped for that
+        reason; the caller takes the lock again and re-reads.
         """
         segments = _segments(folder)
         if not segments:
             self._next_seq, self._segment_start, self._log_mark = 1, None, None
-            return
+            return True
         start, last = segments[-1]
         size = last.stat().st_size
         if self._log_mark == (last.name, size):
-            return
+            return True
         for index in range(len(segments) - 1, -1, -1):
             seg_start, seg_path = segments[index]
             raw = atomic.read_bytes_shared(seg_path)
             events, end = _parse_segment(raw)
             if index == len(segments) - 1 and end < len(raw):
+                if (lock is not None and not lock.held()) or seg_path.stat().st_size != len(raw):
+                    self._log_mark = None
+                    return False
                 os.truncate(seg_path, end)
                 size = end
             if events:
@@ -566,6 +620,7 @@ class FileStore:
         self._segment_start = start
         self._next_seq = max(self._next_seq, start)
         self._log_mark = (last.name, size)
+        return True
 
     def read_events(self, after: Mapping[str, int] | None = None) -> list[Event]:
         # Every refresh comes here, and a project has one log per person and machine. On a

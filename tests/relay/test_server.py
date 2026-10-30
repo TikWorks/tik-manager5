@@ -160,6 +160,27 @@ def test_a_refused_body_is_not_read_as_the_next_request(relay, project_secret):
         conn.close()
 
 
+def test_an_idle_or_stalled_connection_is_dropped(relay, project_secret, monkeypatch, caplog):
+    """A client that sends nothing, or stops halfway through its body, must not hold a
+    server thread and a descriptor forever."""
+    from tik_relay.server import _Handler
+
+    project_id, secret = project_secret
+    monkeypatch.setattr(_Handler, "timeout", 0.3)
+    host, port = relay.server.server_address[:2]
+    with socket.create_connection((host, port), timeout=5) as idle:
+        assert idle.recv(1) == b""  # the server closed it; before, this timed out
+    with socket.create_connection((host, port), timeout=5) as stalled:
+        stalled.sendall(
+            b"POST /v1/claim HTTP/1.1\r\nHost: x\r\nContent-Length: 300\r\n"
+            + f"{protocol.PROJECT_HEADER}: {project_id}\r\n\r\n".encode()
+            + b'{"op": "cl'
+        )
+        assert stalled.recv(1) == b""  # dropped, with no answer: the client stalled
+    assert "relay request failed" not in caplog.text
+    assert RelayClient(relay.url, project_id, secret, timeout=5).status()["streams"] == 0
+
+
 def test_abandon(client):
     stream = new_id()
     number = client.claim(stream, "tok")
@@ -176,7 +197,15 @@ def test_abandon(client):
 
 
 def test_health_needs_no_secret(relay):
-    doc = RelayClient(relay.url, "anything", "anything").health()
+    parts = urlsplit(relay.url)
+    conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=5)
+    try:
+        conn.request("GET", "/v1/health")
+        response = conn.getresponse()
+        assert response.status == 200
+        doc = json.loads(response.read())
+    finally:
+        conn.close()
     assert doc == {"ok": True, "service": "tik-relay", "api": protocol.API_VERSION}
 
 
@@ -187,6 +216,36 @@ def test_unreachable_relay_fails_clearly():
     client = RelayClient(f"http://127.0.0.1:{port}", "p", "s", timeout=1, retries=1)
     with pytest.raises(RelayUnreachable, match="is not answering"):
         client.claim("stream", "tok")
+
+
+def _answer_every_connection_with(reply: bytes) -> str:
+    """A server on a free port that answers anything with ``reply`` and hangs up."""
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(8)
+
+    def serve() -> None:
+        while True:
+            conn, _ = sock.accept()
+            with conn:
+                conn.recv(65536)
+                conn.sendall(reply)
+
+    threading.Thread(target=serve, daemon=True).start()
+    return f"http://127.0.0.1:{sock.getsockname()[1]}"
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        b"\x15\x03\x01\x00\x02\x02\x46",  # a TLS alert: http:// for a TLS relay
+        b'HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{"ok"',  # cut off mid-body
+    ],
+)
+def test_a_reply_that_is_not_http_is_unreachable(reply):
+    url = _answer_every_connection_with(reply)
+    with pytest.raises(RelayUnreachable, match="is not answering"):
+        RelayClient(url, "p", "s", timeout=2, retries=1).status()
 
 
 def test_restart_keeps_state(tmp_path):

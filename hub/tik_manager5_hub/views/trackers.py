@@ -129,6 +129,10 @@ def tracker_tooltip(node: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+#: ``_show_login`` without the caller's ``tracker.credentials``: it reads them itself.
+_UNSET: Any = object()
+
+
 def _run(background, fn: Callable[[], Any], done, failed) -> None:
     """``background.run`` when there is one; inline otherwise (a DCC-less script)."""
     if background is not None:
@@ -164,9 +168,18 @@ class TrackerPage(_Page):
     """Which tracker, server and tracker project the project is linked to.
 
     ``dialog`` is the Settings window: its Apply calls ``apply()`` when ``has_changes``.
+    A rebuilt page gets the ``tracker`` the old one showed and what its Connect ``found``
+    and who it ``connected`` as.
     """
 
-    def __init__(self, dialog, where: str = ""):
+    def __init__(
+        self,
+        dialog,
+        where: str = "",
+        tracker: str = "",
+        found: dict[str, list[dict[str, Any]]] | None = None,
+        connected: dict[str, dict[str, Any]] | None = None,
+    ):
         super().__init__(
             "Production Tracker",
             "Link this project to Kitsu, ftrack or Flow Production Tracking. The link is "
@@ -179,8 +192,8 @@ class TrackerPage(_Page):
         self.trackers: list[dict[str, Any]] = []
         self.links: dict[str, dict[str, Any]] = {}
         #: Tracker projects Connect found, per tracker.
-        self.found: dict[str, list[dict[str, Any]]] = {}
-        self.connected: dict[str, dict[str, Any]] = {}
+        self.found: dict[str, list[dict[str, Any]]] = found if found is not None else {}
+        self.connected: dict[str, dict[str, Any]] = connected if connected is not None else {}
         self.unlinking: set[str] = set()
         self.busy = False
         self._filling = False
@@ -298,7 +311,7 @@ class TrackerPage(_Page):
         row.setLayout(links)
         self.add(row)
         self.finish()
-        self.load()
+        self.load(tracker)
 
     # -- data ----------------------------------------------------------------------------
 
@@ -329,8 +342,8 @@ class TrackerPage(_Page):
         names = [t["name"] for t in self.trackers]
         pick = tracker if tracker in names else next(iter(self.links), names[0] if names else "")
         if pick:
+            # A new button, so this toggles it and its handler shows the tracker once.
             self.buttons[pick].setChecked(True)
-            self.show_tracker(pick)
 
     @property
     def tracker(self) -> str:
@@ -400,12 +413,14 @@ class TrackerPage(_Page):
         except HubError:
             return None
 
-    def _show_login(self, error: str = "") -> None:
-        """Say who this computer logs in as, or that it needs a login (no network)."""
+    def _show_login(self, error: str = "", creds: Any = _UNSET) -> None:
+        """Say who this computer logs in as, or that it needs a login (no network).
+        ``creds``: ``tracker.credentials`` for the server shown, when the caller has it."""
         name = self.tracker
         label = self.label(name)
         user = self.connected.get(name)
-        creds = self._credentials()
+        if creds is _UNSET:
+            creds = self._credentials()
         self.login_hint.setText(self._hint_text(creds))
         kept = bool(creds and creds.get("found") and creds.get("store"))
         self.sign_out_button.setVisible(kept and not self.busy)
@@ -505,13 +520,20 @@ class TrackerPage(_Page):
 
         def done(result):
             self._set_busy(False)
+            self.secret_field.clear()
+            if self.server.text().strip() != url:
+                # The address changed while connecting: these projects are another
+                # server's, and must not be listed (or linked) under the new one.
+                if self.tracker == name:
+                    self._show_login()
+                    self._update_fields()
+                return
             creds = api.raw("tracker.credentials", tracker=name, url=url)
             self.found[name] = result["projects"]
             self.connected[name] = {"user": result["user"], "credentials": creds}
-            self.secret_field.clear()
             if self.tracker == name:
                 self._fill_projects()
-                self._show_login()
+                self._show_login(creds=creds)
                 self._update_fields()
                 self._changed()
 
@@ -633,6 +655,7 @@ class TrackerPage(_Page):
         self.connect_button.setEnabled(not busy)
         self.web_button.setEnabled(not busy and self.web_request is None)
         self.sign_out_button.setEnabled(not busy)
+        self.server.setEnabled(not busy)
         for button in self.buttons.values():
             button.setEnabled(not busy)
 
@@ -693,6 +716,30 @@ class TrackerPage(_Page):
     @property
     def has_changes(self) -> bool:
         return bool(self.unlinking) or self.wanted() is not None
+
+    def draft(self) -> dict[str, Any]:
+        """What the page shows for the current tracker, unsaved picks included, for
+        ``restore`` on a rebuilt page."""
+        return {
+            "server": self.server.text(),
+            "project_id": self.project.currentData(),
+            "push": self.push.isChecked(),
+            "publish_status": self.publish_status.text(),
+            "unlinking": set(self.unlinking),
+        }
+
+    def restore(self, draft: dict[str, Any]) -> None:
+        """Show ``draft`` (from ``draft()`` of the page this one replaces) again."""
+        self._filling = True
+        self.server.setText(draft["server"])
+        self.push.setChecked(draft["push"])
+        self.publish_status.setText(draft["publish_status"])
+        index = self.project.findData(draft["project_id"])
+        if draft["project_id"] and index >= 0:
+            self.project.setCurrentIndex(index)
+        self._filling = False
+        self.unlinking = set(draft["unlinking"])
+        self._update_state()
 
     def _changed(self) -> None:
         if self._filling:
@@ -825,6 +872,8 @@ class SyncDialog(QDialog):
         self.result_data: dict[str, Any] | None = None
         self.synced = False
         self.busy = False
+        #: Apply's write is running: the dialog stays open until it answers.
+        self.writing = False
         self.setWindowTitle(f"Sync with {label}")
         self.setModal(True)
         self.resize(760, 640)
@@ -879,10 +928,12 @@ class SyncDialog(QDialog):
 
         def finished(result):
             self.busy = False
+            self._writing(False)
             done(result)
 
         def failed(exc):
             self.busy = False
+            self._writing(False)
             self.show_problem(_message(exc))
             self.summary.setText(f"Could not sync with {self.label}.")
             self.apply_button.setEnabled(False)
@@ -904,7 +955,19 @@ class SyncDialog(QDialog):
     def apply(self) -> None:
         self.show_problem("")
         self.summary.setText(f"Writing the changes from {self.label}...")
+        self._writing(True)
         self._call(False, self._applied)
+
+    def _writing(self, on: bool) -> None:
+        self.writing = on
+        self.cancel_button.setEnabled(not on)
+
+    def reject(self) -> None:
+        # Cancel, Esc and the close box wait for Apply's write: it cannot be taken back,
+        # and closing early would hide that the project changed.
+        if self.writing:
+            return
+        super().reject()
 
     def wait(self, timeout: float = 20.0) -> bool:
         return _wait(lambda: not self.busy, timeout)

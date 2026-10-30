@@ -135,6 +135,41 @@ def test_a_task_menu_and_dccs_without_a_profile(opened):
     assert started["env"]["TIK_TASK_ID"] == info["anim_task_id"]
 
 
+def test_the_launch_menus_scan_for_dccs_once_per_setting(opened, monkeypatch):
+    from tik_manager5_hub import launching
+
+    window, info = opened
+    window.settle()
+    scans = []
+    real = launching._scan_installed
+    monkeypatch.setattr(launching, "_scan_installed", lambda c: scans.append(c) or real(c))
+    node = next(n for n in window.nodes if n["id"] == info["anim_task_id"])
+    for _ in range(3):
+        menu = window.tree_panel.build_menu(node)
+        launch = next(a.menu() for a in menu.actions() if a.text() == "Launch")
+        assert "Maya" in _texts(launch)
+    assert len(scans) <= 1  # once, or none when the warm-up already saw these paths
+    # Another DCC set in Settings shows on the next menu, Maya too.
+    nuke = os.path.join(os.path.dirname(window.settings.dcc_executables["maya@2026"]), "Nuke")
+    with open(nuke, "w") as f:
+        f.write("")
+    before = len(scans)
+    window.settings.dcc_executables = dict(window.settings.dcc_executables, nuke=nuke)
+    texts = _texts(window.build_launch_menu(node))
+    assert "Maya" in texts and "Nuke" in texts
+    assert len(scans) == before + 1
+    window.build_launch_menu(node)
+    assert len(scans) == before + 1
+    # Closing Settings scans again: a DCC gone from the disk leaves the menus.
+    os.remove(nuke)
+    assert "Nuke" in _texts(window.build_launch_menu(node))  # the scan is kept meanwhile
+    monkeypatch.setattr("tik_manager5_hub.views.settings_dialog.SettingsDialog.exec", lambda d: 0)
+    window.open_settings()
+    window.settle()
+    texts = _texts(window.build_launch_menu(node))
+    assert "Maya" in texts and "Nuke" not in texts
+
+
 def test_open_uses_the_dccs_profile(opened):
     window, info = opened
     _profile(window, "maya", {"dcc": "maya", "version": "2025", "args": ["-proj", "x"]})
@@ -155,9 +190,17 @@ def test_open_uses_the_dccs_profile(opened):
 
 def test_a_launched_dcc_attaches_on_its_own_and_lets_go_when_closed(opened, qtbot, monkeypatch):
     window, info = opened
-    from tik_manager5_hub import actions
+    from tik_manager5_hub import actions, launching
 
     owners = []
+    attached = []
+    real_connect = launching.connect_dcc
+
+    def connect_dcc(runtime_dir, **kwargs):
+        attached.append(kwargs)
+        return real_connect(runtime_dir, **kwargs)
+
+    monkeypatch.setattr(launching, "connect_dcc", connect_dcc)
     monkeypatch.setattr(actions, "set_owner", lambda widget, handle: owners.append(handle))
     monkeypatch.setattr(actions, "clear_owner", lambda widget: owners.append("cleared"))
     window.reveal(info["anim_category_id"])
@@ -183,6 +226,8 @@ def test_a_launched_dcc_attaches_on_its_own_and_lets_go_when_closed(opened, qtbo
         qtbot.waitUntil(lambda: bool(window.api.dcc), timeout=30000)
         window.settle()
         assert window.api is not local and window.api.remote
+        # Scene calls wait as long as on a hub opened from the DCC, not a short handshake limit.
+        assert attached and attached[0].get("timeout", 120.0) >= 120.0
         assert window.dcc_bar.isVisibleTo(window)
         assert "Maya" in window.windowTitle()
         # Owned by the launched DCC's window, like a hub opened from the DCC's menu.
@@ -206,6 +251,33 @@ def test_a_launched_dcc_attaches_on_its_own_and_lets_go_when_closed(opened, qtbo
     assert owners[-1] == "cleared"
 
 
+def test_on_exit_the_hub_closes_the_project_it_works_through():
+    """After adopting a DCC it launched, the hub works through the DCC's sidecar: on exit
+    that project closes, not only the one of the API the hub started with."""
+    from tik_manager5_hub.app import close_on_exit
+
+    closed = []
+
+    class Api:
+        def __init__(self, name):
+            self.name = name
+
+        def close_project(self):
+            closed.append(self.name)
+
+    class Window:
+        def __init__(self, api):
+            self.api = api
+            self.background = type("Background", (), {"shutdown": lambda _self: None})()
+
+    local, dcc = Api("local"), Api("dcc")
+    close_on_exit(Window(dcc), local)
+    assert closed == ["dcc", "local"]
+    closed.clear()
+    close_on_exit(Window(local), local)  # never adopted, or the DCC let go
+    assert closed == ["local"]
+
+
 def test_profile_text_round_trips():
     assert parse_env("A=1\n\n# note\nB = two words ") == {"A": "1", "B": "two words"}
     assert env_text({"A": "1"}) == "A=1"
@@ -221,6 +293,32 @@ def test_profile_text_round_trips():
         parse_env("no equals sign")
     assert profile_summary({"env": {"A": "1"}, "args": ["-a", "-b"]}) == "1 variable, 2 arguments"
     assert profile_summary({}) == "Environment..."
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_arguments_with_quotes_round_trip(platform, monkeypatch):
+    monkeypatch.setattr(sys, "platform", platform)
+    for args in (
+        ["-c", "print('x')"],
+        ["-c", "it's"],
+        ["-command", 'python("import tik")'],
+        ["a\"b'c", ""],
+        ["#x", "a#b"],
+        ["-script", r"C:\My Tools\boot.mel"],
+    ):
+        assert parse_args(args_text(args)) == args
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_a_typed_hash_is_an_argument_not_a_comment(platform, monkeypatch):
+    """An unquoted ``#`` dropped itself and every argument after it."""
+    monkeypatch.setattr(sys, "platform", platform)
+    assert parse_args("-color #ff0000 -noAutoloadPlugins") == [
+        "-color",
+        "#ff0000",
+        "-noAutoloadPlugins",
+    ]
+    assert parse_args("-file shot#10.ma -batch") == ["-file", "shot#10.ma", "-batch"]
 
 
 def test_the_launch_profiles_settings_page(qtbot, opened):

@@ -14,8 +14,10 @@ from pathlib import Path
 import pytest
 
 from tik_manager5.engine import Engine
+from tik_manager5.localization import queue as queue_module
 from tik_manager5.localization.db import LocalDB
 from tik_manager5.localization.queue import (
+    ACTIVE,
     MAX_ATTEMPTS,
     TransferQueue,
     backoff,
@@ -42,7 +44,7 @@ def queue(tmp_path):
 def test_enqueue_never_queues_a_version_twice(queue):
     (first,) = queue.enqueue("p", "/root", "send", ["a"])
     again = queue.enqueue("p", "/root", "send", ["a", "b"])
-    assert [j.id for j in again][0] == first.id and len(queue.pending("p")) == 2
+    assert [j.id for j in again][0] == first.id and len(queue.jobs("p", ACTIVE)) == 2
     with pytest.raises(ValueError, match="unknown transfer"):
         queue.enqueue("p", "/root", "move", ["a"])
 
@@ -127,6 +129,16 @@ def test_queued_sends_run_and_finish(world):
     assert {j.state for j in arda.transfer_jobs()} == {"done"}
     assert set(seen) == {j.id for j in jobs}
     assert arda.unsent_summary()["count"] == 0
+
+
+def test_a_worker_pass_forgets_old_finished_jobs(world, monkeypatch):
+    arda, work = world["arda"], world["work"]
+    monkeypatch.setattr(queue_module, "KEEP_FINISHED", 1)
+    v2 = arda.new_work_version(work.id, FakeSceneHandler(content="two"))
+    v3 = arda.new_work_version(work.id, FakeSceneHandler(content="three"))
+    arda.queue_transfers("send", [v2.id, v3.id])
+    assert [r["state"] for r in arda.run_transfers()] == ["done", "done"]
+    assert [j.record_id for j in arda.transfer_jobs()] == [v3.id]
 
 
 def test_a_refusal_fails_at_once_with_its_sentence(world):
@@ -358,3 +370,16 @@ def test_local_cache_transport(world):
     transport.after_write([scene, arda.local_area().root / ".staging" / "x.abc"])
     assert [j.record_id for j in arda.transfer_jobs()] == [v2.id]
     assert FilesystemTransport().ensure_local(element) == element
+
+
+def test_auto_send_latest_queues_copied_in_and_continued_versions(world):
+    arda, work = world["arda"], world["work"]
+    arda.set_setting("localization", "auto_send_latest", True)
+    source = world["tmp"] / "brief.txt"
+    source.write_text("brief")
+    (category,) = arda.children(arda.get(work.parent_id).parent_id, "category")
+    _work, copied, _ = arda.create_work_from_file(category.id, "brief", source)
+    continued = arda.continue_from(copied.id, "again")
+    assert copied.body["storage"] == continued.body["storage"] == "local"
+    queued = {(j.record_id, j.kind) for j in arda.transfer_jobs(("queued",))}
+    assert queued == {(copied.id, "send"), (continued.id, "send")}

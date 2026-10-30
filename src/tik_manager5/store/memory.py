@@ -6,6 +6,7 @@ several machines writing to one project.
 
 from __future__ import annotations
 
+import logging
 import os
 import socket
 import threading
@@ -21,6 +22,7 @@ from tik_manager5.core.errors import (
     PointerConflict,
     RecordExists,
     RecordNotFound,
+    SchemaTooNew,
 )
 from tik_manager5.core.records import Record, utc_now
 from tik_manager5.store.port import (
@@ -36,6 +38,8 @@ from tik_manager5.store.port import (
 from tik_manager5.store.presence import next_note, presence_from_doc
 
 __all__ = ["MemoryBackend", "MemoryStore"]
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -86,12 +90,21 @@ class MemoryStore:
             raise RecordNotFound(record_id) from None
         return Record.from_dict(data)
 
-    def iter_records(self, kind: str | None = None) -> Iterator[Record]:
+    def iter_records(
+        self, kind: str | None = None, *, skip_unreadable: bool = False
+    ) -> Iterator[Record]:
         with self._backend.lock:  # writers on other threads change the dicts
             snapshot = list(self._backend.records.values())
         for data in snapshot:
-            if kind is None or data["kind"] == kind:
-                yield Record.from_dict(data)
+            if kind is None or data.get("kind") == kind:
+                try:
+                    record = Record.from_dict(data)
+                except SchemaTooNew as exc:
+                    if not skip_unreadable:
+                        raise
+                    log.warning("skipping record %s: %s", data.get("id"), exc)
+                    continue
+                yield record
 
     # Claims --------------------------------------------------------------
     def claim(

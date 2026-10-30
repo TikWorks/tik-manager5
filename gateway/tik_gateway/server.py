@@ -44,18 +44,26 @@ _FILE = re.compile(r"^/v1/files/([^/]+)$")
 #: the largest JSON body it is read before the connection closes anyway.
 _DRAIN_SECONDS = 0.5
 _DRAIN_MARGIN = 64 * 1024
+#: How long one socket read or write may wait: an idle keep-alive connection, a stalled
+#: TLS handshake or a stalled upload is dropped after it instead of holding a thread.
+_IDLE_SECONDS = 60
 
 
 class _Handler(BaseHTTPRequestHandler):
     server: GatewayServer
     server_version = "tik-gateway/1"
     protocol_version = "HTTP/1.1"
+    timeout = _IDLE_SECONDS
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - stdlib name
         LOG.info("%s %s", self.address_string(), format % args)
 
     # Plumbing ----------------------------------------------------------------------------
     def _send(self, status: int, doc: dict[str, Any]) -> None:
+        if self._answered:
+            # A streamed answer has begun: another written now would land in its body.
+            self.close_connection = True
+            return
         refused_post = status >= 400 and self.command == "POST"
         if refused_post:
             self.close_connection = True  # its body may be unread
@@ -127,6 +135,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._audit_session: Session | None = None
         self._audit_extra: dict[str, Any] = {}
         self._audited = False
+        self._answered = False  # set once a streamed answer's headers are out
         status, outcome, detail = 200, "ok", ""
         try:
             status = self._route(method)
@@ -150,6 +159,9 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(status, {"error": outcome, "message": detail})
         except (BrokenPipeError, ConnectionResetError):
             status, outcome, detail = 499, "disconnected", "the client went away"
+        except (socket.timeout, TimeoutError):  # distinct classes before Python 3.10
+            self.close_connection = True
+            status, outcome, detail = 408, "timeout", "the client stopped sending"
         except Exception:  # pragma: no cover - a bug; never leak a traceback
             LOG.exception("gateway request failed")
             status, outcome, detail = 500, "internal", "gateway error"
@@ -265,16 +277,40 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _send_file(self, found) -> None:
         path, sha, size = found
-        self._audit(200, "ok", "")
-        self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", "application/octet-stream")
-        self.send_header("Content-Length", str(size))
-        self.send_header(protocol.SHA_HEADER, sha)
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        with open(path, "rb") as handle:
-            while chunk := handle.read(1024 * 1024):
-                self.wfile.write(chunk)
+        # Opened before the headers go out: a file purged since it was checked is a clean
+        # 404, not a 200 with an answer written into its body.
+        try:
+            handle = open(path, "rb")
+        except FileNotFoundError:
+            raise GatewayError(404, "not_found", "the file is missing") from None
+        with handle:
+            self._audit(200, "ok", "")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(size))
+            self.send_header(protocol.SHA_HEADER, sha)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self._answered = True
+            remaining = size
+            try:
+                while remaining > 0:
+                    chunk = handle.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError, socket.timeout, TimeoutError):
+                raise
+            except OSError:
+                # A read failed midway: the answer has begun, so another cannot follow.
+                LOG.warning("could not stream %s", path, exc_info=True)
+                self.close_connection = True
+                return
+            if remaining > 0:
+                # The file shrank: the client sees the connection end short of its length.
+                LOG.warning("%s ended %d bytes short", path, remaining)
+                self.close_connection = True
 
 
 class GatewayServer(ThreadingHTTPServer):

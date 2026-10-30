@@ -26,23 +26,26 @@ releases exist. Without one, the newest release of the ``updates.channel`` is of
 ``download`` fetches an installer and keeps it only when its SHA-256 matches the one the
 feed gives (``package.yml`` publishes a ``.sha256`` beside each installer); an installer
 with no hash is never offered for download, only its page. A failure of any kind (no
-DNS, a proxy, a timeout, a malformed feed) is a status, never an exception.
+DNS, a proxy, a timeout, a truncated reply, a malformed feed) is a status, never an exception.
 """
 
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
+import platform
 import re
+import sys
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 __all__ = [
-    "CHANNELS",
     "DEFAULT_FEED",
     "UpdateError",
     "check",
@@ -54,7 +57,6 @@ __all__ = [
 ]
 
 DEFAULT_FEED = "https://api.github.com/repos/TikWorks/tik-manager5/releases"
-CHANNELS = ("stable", "beta")
 TIMEOUT = 8.0
 
 #: ``fetch(url, timeout) -> bytes``; tests pass their own.
@@ -100,13 +102,54 @@ def _clean(version: Any) -> str:
     return str(version or "").strip().lstrip("vV")
 
 
-def releases_from(data: Any) -> tuple[list[dict[str, Any]], str]:
-    """(releases, approved version) from a GitHub releases list or a studio feed."""
+def _platform_tag(system: str | None = None, machine: str | None = None) -> str | None:
+    """The ``package.yml`` target this machine installs (``win-x64``, ``osx-arm64``,
+    ``osx-x64``, ``linux-x64``); None when no installer is built for it."""
+    system = sys.platform if system is None else system
+    machine = (platform.machine() if machine is None else machine).lower()
+    if system == "win32":
+        return "win-x64"
+    if system == "darwin":
+        return "osx-arm64" if machine in ("arm64", "aarch64") else "osx-x64"
+    if system.startswith("linux") and machine in ("x86_64", "amd64"):
+        return "linux-x64"
+    return None
+
+
+#: The name each target's installer ends with on a GitHub release.
+_INSTALLER_SUFFIX = {
+    "win-x64": "-win-x64-setup.exe",
+    "osx-arm64": "-osx-arm64.dmg",
+    "osx-x64": "-osx-x64.dmg",
+    "linux-x64": "-linux-x64.tar.gz",
+}
+
+
+def _pick_installer(names: Any, tag: str | None) -> str:
+    """The asset name of ``tag``'s installer: never a ``.sha256`` or a server archive;
+    empty when the release has none for it (only its page is offered then)."""
+    suffix = _INSTALLER_SUFFIX.get(tag or "")
+    if not suffix:
+        return ""
+    return next(
+        (n for n in names if n.endswith(suffix) and "-server-" not in n),
+        "",
+    )
+
+
+def releases_from(
+    data: Any, *, platform_tag: str | None = None
+) -> tuple[list[dict[str, Any]], str]:
+    """(releases, approved version) from a GitHub releases list or a studio feed. A
+    GitHub release carries every platform's files; the installer offered is the one for
+    ``platform_tag`` (this machine's when not given; ``""`` matches no installer)."""
+    tag = _platform_tag() if platform_tag is None else platform_tag
     approved = ""
     rows: list[dict[str, Any]] = []
     if isinstance(data, Mapping):
         approved = _clean(data.get("approved"))
-        for item in data.get("releases") or []:
+        items = data.get("releases")
+        for item in items if isinstance(items, list) else []:
             if not isinstance(item, Mapping) or parse_version(item.get("version")) is None:
                 continue
             version = _clean(item.get("version"))
@@ -130,14 +173,16 @@ def releases_from(data: Any) -> tuple[list[dict[str, Any]], str]:
             version = _clean(item.get("tag_name") or item.get("name"))
             if parse_version(version) is None:
                 continue
-            assets = [a for a in item.get("assets") or [] if isinstance(a, Mapping)]
+            raw_assets = item.get("assets")
+            assets = [
+                a
+                for a in (raw_assets if isinstance(raw_assets, list) else [])
+                if isinstance(a, Mapping)
+            ]
             urls = {
                 str(a.get("name") or ""): str(a.get("browser_download_url") or "") for a in assets
             }
-            installer = next(
-                (n for n in urls if n and not n.endswith(".sha256")),
-                "",
-            )
+            installer = _pick_installer(urls, tag)
             rows.append(
                 {
                     "version": version,
@@ -204,7 +249,7 @@ def check(
     feed = str(config.get("feed") or "").strip()
     try:
         data = _read_feed(feed, fetch or _urlopen, timeout)
-    except (OSError, urllib.error.URLError, TimeoutError) as exc:
+    except (OSError, urllib.error.URLError, TimeoutError, http.client.HTTPException) as exc:
         reason = getattr(exc, "reason", None) or exc
         return _result("offline", current, f"Could not reach the update feed: {reason}", feed=feed)
     except ValueError as exc:
@@ -268,7 +313,7 @@ def expected_sha256(release: Mapping[str, Any], fetch: Fetch, timeout: float = T
     url = str(release.get("sha256_url") or "")
     if not url:
         return ""
-    text = fetch(url, timeout).decode("utf-8", "replace").strip()
+    text = _read_file_or_url(url, fetch, timeout).decode("utf-8", "replace").strip()
     return text.split()[0].lower() if text else ""
 
 
@@ -291,15 +336,30 @@ def download(
     get = fetch or _urlopen
     try:
         expected = expected_sha256(release, get)
-    except (OSError, urllib.error.URLError, TimeoutError) as exc:
+    except (
+        OSError,
+        ValueError,
+        urllib.error.URLError,
+        TimeoutError,
+        http.client.HTTPException,
+    ) as exc:
         raise UpdateError(f"Could not read the installer's SHA-256: {exc}") from None
     if not re.fullmatch(r"[0-9a-f]{64}", expected):
         raise UpdateError("The feed gives no SHA-256 for this installer, so it is not offered.")
-    target = Path(folder) / (url.rstrip("/").rsplit("/", 1)[-1] or "installer")
-    target.parent.mkdir(parents=True, exist_ok=True)
+    target = Path(folder) / _installer_name(url)
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise UpdateError(f"Could not save the installer: {exc}") from None
     try:
         data = _read_file_or_url(url, get, timeout)
-    except (OSError, urllib.error.URLError, TimeoutError) as exc:
+    except (
+        OSError,
+        ValueError,
+        urllib.error.URLError,
+        TimeoutError,
+        http.client.HTTPException,
+    ) as exc:
         raise UpdateError(f"Could not download the installer: {exc}") from None
     actual = hashlib.sha256(data).hexdigest()
     if actual != expected:
@@ -307,8 +367,22 @@ def download(
             f"The installer's SHA-256 is {actual}, not the {expected} the feed gives; "
             "it was not kept."
         )
-    target.write_bytes(data)
+    try:
+        target.write_bytes(data)
+    except OSError as exc:
+        raise UpdateError(f"Could not save the installer: {exc}") from None
     return target
+
+
+def _installer_name(url: str) -> str:
+    """The installer's file name, from a URL (without its query) or a file path in either
+    separator (``S:\\tik\\x.exe``, ``\\\\nas\\tik\\x.exe``): only ever a bare name, so the
+    download stays in its folder and never lands back on the studio's own copy."""
+    source = urlsplit(url).path if _is_url(url) else url
+    name = source.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+    if name in ("", ".", "..") or ":" in name:
+        return "installer"
+    return name
 
 
 def _read_file_or_url(url: str, fetch: Fetch, timeout: float) -> bytes:

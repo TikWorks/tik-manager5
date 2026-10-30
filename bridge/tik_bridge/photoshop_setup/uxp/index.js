@@ -4,7 +4,7 @@
  * Tik Manager's Photoshop host (tik_bridge.photoshop_setup.host, in Tik Manager's own
  * Python) over a WebSocket on 127.0.0.1, using the port and token from the host's link
  * file, and answers the host's scene calls (info, save, open, thumbnail, place, layers,
- * select, delete, relink, xmp_get, xmp_set, alert). Its buttons send the artist's
+ * select, delete, relink, xmp_get, xmp_set). Its buttons send the artist's
  * clicks; Photoshop's document events tell an attached hub to refresh.
  *
  * tik.json beside this file is written by "tik dcc install photoshop": where the link
@@ -283,11 +283,6 @@ const methods = {
     );
     return true;
   },
-
-  async alert(p) {
-    await app.showAlert(String(p.text));
-    return true;
-  },
 };
 
 // -- the link to Tik Manager -------------------------------------------------------------
@@ -409,20 +404,34 @@ document.getElementById("hub").addEventListener("click", () => run("open_hub"));
 document.getElementById("new_version").addEventListener("click", () => run("increment_version"));
 document.getElementById("publish").addEventListener("click", () => run("publish"));
 
-/* Tell an attached hub when the document changes (debounced). Layer selection fires
- * "select" too: only a switch to another document counts. */
+/* Tell an attached hub when the document changes (debounced). When another document is
+ * the open one ("replaced"), the ingests held for the one before never came into it
+ * (TM5-175). Only a different active document counts: a new layer, group or mask fires
+ * "make" in the same document (a change, not a replace), and a layer selection fires
+ * "select" (no change). An open or close that leaves the same document active still
+ * counts, to be safe. The first document the panel sees through a select replaces none. */
 let timer = null;
+let replaced = false;
 function changed(event) {
-  if (event === "select") {
+  if (event !== "save") {
     const doc = app.activeDocument;
     const id = doc ? doc.id : null;
-    if (id === state.docId) return;
-    state.docId = id;
+    if (id !== state.docId) {
+      if (state.docId !== null || event !== "select") replaced = true;
+      state.docId = id;
+    } else if (event === "select") {
+      return;
+    } else if (event !== "make") {
+      replaced = true;
+    }
   }
   if (timer) clearTimeout(timer);
   timer = setTimeout(() => {
     timer = null;
-    send({ type: "event", event: "changed" });
+    const message = { type: "event", event: "changed" };
+    if (replaced) message.replaced = true;
+    replaced = false;
+    send(message);
   }, 400);
 }
 action.addNotificationListener(["open", "save", "close", "make", "select"], changed);

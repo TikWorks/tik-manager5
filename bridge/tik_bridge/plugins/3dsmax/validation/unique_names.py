@@ -46,7 +46,8 @@ class UniqueNames(Validator):
 
     def select(self, context, result):
         rt = _max.rt()
-        nodes = [n for n in list(rt.objects) if str(n.name) in set(result.items)]
+        wanted = set(result.items)
+        nodes = [n for n in list(rt.objects) if str(n.name) in wanted]
         rt.clearSelection()
         if nodes:
             rt.select(nodes)

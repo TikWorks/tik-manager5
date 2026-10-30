@@ -71,9 +71,14 @@ class Sequence:
         return f"{self.head}{sign}{abs(frame):0{self.padding}d}{self.tail}"
 
     def to_dict(self, folder: str = "") -> dict[str, Any]:
-        first, last = self.frames[0], self.frames[-1]
-        present = set(self.frames)
-        missing = [f for f in range(first, last + 1) if f not in present]
+        frames = sorted(set(self.frames))
+        first, last = frames[0], frames[-1]
+        # Walk the gaps, never the span: ``cache_1`` and ``cache_1729700000`` are two files.
+        missing: list[int] = []
+        for a, b in zip(frames, frames[1:]):
+            if len(missing) >= MAX_MISSING:
+                break
+            missing.extend(range(a + 1, min(b, a + 1 + MAX_MISSING - len(missing))))
         prefix = f"{folder}/" if folder else ""
         return {
             "pattern": prefix + self.pattern,
@@ -81,9 +86,9 @@ class Sequence:
             "first": first,
             "last": last,
             "padding": self.padding,
-            "count": len(self.frames),
-            "missing": frame_ranges(missing[:MAX_MISSING]),
-            "missing_count": len(missing),
+            "count": len(frames),
+            "missing": frame_ranges(missing),
+            "missing_count": (last - first + 1) - len(frames),
         }
 
 

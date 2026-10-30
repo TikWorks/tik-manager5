@@ -106,7 +106,7 @@ class Preview(Extractor):
         bundle: Dict[str, Dict[str, Any]] = {}
         for camera in cameras:
             stem = _preview.unique(camera.replace(" ", "_"), bundle)
-            pattern = (folder / ("%s.####" % stem)).as_posix()
+            pattern = str(folder / ("%s.####" % stem))
             try:
                 dcc.playblast(pattern, camera, (start, end), size, image_format)
             except RuntimeError as exc:

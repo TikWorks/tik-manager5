@@ -111,12 +111,6 @@ class Hooks:
         #: Plugins that did not load while looking for hooks.
         self.errors: list[PluginLoadError] = []
 
-    @classmethod
-    def from_registry(cls, registry: PluginRegistry) -> Hooks:
-        hooks = cls()
-        hooks.use(registry)
-        return hooks
-
     def use(self, registry: PluginRegistry) -> None:
         """Run the hooks ``registry`` loaded (the DCC session's, with its DCC's folders)."""
         self._infos = registry.plugins("hook")

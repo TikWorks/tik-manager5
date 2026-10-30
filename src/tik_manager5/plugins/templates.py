@@ -10,6 +10,7 @@ Standard library only.
 
 from __future__ import annotations
 
+import json
 import keyword
 import re
 from pathlib import Path
@@ -26,7 +27,7 @@ class TemplateError(ValueError):
     """A template cannot be written (a bad name, no studio folder, the file exists)."""
 
 
-_HEADER = '''"""{label}: {summary}
+_HEADER = '''"""{doc_label}: {summary}
 
 Written by ``tik plugins new {kind}{dcc_flag}``. Tik Manager loads every ``*.py`` in this
 folder when a publish runs{dcc_where}; files starting with ``_`` are skipped. Try it on
@@ -53,7 +54,7 @@ class {cls}(Validator):
     # records it. Change it and studios' settings stop finding it.
     name = "{name}"
     # What the artist reads in the Publish window.
-    label = "{label}"
+    label = {label_literal}
     # The DCC it runs in ("*" for any).
     dcc = "{dcc}"
     # Bump it when the check changes: each publish version pins the version it ran.
@@ -103,7 +104,7 @@ class {cls}(Extractor):
 
     # The stable id: categories list it under "extracts".
     name = "{name}"
-    label = "{label}"
+    label = {label_literal}
     dcc = "{dcc}"
     version = "1"
     # The element role this writes (scene, alembic, fbx, usd, preview...). Ingestors and
@@ -136,7 +137,7 @@ class {cls}(Ingestor):
     """{summary}"""
 
     name = "{name}"
-    label = "{label}"
+    label = {label_literal}
     dcc = "{dcc}"
     version = "1"
     # The element roles and file extensions it can bring in.
@@ -161,7 +162,7 @@ class {cls}(Hook):
     """{summary}"""
 
     name = "{name}"
-    label = "{label}"
+    label = {label_literal}
     # "*": every DCC, the hub and headless publishes; or one DCC.
     dcc = "{dcc}"
     version = "1"
@@ -184,7 +185,8 @@ class {cls}(Hook):
     def post(self, event):
         # After the record exists: event.record. A failure here is logged and shown,
         # and never undoes the record. Return a line to show the artist.
-        return "{label}: saw %s v%03d." % (event.record_kind, event.record.body.get("number", 0))
+        number = event.record.body.get("number", 0)
+        return "%s: saw %s v%03d." % (self.label, event.record_kind, number)
 '''
 
 _BODIES = {
@@ -204,6 +206,21 @@ _EXT = {
 }
 
 
+#: Names the templates import: a plugin class with one of these names would shadow it.
+_RESERVED_CLASS_NAMES = frozenset(
+    (
+        "Path",
+        "Validator",
+        "ValidationResult",
+        "Extractor",
+        "PluginSkipped",
+        "Ingestor",
+        "InputStamp",
+        "Hook",
+    )
+)
+
+
 def _class_name(name: str) -> str:
     return "".join(part.capitalize() for part in name.split("_") if part)
 
@@ -217,13 +234,22 @@ def render(kind: str, name: str, dcc: str = "*", label: str = "") -> str:
             f"{name!r} is not a plugin name: use lower case letters, digits and _, "
             "starting with a letter"
         )
+    cls = _class_name(name)
+    if keyword.iskeyword(cls) or cls in _RESERVED_CLASS_NAMES:
+        raise TemplateError(
+            f"{name!r} is not a plugin name: its class {cls} is a Python keyword or a name "
+            "the template uses; pick another"
+        )
     dcc = (dcc or "*").lower()
     body, summary = _BODIES[kind]
+    label = label or name.replace("_", " ").capitalize()
     values = {
         "kind": kind,
         "name": name,
-        "cls": _class_name(name),
-        "label": label or name.replace("_", " ").capitalize(),
+        "cls": cls,
+        # Any text the artist types: a Python literal in the code, escaped in the docstring.
+        "label_literal": json.dumps(label, ensure_ascii=False),
+        "doc_label": label.replace("\\", "\\\\").replace('"', '\\"'),
         "dcc": dcc,
         "summary": summary,
         "dcc_flag": "" if dcc == "*" else f" --dcc {dcc}",

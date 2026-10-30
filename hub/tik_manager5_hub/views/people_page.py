@@ -135,6 +135,12 @@ class PeoplePage(_Page):
         self.problem.setWordWrap(True)
         set_role(self.problem, "danger")
         self.problem.hide()
+        self.seen_table: QTableWidget | None = None
+        self.seen_buttons: tuple[QPushButton, ...] = ()
+        self.fill_later = self._fill
+
+    def _fill(self) -> None:
+        """Read the people and grants and show them (on first show or search)."""
         self._load()
         can = self._can_manage()
 
@@ -203,8 +209,6 @@ class PeoplePage(_Page):
         self.add(row)
         self.add(self.problem)
 
-        self.seen_table: QTableWidget | None = None
-        self.seen_buttons: tuple[QPushButton, ...] = ()
         if self.api.is_open:
             self._add_seen()
 
@@ -226,11 +230,20 @@ class PeoplePage(_Page):
 
     # -- loading -------------------------------------------------------------------------
     def _call(self, method: str, **params: Any) -> Any:
-        if self.api.is_open and "handle" not in params and "folder" not in params:
+        if "handle" in params and not params["handle"]:
+            # handle=None: studio scope, on the studio this page shows (the open project's,
+            # which can differ from the user's default studio).
+            params.pop("handle")
+            params.setdefault("folder", self.status.get("folder"))
+        elif self.api.is_open and "handle" not in params and "folder" not in params:
             params["handle"] = self.api.handle
         if "handle" not in params and "folder" not in params:
             params["folder"] = self.status.get("folder")
         return self.api.raw(method, **params)
+
+    def _studio_handle(self) -> str | None:
+        """The handle that makes ``settings.set`` write the studio this page shows."""
+        return self.api.handle if self.api.is_open else None
 
     def _load(self) -> None:
         try:
@@ -502,7 +515,12 @@ class PeoplePage(_Page):
             detail,
             action="Change mode",
             apply=lambda _f: self.api.raw(
-                "settings.set", scope="studio", section="access", key="mode", value=mode
+                "settings.set",
+                handle=self._studio_handle(),
+                scope="studio",
+                section="access",
+                key="mode",
+                value=mode,
             ),
         )
         if ok:
@@ -513,6 +531,7 @@ class PeoplePage(_Page):
         try:
             self.api.raw(
                 "settings.set",
+                handle=self._studio_handle(),
                 scope="studio",
                 section="access",
                 key="newcomer_role",
@@ -547,6 +566,14 @@ class AccessPage(_Page):
         self.problem.setWordWrap(True)
         set_role(self.problem, "danger")
         self.problem.hide()
+        self.grants: dict[str, Any] = {"grants": [], "roles": []}
+        self.whoami: dict[str, Any] = {}
+        self.scopes: dict[str, str] = {}
+        self.fill_later = self._fill
+
+    def _fill(self) -> None:
+        """Read the grants and the project's parts and show them (on first show or
+        search)."""
         try:
             self.grants = self.api.call("grants.list")
             self.whoami = self.api.call("access.whoami")
@@ -667,6 +694,11 @@ class PluginApprovalPage(_Page):
         set_role(self.problem, "danger")
         self.problem.hide()
         self.found: dict[str, Any] = {"files": [], "required": False}
+        self.fill_later = self._fill
+
+    def _fill(self) -> None:
+        """Read and hash the plugin files and show them (on first show or search)."""
+        dialog = self.dialog
         try:
             self.found = self._call("studio.plugins")
         except HubError as exc:

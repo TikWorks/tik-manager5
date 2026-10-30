@@ -42,7 +42,7 @@ from tik_manager5_hub.views.details_parts import (
     split_button,
 )
 from tik_manager5_hub.views.display import initials, local_time, version_meta
-from tik_manager5_hub.views.thumbnail_tools import PICKABLE, is_animated
+from tik_manager5_hub.views.thumbnail_tools import ANIMATED, PICKABLE, is_animated
 from tik_manager5_hub.views.thumbs import thumbnails
 
 __all__ = ["DetailsPanel", "ThumbPreview", "issue_badge", "parse_ratio"]
@@ -79,6 +79,9 @@ class ThumbPreview(QLabel):
         self.path, self.ratio = path, ratio
         self.image = None
         self.movie: QMovie | None = None
+        # Whether self.path animates, found on the first hover: the file is write-once
+        # (TM5-151), so the answer holds and each hover need not read the file again.
+        self._animated: bool | None = None
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         if ratio:
             # Its height follows its width through heightForWidth. Setting a fixed height
@@ -183,10 +186,25 @@ class ThumbPreview(QLabel):
             self._place_tools()
             self.tools.show()
             self.tools.raise_()
-        if self.movie is None and is_animated(self.path):
+        if self.movie is None and self._is_animated():
             self.movie = QMovie(self.path, parent=self)
             self.movie.frameChanged.connect(lambda _n: self.update())
             self.movie.start()
+
+    def _is_animated(self) -> bool:
+        if self._animated is None:
+            found = is_animated(self.path)
+            # Only an animated file not there yet (still syncing) is asked again on the
+            # next hover; a still image is never animated, so it needs no stat.
+            if (
+                found
+                or not self.path
+                or not self.path.lower().endswith(ANIMATED)
+                or os.path.exists(self.path)
+            ):
+                self._animated = found
+            return found
+        return self._animated
 
     def leaveEvent(self, event) -> None:  # noqa: N802
         super().leaveEvent(event)
@@ -240,11 +258,6 @@ TOOL_STYLE = """
 """
 
 
-def _breakable_path(path: str) -> str:
-    """``path`` with a zero-width space after each separator, so it wraps at folders."""
-    return path.replace("\\", "\\\u200b").replace("/", "/\u200b")
-
-
 def _label(text: str, role: str = "", wrap: bool = True) -> QLabel:
     label = QLabel(text)
     label.setWordWrap(wrap)
@@ -284,12 +297,10 @@ class DetailsPanel(QFrame):
     edit_notes_requested = Signal(object)
     #: Every field of the version, its history and links (TM5-160).
     info_requested = Signal(object)
-    import_requested = Signal(object, bool)
     #: Bring one element in: (publish version, element, ingestor name, "import" or "reference").
     ingest_requested = Signal(object, object, str, str, object)
     #: Bring in chosen pieces of a bundle element: (publish version, element).
     bundle_requested = Signal(object, object)
-    set_live_requested = Signal(object)
     #: Promote a publish version (it asks first).
     promote_requested = Signal(object)
     #: Show what a version used and who uses its work's publish (TM5-30).
@@ -298,8 +309,6 @@ class DetailsPanel(QFrame):
     work_from_publish_requested = Signal(object)
     #: Open a publish version's scene element read-only (TM5-166).
     read_only_requested = Signal(object)
-    #: Import or Reference a work version, unprotected: (work version, mode) (TM5-166).
-    work_version_ingest_requested = Signal(object, str)
     #: Publish a work version's file or folder as it is (TM5-107).
     snapshot_requested = Signal(object)
     #: Open a published file in the viewer set for its type (Settings > Viewers).
@@ -425,15 +434,6 @@ class DetailsPanel(QFrame):
     def _thumbnail_loaded(self, path: str) -> None:
         if path and path == self._preview_path:
             self._set_preview(thumbnails().get(path, PREVIEW_W * 2, PREVIEW_H * 2, fit=True))
-
-    def _section(self, title: str, button: QPushButton | None = None) -> None:
-        row = QHBoxLayout()
-        row.addWidget(_label(title.upper(), "section", wrap=False))
-        row.addStretch(1)
-        if button is not None:
-            row.addWidget(button)
-        self.body.addSpacing(10)
-        self.body.addLayout(row)
 
     def _ingest_row(
         self, version: dict[str, Any], element: dict[str, Any], into: QVBoxLayout

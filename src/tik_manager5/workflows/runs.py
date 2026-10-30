@@ -33,6 +33,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from tik_manager5.core.files import bundle_files
+
 __all__ = ["RUNS_ENV", "RunDir", "default_runs_root", "hash_path"]
 
 RUNS_ENV = "TIK_RUNS_DIR"
@@ -60,12 +62,16 @@ def hash_path(path: Path) -> tuple[str, int]:
     if path.is_dir():
         digest = hashlib.sha256()
         size = 0
-        for child in sorted(p for p in path.rglob("*") if p.is_file()):
-            sha, n = hash_path(child)
+        for child in bundle_files(path):
+            sha, n = _hash_file(child)
             digest.update(child.relative_to(path).as_posix().encode("utf-8") + b"\0")
             digest.update(sha.encode("ascii") + b"\n")
             size += n
         return digest.hexdigest(), size
+    return _hash_file(path)
+
+
+def _hash_file(path: Path) -> tuple[str, int]:
     digest = hashlib.sha256()
     size = 0
     with open(path, "rb") as handle:
@@ -123,16 +129,6 @@ class RunDir:
     def remove(self) -> None:
         """Delete the run directory (after a publish was committed). Never raises."""
         shutil.rmtree(str(self.path), ignore_errors=True)
-
-    def steps(self) -> dict[str, dict[str, Any]]:
-        out = {}
-        folder = self.path / "steps"
-        if folder.is_dir():
-            for path in sorted(folder.glob("*.json")):
-                data = _read(path)
-                if data is not None and isinstance(data.get("step"), str):
-                    out[data["step"]] = data
-        return out
 
 
 def _read(path: Path) -> dict[str, Any] | None:

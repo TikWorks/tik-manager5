@@ -8,12 +8,20 @@ deleting its file changes speed, never results.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 from tik_manager5.cache.local import LocalCache
-from tik_manager5.core.errors import RecordNotFound, RecordNotReady
+from tik_manager5.core.errors import RecordNotFound, RecordNotReady, SchemaTooNew
 from tik_manager5.core.records import Record
-from tik_manager5.engine.index import IndexPort, ProjectIndex, logical_parent, ordered_children
+from tik_manager5.engine.index import (
+    IndexPort,
+    ProjectIndex,
+    logical_parent,
+    looped_head,
+    looped_moves,
+    ordered_children,
+)
 from tik_manager5.store.port import Event, StorePort
 
 __all__ = ["CacheIndex", "as_index"]
@@ -38,6 +46,9 @@ class CacheIndex:
     def rebuild(self):
         return self.cache.rebuild()
 
+    def cursor(self) -> dict[str, int]:
+        return self.cache.marks()
+
     def add(self, record: Record, event: Event | None = None) -> None:
         self.cache.add(record, (event.actor, event.seq) if event is not None else None)
 
@@ -50,13 +61,17 @@ class CacheIndex:
         return record
 
     def find(self, record_id: str) -> Record | None:
+        """None for an unknown, unsynced or newer-TM5 record; ``get`` still raises."""
         try:
             return self.get(record_id)
-        except (RecordNotFound, RecordNotReady):
+        except (RecordNotFound, RecordNotReady, SchemaTooNew):
             return None
 
     def records(self, kind: str | None = None) -> list[Record]:
         return self.cache.records(kind)
+
+    def count(self) -> int:
+        return self.cache.count()
 
     def _created_children(
         self, parent_id: str | None, kind: str | None, include_deleted: bool
@@ -79,13 +94,14 @@ class CacheIndex:
         out = self._created_children(parent_id, kind, include_deleted)
         moved = self.cache.annotation_targets("parent")
         if moved:
-            out = [r for r in out if r.id not in moved or self.parent_of(r.id) == parent_id]
+            # every id in ``moved`` has moved: skip parent_of's own annotation_targets scan
+            out = [r for r in out if r.id not in moved or logical_parent(self, r) == parent_id]
             have = {r.id for r in out}
             for record_id in sorted(moved - have):
                 record = self.find(record_id)
                 if record is None or record.id in have or (kind and record.kind != kind):
                     continue
-                if record.kind == "annotation" or self.parent_of(record_id) != parent_id:
+                if record.kind == "annotation" or logical_parent(self, record) != parent_id:
                     continue
                 if include_deleted or not self.cache.is_deleted(record_id):
                     out.append(record)
@@ -125,10 +141,16 @@ class CacheIndex:
         return sorted(self.cache.annotations(target_id, field), key=lambda r: r.id)
 
     def conflicts(self, target_id: str, field: str) -> list[Record]:
-        return self.cache.conflicts(target_id, field)
+        return self.cache.conflicts(target_id, field) or looped_head(self, target_id, field)
 
-    def conflicted_fields(self) -> list[tuple[str, str]]:
-        return self.cache.conflicted_fields()
+    def conflicted_fields(self, target_ids: Iterable[str] | None = None) -> list[tuple[str, str]]:
+        wanted = None if target_ids is None else set(target_ids)
+        found = set(self.cache.conflicted_fields(wanted))
+        moved = self.cache.annotation_targets("parent")
+        if wanted is not None:
+            moved &= wanted
+        found.update((i, "parent") for i in looped_moves(self, moved))
+        return sorted(found)
 
     def annotations(self, target_id: str, field: str) -> list[Record]:
         """Every annotation of ``field`` on the target, as ``ProjectIndex.annotations``."""

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+
 import pytest
 
 from tests.seat_world import UploadedFile
@@ -105,3 +107,51 @@ def test_assignments_are_checked(studio):
 def test_ingest_is_not_a_plain_annotation(studio):
     with pytest.raises(ValueError, match="own commands"):
         studio.engine.annotate(studio.anim.id, "ingest", {"state": "live"})
+
+
+def test_a_seat_view_is_cached_until_the_project_gains_a_record(studio, monkeypatch):
+    policy = SeatPolicy(studio.engine.store)
+    first = policy.view(studio.seat.id)
+    assert policy.index.count() == len(policy.index.records())
+    real_records = policy.index.records
+
+    def records(kind=None):
+        assert kind is not None, "the view's generation must not copy the whole index"
+        return real_records(kind)
+
+    monkeypatch.setattr(policy.index, "records", records)
+    assert policy.view(studio.seat.id) is first
+    # Another writer's record, seen through refresh: the view is read again.
+    studio.engine.create_assignment(studio.lighting.id, studio.seat.id)
+    second = policy.view(studio.seat.id)
+    assert second is not first and studio.lighting.id in second.tasks
+    assert policy.view(studio.seat.id) is second
+
+
+def test_inside_fresh_a_view_trusts_the_index_on_that_thread_only(studio, monkeypatch):
+    policy = SeatPolicy(studio.engine.store)
+    first = policy.view(studio.seat.id)
+    refreshes = []
+    real_refresh = policy.index.refresh
+
+    def counting():
+        refreshes.append(threading.get_ident())
+        real_refresh()
+
+    monkeypatch.setattr(policy.index, "refresh", counting)
+    with policy.fresh():
+        with policy.fresh():  # nested blocks
+            assert policy.view(studio.seat.id) is first
+        assert policy.view(studio.seat.id) is first
+        assert refreshes == []
+        other = threading.Thread(target=policy.view, args=(studio.seat.id,))
+        other.start()
+        other.join(5)
+        assert len(refreshes) == 1  # another thread still reads the store
+        # The index growing (this request's own write) still rebuilds the view.
+        studio.engine.create_assignment(studio.lighting.id, studio.seat.id)
+        policy.index.refresh()
+        assert studio.lighting.id in policy.view(studio.seat.id).tasks
+    refreshes.clear()
+    policy.view(studio.seat.id)
+    assert len(refreshes) == 1  # outside the block every view refreshes again

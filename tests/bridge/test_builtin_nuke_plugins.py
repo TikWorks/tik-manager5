@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from tik_bridge.handlers import nuke as nuke_handler
 from tik_bridge.handlers.nuke import STAMP_ID_KNOB, NukeHandler, set_project_directory
 from tik_bridge.nuke_setup import launch, startup
 from tik_bridge.plugins import builtin_folders
@@ -250,6 +251,23 @@ def test_render_bundle_comes_in_whole(registry, nuke, tmp_path):
     assert len(stamped(nuke)) == 2
 
 
+def test_bundle_takes_underscore_framed_sequences(registry, nuke, tmp_path):
+    """``plate_1001.dpx`` is a sequence to the engine, so it is one to the ingest too."""
+    bundle = tmp_path / "plates"
+    bundle.mkdir()
+    for name in ("plate_1001.dpx", "plate_1002.dpx", "beauty.1001.exr", "beauty.1002.exr"):
+        (bundle / name).write_bytes(b"x")
+    (bundle / "notes.txt").write_text("x")
+    ingest(registry, "sequence", bundle)
+    reads = sorted(
+        (n["file"].value(), n["first"].value(), n["last"].value()) for n in nuke.all_nodes
+    )
+    assert reads == [
+        ((bundle / "beauty.####.exr").as_posix(), 1001, 1002),
+        ((bundle / "plate_####.dpx").as_posix(), 1001, 1002),
+    ]
+
+
 def test_still_and_geometry_and_script(registry, nuke, tmp_path):
     still = tmp_path / "ref.jpg"
     still.write_bytes(b"x")
@@ -267,6 +285,23 @@ def test_still_and_geometry_and_script(registry, nuke, tmp_path):
 # -- the handler's scene inventory ---------------------------------------------------------
 
 
+def test_read_input_paths_resolve_as_nuke_reads_them(nuke, tmp_path, monkeypatch):
+    """A relative Read resolves in the project directory, not the process's cwd; a path
+    saved on another OS is mapped as the filename filter maps it."""
+    handler = NukeHandler()
+    nuke.root()["project_directory"].setValue(str(tmp_path))
+    read = nuke.nodes.Read()
+    read["file"].setValue("publish/plate.####.exr")
+    assert handler.read_input_paths() == [str(tmp_path / "publish" / "plate.####.exr")]
+    read["file"].setValue("Z:/proj/publish/a.exr")
+    monkeypatch.setattr(nuke_handler, "_REMAP", {"Z:/proj": str(tmp_path)})
+    assert handler.read_input_paths() == [str(tmp_path / "publish" / "a.exr")]
+    nuke.root()["project_directory"].setValue("")
+    nuke.root()["name"].setValue(str(tmp_path / "comp" / "main_v001.nk"))
+    read["file"].setValue("plates/bg.exr")
+    assert handler.read_input_paths() == [str(tmp_path / "comp" / "plates" / "bg.exr")]
+
+
 def test_inventory_methods(nuke, tmp_path):
     handler = NukeHandler()
     (read,) = handler.ingest(str(tmp_path / "plate.####.exr"), "pv-1", 1)
@@ -277,12 +312,48 @@ def test_inventory_methods(nuke, tmp_path):
     assert nuke.toNode(read)["file"].value().endswith("v2/plate.####.exr")
     blur = Node(nuke, "Blur", "Blur1")
     assert handler.replace_input(blur, "/x") is False
+    # A bundle's folder or a TM4 range is not one file: the session brings it in again.
+    assert handler.replace_input(read, str(tmp_path)) is False
+    assert handler.replace_input(read, str(tmp_path / "cam.1001-1100#.jpg")) is False
+    assert nuke.toNode(read)["file"].value().endswith("v2/plate.####.exr")
     handler.select_nodes([read])
     assert nuke.toNode(read).selected
     handler.remove_input(read)
     assert nuke.toNode(read) is None
     with pytest.raises(LookupError):
         handler.remove_input("Nothing1")
+
+
+def test_inventory_update_brings_a_render_bundle_in_again(nuke, project):
+    from tik_manager5.plugins import ExtractedElement
+
+    engine = project["engine"]
+    session = Session(engine, NukeHandler())
+    made = session.new_work(project["category"].id, "comp", "comp")
+    assert made.ok, made.message
+    versions = []
+    for number in (1, 2):
+
+        def extract(directory, number=number):
+            bundle = directory / "render"
+            bundle.mkdir()
+            for frame in (1, 2):
+                (bundle / f"Write1.{frame:04d}.exr").write_text(f"v{number}")
+            (bundle / "Write2.0001.jpg").write_text(f"v{number}")
+            return [ExtractedElement("render", bundle)]
+
+        versions.append(engine.publish(made.work_version.id, extract, "render"))
+    v1, v2 = versions
+    result = session.ingest(v1.id, "import", element="render")
+    assert result.ok, result.message
+    assert len(stamped(nuke)) == 2
+
+    result = session.update_input(v1.id)
+    assert result.ok, result.message
+    reads = sorted(n["file"].value() for n in nuke.all_nodes if n.node_class == "Read")
+    assert [r.rsplit("/", 1)[-1] for r in reads] == ["Write1.####.exr", "Write2.####.jpg"]
+    assert all("/v002/" in r for r in reads), reads
+    assert set(stamped(nuke).values()) == {v2.id}
 
 
 def test_project_directory_follows_the_script(nuke, project):
@@ -298,7 +369,9 @@ def test_project_directory_follows_the_script(nuke, project):
     startup.run()
     startup.run()
     assert [len(v) for v in nuke.callbacks.values()] == [1, 1, 1]
-    launch.ATTACH.started = types.SimpleNamespace(notify=lambda: calls.append("notify"))
+    launch.ATTACH.started = types.SimpleNamespace(
+        notify=lambda: calls.append("notify"), scene_replaced=lambda: calls.append("replaced")
+    )
     try:
         NukeHandler().save_as(str(Path(project["root"]) / "comp" / "a.nk"))
         nuke.callbacks["load"][0]()
@@ -306,7 +379,11 @@ def test_project_directory_follows_the_script(nuke, project):
             "\\", "/"
         )
         nuke.callbacks["close"][0]()
-        assert calls == ["notify", "notify"]
+        # An open or close drops the ingests held for the script before (TM5-175).
+        assert calls == ["replaced", "notify", "replaced", "notify"]
+        calls.clear()
+        nuke.callbacks["save"][0]()  # the same script: what it holds stays
+        assert calls == ["notify"]
     finally:
         launch.ATTACH.started = None
 

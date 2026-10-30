@@ -81,6 +81,22 @@ def test_lost_pointers_are_rebuilt_from_annotations(engine, versions):
     assert engine.store.read_pointer(live_pointer(publish)).value == p4.id
 
 
+@pytest.mark.parametrize("move", ["set_live_publish_version", "promote_publish_version"])
+def test_the_floor_covers_versions_other_machines_published(engine, make_engine, shot, move):
+    wv = engine.new_work_version(shot["work"].id, FakeSceneHandler())
+    p1, _p2 = (engine.publish(wv.id, _extract({"m": ("a.abc", b"%d" % n)}), "m") for n in (1, 2))
+    publish = p1.parent_id
+    other = make_engine(ANIL)
+    other.refresh()
+    engine.publish(wv.id, _extract({"m": ("a.abc", b"3")}), "m")  # other has not seen v3
+    getattr(other, move)(p1.id)
+    field = "live_set" if move == "set_live_publish_version" else "promoted"
+    assert other.index.current(publish, field).body["value"]["latest_number"] == 3
+    if field == "live_set":
+        assert other.publishing.expected_pointers(publish)["live"] == p1.id
+        assert other.publishing.repair_pointers(publish, dry_run=True) == []
+
+
 def test_promote_needs_supervisor_not_lead(engine, make_engine, versions):
     assert lowest_role_with("promote", PRESETS).name == "supervisor"
     assert "promote" not in PRESETS["lead"].capabilities
@@ -117,3 +133,24 @@ def test_write_protect_off_and_remove_tree(engine, shot, tmp_path):
     protect_tree(folder)
     remove_tree(folder)
     assert not folder.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX write bits and symlinks")
+def test_protect_tree_walks_nested_files_in_order_and_skips_symlinks(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_bytes(b"k")
+    package = tmp_path / "package"
+    for name in ("b/z.exr", "a/deep/y.exr", "x.abc", ".hidden"):
+        (package / name).parent.mkdir(parents=True, exist_ok=True)
+        (package / name).write_bytes(b"1")
+    (package / "link.txt").symlink_to(outside / "keep.txt")
+    (package / "linked_dir").symlink_to(outside, target_is_directory=True)
+    expected = [package / n for n in (".hidden", "a/deep/y.exr", "b/z.exr", "x.abc")]
+    assert writable_files(package) == expected  # sorted, symlinks left out
+    assert protect_tree(package) == [] and writable_files(package) == []
+    assert (outside / "keep.txt").stat().st_mode & stat.S_IWUSR  # never followed
+    assert writable_files(package / "x.abc") == []  # a file root
+    unprotect(package / "x.abc")
+    assert writable_files(package / "x.abc") == [package / "x.abc"]
+    assert writable_files(package / "link.txt") == [] and writable_files(tmp_path / "no") == []

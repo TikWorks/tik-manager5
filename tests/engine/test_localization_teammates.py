@@ -79,3 +79,31 @@ def test_overview_counts_unsent_on_every_level(world):
     anil.send([v2.id])
     arda.refresh()
     assert arda.local.overview()["counts"] == {}
+
+
+def test_overview_reads_the_share_once(world, monkeypatch):
+    """The unsent counts and the Ask to Send requests come from one refresh; is_deleted
+    is asked only of unsent versions, and a deleted one stays out."""
+    arda, anil, work, v2 = world["arda"], world["anil"], world["work"], world["v2"]
+    arda.request_send(v2.id, "for lighting")
+    v3 = anil.new_work_version(work.id, FakeSceneHandler(content="gone"))
+    anil.delete_version(v3.id, "a mistake")
+    refreshes, asked = [], []
+    real_refresh, real_deleted = anil.index.refresh, anil.index.is_deleted
+
+    def counting_refresh(*args, **kwargs):
+        refreshes.append(1)
+        return real_refresh(*args, **kwargs)
+
+    def counting_deleted(record_id):
+        asked.append(record_id)
+        return real_deleted(record_id)
+
+    monkeypatch.setattr(anil.index, "refresh", counting_refresh)
+    monkeypatch.setattr(anil.index, "is_deleted", counting_deleted)
+    seen = anil.local.overview()
+    assert len(refreshes) == 1
+    assert world["v1"].id not in asked  # at the studio: never unsent, never asked
+    assert seen["mine_here"] == [v2.id]
+    assert seen["counts"][work.id] == 1
+    assert [(r["record_id"], r["note"]) for r in seen["requests"]] == [(v2.id, "for lighting")]

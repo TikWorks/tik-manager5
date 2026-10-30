@@ -32,6 +32,7 @@ from tik_manager5.engine import naming, streams
 from tik_manager5.engine.auth import Principal
 from tik_manager5.engine.context import EngineContext
 from tik_manager5.engine.errors import DccMismatch
+from tik_manager5.engine.index import find_known
 from tik_manager5.engine.ingests import INPUT_KINDS, save_inputs
 from tik_manager5.engine.publishing import (
     current_scene_sha256,
@@ -92,7 +93,9 @@ class WorkVersions:
         return (width, height) if width > 0 and height > 0 else DEFAULT_THUMBNAIL_SIZE
 
     def _number_of(self, record_id: str) -> int | None:
-        record = self.ctx.index.find(record_id)
+        # SchemaTooNew (a newer TM5's version) propagates: advance_pointer then leaves
+        # the pointer alone instead of reading "number unknown" and moving it back.
+        record = find_known(self.ctx.index, record_id)
         if record is None:
             return None
         try:
@@ -357,26 +360,38 @@ class WorkVersions:
         abs_path: str | os.PathLike[str],
         principal: Principal,
         root_map: RootMap | None = None,
+        *,
+        refresh: bool = True,
     ) -> OpenContext | None:
         """The work version whose scene is ``abs_path``, or None (outside the project,
-        unknown, or deleted). An indexed lookup; the index catches up once on a miss.
+        unknown, or deleted). An indexed lookup; the index catches up once on a miss
+        (``refresh=False``: never, for a caller that just caught it up).
 
         With ``root_map`` the path is found under the project root wherever either is
         mounted (links resolved, aliases matched) instead of only as given."""
-        if root_map is None:
-            try:
-                rel = self.ctx.rel_path(abs_path)
-            except ValueError:
-                rel = _area_rel_path(self.ctx, abs_path)
-                if rel is None:
-                    return None
-        else:
-            found = root_map.relative(abs_path, self.ctx.project_root)
-            if found is None:
-                return None
-            rel = found
+        rel = self.rel_for_path(abs_path, root_map)
+        if rel is None:
+            return None
+        return self.context_for_rel(rel, principal, refresh=refresh)
+
+    def rel_for_path(
+        self, abs_path: str | os.PathLike[str], root_map: RootMap | None = None
+    ) -> str | None:
+        """``abs_path`` relative to the project root (or to this project's area of a Local
+        Cache Folder), or None when outside; with ``root_map`` as ``context_for_path``."""
+        if root_map is not None:
+            return root_map.relative(abs_path, self.ctx.project_root)
+        try:
+            return self.ctx.rel_path(abs_path)
+        except ValueError:
+            return _area_rel_path(self.ctx, abs_path)
+
+    def context_for_rel(
+        self, rel: str, principal: Principal, *, refresh: bool = True
+    ) -> OpenContext | None:
+        """``context_for_path`` for a project-relative scene path."""
         work_version = self.ctx.index.work_version_by_scene_path(rel)
-        if work_version is None:
+        if work_version is None and refresh:
             self.ctx.index.refresh()  # another machine may have just saved it
             work_version = self.ctx.index.work_version_by_scene_path(rel)
         if work_version is None:

@@ -13,7 +13,14 @@ import pytest
 
 from tik_manager5.commands import dcc as dcc_command
 from tik_manager5.integrations import Host, detect
-from tik_manager5.integrations.install import find_bridge, install, is_installed, targets, uninstall
+from tik_manager5.integrations.install import (
+    _existing_houdini_versions,
+    find_bridge,
+    install,
+    is_installed,
+    targets,
+    uninstall,
+)
 
 BRIDGE = Path(__file__).resolve().parents[2] / "bridge"
 
@@ -153,6 +160,79 @@ def test_detect_windows_registry_and_environment(tmp_path):
     assert [i.version for i in detect(host, ["blender"])] == ["5.0", "4.2"]
 
 
+class FakeWinreg:
+    """Just enough of ``winreg`` for the Uninstall walk; counts each key opened."""
+
+    HKEY_LOCAL_MACHINE = "HKLM"
+    HKEY_CURRENT_USER = "HKCU"
+
+    def __init__(self, keys: dict[tuple[str, str], dict[str, str]]):
+        self.keys = keys  # (hive, path) -> values; subkeys are found by path prefix
+        self.opened: list[tuple[str, str]] = []
+
+    def OpenKey(self, root, path):
+        import contextlib
+
+        self.opened.append((root, path))
+        known = {p for hive, p in self.keys if hive == root}
+        if path not in known and not any(p.startswith(path + "\\") for p in known):
+            raise OSError(path)
+        return contextlib.nullcontext((root, path))
+
+    def EnumKey(self, key, index):
+        root, path = key
+        subs = sorted(
+            {
+                p[len(path) + 1 :].split("\\")[0]
+                for h, p in self.keys
+                if h == root and p.startswith(path + "\\")
+            }
+        )
+        if index >= len(subs):
+            raise OSError(index)
+        return subs[index]
+
+    def QueryValueEx(self, key, name):
+        values = self.keys.get(key, {})
+        if name not in values:
+            raise OSError(name)
+        return values[name], 1
+
+
+def test_detect_reads_the_uninstall_tree_once(tmp_path, monkeypatch):
+    """The Uninstall entries are walked once per ``detect``, not once per DCC, and each
+    DCC still finds its own InstallLocation (HKLM before HKCU)."""
+    import importlib
+    import sys
+
+    detect_module = importlib.import_module("tik_manager5.integrations.detect")
+
+    blender = tmp_path / "D" / "Blender 4.3"
+    touch(blender / "blender.exe")
+    (blender / "4.3" / "python" / "bin").mkdir(parents=True)
+    gaffer = tmp_path / "D" / "gaffer-1.5"
+    base = detect_module._UNINSTALL_KEY
+    fake = FakeWinreg(
+        {
+            ("HKLM", rf"{base}\a"): {"DisplayName": "Blender 4.3", "InstallLocation": str(blender)},
+            ("HKLM", rf"{base}\b"): {"DisplayName": "Some Other App"},
+            ("HKCU", rf"{base}\c"): {"DisplayName": "Gaffer 1.5", "InstallLocation": str(gaffer)},
+        }
+    )
+    monkeypatch.setitem(sys.modules, "winreg", fake)
+    per_dcc = {d: detect_module._windows_registry(d) for d in detect_module.DCCS}
+    assert per_dcc["blender"] == [blender]
+    assert per_dcc["gaffer"] == [gaffer]
+    assert not any(per_dcc[d] for d in detect_module.DCCS if d not in ("blender", "gaffer"))
+
+    fake.opened.clear()
+    host = Host(system="windows", home=tmp_path, registry=detect_module._windows_registry)
+    found = {(i.dcc, i.version): i for i in detect(host)}
+    assert found[("blender", "4.3")].source == "registry"
+    assert fake.opened.count(("HKLM", base)) == 1
+    assert fake.opened.count(("HKCU", base)) == 1
+
+
 def test_detect_macos(tmp_path):
     host = macos_host(tmp_path)
     assert summary(host) == [
@@ -290,6 +370,30 @@ def test_targets_include_leftover_versions_and_overrides(tmp_path):
     assert targets(host, "maya", found)[0].folder == tmp_path / "mayaprefs/modules"
 
 
+def test_leftover_houdini_versions_stat_only_matching_names(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    for name in ("houdini20.0", "houdini19.5", "houdini20", "Documents", "projects"):
+        (home / name).mkdir(parents=True)
+    (home / "houdini21.0").write_text("a file, not a folder")
+    (home / "houdini20.5").symlink_to(home / "projects", target_is_directory=True)
+    stat_ed: list[str] = []
+    real_is_dir = Path.is_dir
+
+    def counting(self):
+        stat_ed.append(self.name)
+        return real_is_dir(self)
+
+    monkeypatch.setattr(Path, "is_dir", counting)
+    for host in (
+        Host(system="linux", home=home),
+        Host(system="windows", home=tmp_path / "elsewhere", documents=home),
+    ):
+        stat_ed.clear()
+        assert _existing_houdini_versions(host) == {"20.0", "19.5", "20.5"}
+        assert sorted(stat_ed) == ["houdini19.5", "houdini20.0", "houdini20.5", "houdini21.0"]
+    assert _existing_houdini_versions(Host(system="linux", home=tmp_path / "x")) == set()
+
+
 def test_install_skips_versioned_dccs_without_a_version(tmp_path):
     host = Host(system="linux", home=tmp_path / "home", root=tmp_path / "empty")
     actions = install(host, ["houdini", "maya"], [], BRIDGE, "")
@@ -392,18 +496,44 @@ def test_cli_install_errors(tmp_path):
     assert dcc_command.run_install(args, host) == 0
 
 
+def test_a_dcc_whose_files_do_not_decode_fails_alone(tmp_path, monkeypatch):
+    """A setup module that cannot decode a startup file reports that DCC as failed; the
+    other DCCs are still installed and uninstalled."""
+    import importlib
+
+    install_module = importlib.import_module("tik_manager5.integrations.install")
+    host = linux_host(tmp_path)
+    found = detect(host)
+    real = install_module._setup_module
+
+    class Broken:
+        @staticmethod
+        def install(*_args):
+            raise UnicodeDecodeError("utf-8", b"\xfc", 0, 1, "invalid start byte")
+
+        uninstall = install
+
+    monkeypatch.setattr(
+        install_module,
+        "_setup_module",
+        lambda bridge, dcc: Broken if dcc == "nuke" else real(bridge, dcc),
+    )
+    actions = install(host, ["nuke", "blender"], found, BRIDGE, "")
+    assert [(a.dcc, a.status) for a in actions] == [("nuke", "failed"), ("blender", "installed")]
+    actions = uninstall(host, ["nuke", "blender"], found, BRIDGE)
+    assert [(a.dcc, a.status) for a in actions] == [("nuke", "failed"), ("blender", "removed")]
+
+
 def test_bridge_setup_runs_without_a_dcc(tmp_path):
     """The bridge's own install/uninstall helpers, called as tik dcc install calls them."""
     from tik_bridge import blender_setup, houdini_setup, maya_setup, nuke_setup
 
     mod = maya_setup.install_module(str(tmp_path / "modules"), "/b", "")
-    assert maya_setup.is_tik_module_file(mod)
-    assert maya_setup.uninstall_module(str(tmp_path / "modules")) == mod
-    assert maya_setup.uninstall_module(str(tmp_path / "modules")) is None
+    assert Path(mod).read_text().startswith("+ tik_bridge ")  # what tik dcc uninstall matches
 
     package = houdini_setup.install_package(str(tmp_path / "packages"), "/b", "/e")
     assert json.loads(Path(package).read_text())["env"][0]["PYTHONPATH"]["value"] == ["/b", "/e"]
-    assert houdini_setup.uninstall_package(str(tmp_path / "packages")) == package
+    assert Path(package).name == "tik_bridge.json"  # what tik dcc uninstall removes
 
     nuke = tmp_path / "nuke"
     nuke_setup.install(str(nuke), "/b", "")
@@ -428,3 +558,16 @@ def test_python_37_dccs_are_not_supported():
     assert install("3.7").supported is False
     assert install("3.9").supported is True
     assert install(None).supported is None
+
+
+def test_cli_list_names_the_real_python_floor(tmp_path, capsys):
+    """An unsupported DCC is told the engine's floor (Python 3.9), not a newer one."""
+    pf = tmp_path / "C" / "Program Files"
+    touch(pf / "Autodesk/Maya2022/bin/maya.exe")
+    touch(pf / "Autodesk/Maya2022/bin/python37.dll")
+    home = tmp_path / "Users" / "artist"
+    home.mkdir(parents=True)
+    host = Host(system="windows", home=home, env={}, program_files=(pf,))
+    assert dcc_command.run_list(argparse.Namespace(json=False), host) == 0
+    out = capsys.readouterr().out
+    assert "no, needs Python 3.9+" in out and "3.11" not in out

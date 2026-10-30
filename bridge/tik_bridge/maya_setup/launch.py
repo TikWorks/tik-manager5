@@ -109,8 +109,14 @@ def _watch_scene(started) -> None:
     from maya import OpenMaya
 
     message = OpenMaya.MSceneMessage
-    for kind in (message.kAfterOpen, message.kAfterSave, message.kAfterNew):
-        _STATE["callbacks"].append(message.addCallback(kind, lambda *_: started.notify()))
+
+    def replaced(*_) -> None:
+        started.scene_replaced()
+        started.notify()
+
+    _STATE["callbacks"].append(message.addCallback(message.kAfterOpen, replaced))
+    _STATE["callbacks"].append(message.addCallback(message.kAfterSave, lambda *_: started.notify()))
+    _STATE["callbacks"].append(message.addCallback(message.kAfterNew, replaced))
 
 
 def _hub_running() -> bool:

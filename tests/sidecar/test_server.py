@@ -134,6 +134,43 @@ def test_other_transport_errors(server):
     assert raw(server, b"", headers=chunked)[0] == 411
 
 
+def _one_reply_server(reply: bytes) -> int:
+    """A socket on 127.0.0.1 that reads one request, sends ``reply`` and hangs up."""
+    import socket
+
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+
+    def serve():
+        conn, _ = listener.accept()
+        with conn:
+            conn.recv(65536)
+            conn.sendall(reply)
+        listener.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    return listener.getsockname()[1]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        b'HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{"jsonrpc"',  # dies mid-reply
+        b"garbage\r\n\r\n",  # not HTTP
+        b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nnot json",
+        b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n[1]",
+    ],
+    ids=["incomplete", "bad-status", "not-json", "not-an-object"],
+)
+def test_a_broken_reply_is_a_transport_error(reply):
+    """Whatever a dying or confused sidecar sends back, the client raises the documented
+    SidecarTransportError, which callers turn into "the DCC is gone"."""
+    client = SidecarClient(_one_reply_server(reply), "t", timeout=10)
+    with pytest.raises(SidecarTransportError):
+        client.call("engine.hello")
+
+
 def test_a_refused_body_still_gets_its_answer(server):
     """A request refused before its body is read still gets the refusal. Windows resets a
     connection closed with unread bytes in it, which used to lose the response."""

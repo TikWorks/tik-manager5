@@ -113,6 +113,9 @@ def _context(args: argparse.Namespace):
 
     engine = None
     scope = None
+    if getattr(args, "at", None) and not getattr(args, "project", None):
+        # without a project the role would land on the whole studio
+        raise CommandError("--at needs --project ROOT")
     if getattr(args, "project", None):
         engine = open_engine(args.project)
         projects = engine.index.records("project")
@@ -141,18 +144,19 @@ def run_show(args: argparse.Namespace) -> int:
     grants, engine, _ = _context(args)
     rights = grants.rights(engine)
     project_id = engine.ctx.project_id() if engine is not None else None
+    roles = rights.roles()  # once for every grant listed
     listed = [
-        grant_dict(g, rights, engine.index if engine else None)
+        grant_dict(g, rights, engine.index if engine else None, roles=roles)
         for g in grants.list(project_id=project_id)
     ]
     mode = rights.mode()
     if args.json:
         out = {
             "mode": mode,
-            "roles": [r.to_dict() for r in rights.roles().values()],
+            "roles": [r.to_dict() for r in roles.values()],
             "grants": listed,
             "owners": grants.owners(),
-            "recoveries": [grant_dict(g, rights) for g in grants.recoveries()],
+            "recoveries": [grant_dict(g, rights, roles=roles) for g in grants.recoveries()],
         }
         print(json.dumps(out, indent=2, sort_keys=True))
         return 0

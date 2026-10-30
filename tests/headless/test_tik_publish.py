@@ -4,15 +4,23 @@ interpreter, with the same gates and hooks as the DCC's Publish button."""
 from __future__ import annotations
 
 import json
+import os
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
 
 from tik_manager5.cli import main
 from tik_manager5.engine import Engine, Principal
-from tik_manager5.headless import HeadlessError, batch_command, batch_python
+from tik_manager5.headless import (
+    BatchCommand,
+    HeadlessError,
+    batch_command,
+    batch_python,
+    run_batch,
+)
 
 CHECKS = """
 from pathlib import Path
@@ -207,3 +215,68 @@ def test_the_programmatic_publish(project):
     assert done.ok and done.result["number"] == 1, done.output
     with pytest.raises(HeadlessError, match="is a work, not a work version"):
         publish_headless(project["engine"], project["work"].id)
+
+
+def _standalone(code):
+    argv = [sys.executable, "-c", code]
+    return BatchCommand(argv=argv, env=dict(os.environ), dcc="standalone", python=sys.executable)
+
+
+def test_a_hung_batch_run_is_stopped_at_its_timeout():
+    # A hung interpreter (a licence prompt) never closes its output.
+    hung = _standalone("import time; print('start', flush=True); time.sleep(60)")
+    start = time.monotonic()
+    done = run_batch(hung, timeout=0.5)
+    assert time.monotonic() - start < 20
+    assert not done.ok and "did not finish within 0.5s" in done.message
+    assert "start" in done.output
+    quick = run_batch(_standalone("print('hi')"), timeout=30)
+    assert quick.returncode == 0 and "hi" in quick.output
+
+
+def test_a_batch_interpreter_that_is_not_there_cannot_start(project, capsys, tmp_path):
+    missing = str(tmp_path / "missing" / "mayapy")
+    command = BatchCommand(argv=[missing, "-c", "pass"], env={}, dcc="maya", python=missing)
+    with pytest.raises(HeadlessError, match="cannot run .*TIK_MAYA_BATCH"):
+        run_batch(command)
+    root, wv = project["root"], project["wv"]
+    assert main(["publish", wv.id, "--project", str(root), "--python", missing]) == 2
+    assert "cannot run" in capsys.readouterr().err
+
+
+def test_a_newcomer_publishes_as_the_batch_resolves_them(tmp_path, capsys, monkeypatch):
+    """A login that is not a studio person yet acts as its newcomer principal, and only an
+    asked-for ``--user`` is passed on to the batch (decision 0013)."""
+    import argparse
+
+    from tik_manager5.commands import _common
+    from tik_manager5.commands.publish import resolve
+    from tik_manager5.engine import identity as identity_module
+    from tik_manager5.engine.people import newcomer_id
+    from tik_manager5.engine.settings import UserSettings
+
+    login = {"login": "arda"}
+    monkeypatch.delenv("TIK_USER", raising=False)
+    monkeypatch.setattr(identity_module, "os_login", lambda: login["login"])
+    studio = tmp_path / "x_common"
+    studio.mkdir()
+    assert main(["studio", "init", str(studio), "--name", "Studio X"]) == 0
+    UserSettings.load().set("general", "studio_folder", str(studio))
+    root = tmp_path / "show"
+    assert main(["init", str(root), "--name", "Show"]) == 0
+    engine = _common.open_engine(root)
+    task = engine.create_task(engine.index.records("project")[0].id, "notes", ["Docs"])
+    (category,) = engine.children(task.id, "category")
+    source = tmp_path / "brief.txt"
+    source.write_text("the brief")
+    _, wv, _ = engine.create_work_from_file(category.id, "brief", source)
+    capsys.readouterr()
+
+    login["login"] = "newbie"
+    argv = ["publish", wv.id, "--project", str(root), "--python", sys.executable, "--dry-run"]
+    assert main(argv) == 0
+    assert "--user" not in capsys.readouterr().out
+    args = argparse.Namespace(work_version=wv.id, project=str(root), user=None)
+    assert resolve(args)[0].principal.id == newcomer_id("newbie")
+    assert main([*argv, "--user", "arda"]) == 1
+    assert "guardrails mode" in capsys.readouterr().err

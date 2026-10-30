@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import os
+from unittest import mock
+
 import pytest
 
+from tik_manager5.engine import publishing
 from tik_manager5.engine.errors import PublishError
 from tik_manager5.engine.protect import unprotect
 from tik_manager5.engine.publishing import hash_file, inputs_from_paths
@@ -79,3 +83,66 @@ def test_an_empty_folder_is_refused(engine, ticket):
     (ticket.directory / "empty").mkdir()
     with pytest.raises(PublishError, match="is empty"):
         engine.commit_publish(ticket, [("preview", ticket.directory / "empty")], "preview")
+
+
+def test_verify_reads_a_folder_once(engine, ticket, monkeypatch):
+    folder, pieces = _playblast(ticket)
+    pv = engine.commit_publish(
+        ticket,
+        [ExtractedElement("preview", folder, {"bundled": True, "bundle_info": pieces})],
+        "preview",
+    )
+    walked = []
+    real = publishing.hash_tree
+
+    def counted(path):
+        walked.append(path)
+        return real(path)
+
+    monkeypatch.setattr(publishing, "hash_tree", counted)
+    assert engine.verify_publish_version(pv.id) == []
+    assert len(walked) == 1  # not again to compare, nor to name the files
+    image = folder / "persp.1001.jpg"
+    unprotect(image)
+    image.write_bytes(b"changed")
+    walked.clear()
+    assert engine.verify_publish_version(pv.id) == [
+        f"preview: {pv.body['elements'][0]['path']} does not match its hash",
+        "preview: persp.1001.jpg does not match its hash",
+    ]
+    assert len(walked) == 1
+
+
+def _messy_tree(root):
+    (root / "a" / "b").mkdir(parents=True)
+    (root / "a" / "b" / "deep.txt").write_bytes(b"deep")
+    (root / "a-c").write_bytes(b"dash")  # sorts before "a/b" as a string, after as a path
+    (root / ".hidden").write_bytes(b"dot")
+    (root / "empty").mkdir()
+    if hasattr(os, "symlink"):
+        try:
+            os.symlink(root / "a-c", root / "file_link")
+            os.symlink(root / "missing", root / "broken_link")
+            os.symlink(root / "a", root / "folder_link", target_is_directory=True)
+        except OSError:
+            pass
+    return root
+
+
+def test_hash_tree_matches_the_rglob_walk_without_a_stat_per_file(tmp_path):
+    root = _messy_tree(tmp_path / "bundle")
+    expected = {}
+    for child in sorted(p for p in root.rglob("*") if p.is_file()):
+        expected[child.relative_to(root).as_posix()] = list(hash_file(child))
+    sha, size, files = publishing.hash_tree(root)
+    assert list(files.items()) == list(expected.items())  # same order too
+    assert sha == publishing._tree_digest(expected) and (sha, size) == hash_file(root)
+    assert publishing.hash_tree(tmp_path / "missing") == (publishing._tree_digest({}), 0, {})
+
+    frames = tmp_path / "frames"
+    frames.mkdir()
+    for frame in range(50):
+        (frames / f"f.{frame:04d}.jpg").write_bytes(b"x")
+    with mock.patch("os.stat", wraps=os.stat) as stat:
+        publishing.hash_tree(frames)
+    assert stat.call_count < 10

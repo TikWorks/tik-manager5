@@ -109,6 +109,13 @@ def test_open_honours_force(app, script, tmp_path):
     assert handler.current_scene() == str(saved) and not handler.is_modified()
 
 
+def test_non_ascii_publish_names_make_valid_node_names(app, script, tmp_path):
+    handler = GafferHandler()
+    for stem, name in (("\u00e7ay_v003.abc", "__ay_v003"), ("\u00e9bauche.exr", "__bauche")):
+        (tmp_path / stem).write_text("x")
+        assert handler.ingest(str(tmp_path / stem), "pv", 1).getName() == name
+
+
 def test_ingest_stamps_and_inventory(app, script, tmp_path):
     handler = GafferHandler()
     abc = tmp_path / "chair_v001.abc"
@@ -241,6 +248,23 @@ def test_missing_files(registry, app, script, tmp_path):
     assert [n.getName() for n in script.selection().items] == ["gone"]
 
 
+def test_missing_files_resolves_sequences_and_variables(registry, app, script, tmp_path):
+    validator, context, _out = make(registry, "validator", "missing_files", tmp_path)
+    handler = GafferHandler()
+    (tmp_path / "beauty.1001.exr").write_text("exr")
+    (tmp_path / "look.abc").write_text("abc")
+    (tmp_path / "look.1001.exr").write_text("exr")
+    script.context().variables["script:name"] = "look"
+    assert script.context().substitute("${script:name}.####.exr") == "look.0001.exr"
+    handler.ingest(str(tmp_path / "beauty.####.exr"), "a", 1)
+    handler.ingest(str(tmp_path / "${script:name}.abc"), "b", 1)
+    handler.ingest(str(tmp_path / "${script:name}.####.exr"), "d", 1)
+    assert validator.run(context).passed
+    handler.ingest(str(tmp_path / "gone.####.exr"), "c", 1)
+    result = validator.run(context)
+    assert result.message == "1 file is missing: gone.####.exr" and result.items == ("gone_____",)
+
+
 def test_ingestors(registry, app, tmp_path):
     def ingest(name, path, role):
         Path(path).write_text("[]")
@@ -280,11 +304,16 @@ def test_menu_and_signals(app, script, monkeypatch):
     items[1][1]["command"](clicked_in)  # the error is printed, Gaffer goes on
 
     notified = []
-    monkeypatch.setattr(launch.ATTACH, "notify", lambda: notified.append(1))
+    monkeypatch.setattr(launch.ATTACH, "notify", lambda: notified.append("notify"))
+    monkeypatch.setattr(launch.ATTACH, "scene_replaced", lambda: notified.append("replaced"))
     second["fileName"].setValue("/x.gfr")  # a script added later is watched too
     script["frame"].setValue(3)  # not a save or load
     script["fileName"].setValue("/y.gfr")
-    assert notified == [1, 1]
+    # Another script is open: the held ingests are dropped before the hub hears (TM5-175).
+    assert notified == ["replaced", "notify", "replaced", "notify"]
+    notified.clear()
+    app.container.add(fake_gaffer.ScriptNode("third"))  # a new, untitled script
+    assert notified == ["replaced", "notify"]
 
 
 def test_new_version_from_the_menu(app, project, monkeypatch, hubs):
@@ -307,9 +336,6 @@ def test_install_writes_the_startup_file(tmp_path):
     text = Path(path).read_text()
     ast.parse(text, feature_version=(3, 9))
     assert "_tik_menu.install(application)" in text
-    assert gaffer_setup.uninstall(str(startup)) == [path]
-    Path(path).write_text("# mine\n")
-    assert gaffer_setup.uninstall(str(startup)) == []
 
 
 def test_detect_and_install_gaffer(tmp_path):
@@ -328,6 +354,10 @@ def test_detect_and_install_gaffer(tmp_path):
     assert is_installed(host, found)
     removed = uninstall(host, ["gaffer"], [found], BRIDGE)
     assert [a.status for a in removed] == ["removed"] and not is_installed(host, found)
+    other = home / "gaffer" / "startup" / "gui" / "tik_manager5.py"
+    other.write_text("# mine\n")  # never removes a file it did not write
+    assert [a.status for a in uninstall(host, ["gaffer"], [found], BRIDGE)] == ["not installed"]
+    assert other.is_file()
 
 
 def test_hub_knows_gaffer_scripts():

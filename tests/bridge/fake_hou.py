@@ -180,15 +180,26 @@ OPEN_PARMS = (
 )
 
 
+class NodeTypeCategory:
+    def __init__(self, name):
+        self._name = name
+
+    def name(self):
+        return self._name
+
+
 class NodeType:
-    def __init__(self, name, definition=None):
-        self._name, self._definition = name, definition
+    def __init__(self, name, definition=None, category="Object"):
+        self._name, self._definition, self._category = name, definition, category
 
     def name(self):
         return self._name
 
     def definition(self):
         return self._definition
+
+    def category(self):
+        return NodeTypeCategory(self._category)
 
 
 class Node:
@@ -214,7 +225,20 @@ class Node:
         return self._path.rsplit("/", 1)[-1]
 
     def type(self):
-        return NodeType(self.type_name, self.hou.definitions.get(self.type_name))
+        return NodeType(self.type_name, self.hou.definitions.get(self.type_name), self._category())
+
+    def _category(self):
+        """As Houdini: what sits under /obj, or in a subnet there, is an object; what
+        sits inside any other object (a geo's SOPs) is not."""
+        head, _sep, _name = self._path.rpartition("/")
+        if not head.startswith("/obj"):
+            return "Object" if head == "" else "Other"
+        if head == "/obj":
+            return "Object"
+        parent = self.hou.nodes.get(head)
+        if parent is not None and parent.type_name == "subnet" and parent._category() == "Object":
+            return "Object"
+        return "Sop"
 
     def createDigitalAsset(self, name, hda_file_name, description="", **kwargs):  # noqa: N802
         definition = Definition(self.hou, name, hda_file_name)

@@ -122,9 +122,12 @@ def test_texture_export(painter, tmp_path):
     }
     handler.export_textures(str(tmp_path), "PBR", "starter_assets", "exr", "16")
     assert "sizeLog2" not in painter.exports[-1]["exportParameters"][0]["parameters"]
-    painter.export_status = ExportStatus.Error
-    with pytest.raises(RuntimeError, match="disk full"):
-        handler.export_textures(str(tmp_path), "PBR", "starter_assets", "exr", "16")
+    painter.export_status = ExportStatus.Warning  # a preset channel the project lacks
+    assert len(handler.export_textures(str(tmp_path), "PBR", "starter_assets", "exr", "16")) == 6
+    for failed in (ExportStatus.Error, ExportStatus.Cancelled):
+        painter.export_status = failed
+        with pytest.raises(RuntimeError, match="disk full"):
+            handler.export_textures(str(tmp_path), "PBR", "starter_assets", "exr", "16")
     assert (
         texture_export_config("/t", [], "u", "exr", 32, None)["exportParameters"][0]["parameters"][
             "bitDepth"
@@ -160,7 +163,7 @@ def test_ingest_stamps_and_inventory(painter, tmp_path):
 
     again = handler.ingest(str(mesh), "pv-mesh", 1)  # a project is open: the mesh reloads
     assert again == node and painter.open_project["mesh"] == str(mesh)
-    painter.reload_status = ReloadStatus.Error
+    painter.reload_status = ReloadStatus.ERROR
     with pytest.raises(RuntimeError, match="could not reload the mesh"):
         handler.reload_mesh(str(newer))
 
@@ -170,6 +173,36 @@ def test_ingest_stamps_and_inventory(painter, tmp_path):
         handler.ingest(str(tmp_path / "notes.txt"), "pv", 1)
     with pytest.raises(ValueError, match="mode"):
         handler.ingest(str(mesh), "pv", 1, "merge")
+
+
+def test_mesh_reload_waits_for_painter(painter, tmp_path, monkeypatch):
+    """The reload finishes later, from Painter's event loop: only a reload that succeeded
+    is stamped."""
+    handler = SubstanceHandler()
+    new_project(painter, tmp_path)
+    pumped = []
+
+    def pump():
+        pumped.append(1)
+        painter.process_events()
+
+    monkeypatch.setattr(SubstanceHandler, "_pump_events", staticmethod(pump))
+    painter.reload_deferred = True
+    newer = tmp_path / "body_v002.fbx"
+    node = handler.ingest(str(newer), "pv-mesh", 2)
+    assert pumped and painter.open_project["mesh"] == str(newer)
+    assert [pv for pv, _n, _i in handler.iter_input_stamps()] == ["pv-mesh"]
+    painter.reload_status = ReloadStatus.ERROR
+    with pytest.raises(RuntimeError, match="could not reload the mesh: ReloadStatus.ERROR"):
+        handler.ingest(str(tmp_path / "body_v003.fbx"), "pv-mesh3", 3)
+    with pytest.raises(RuntimeError, match="could not reload the mesh"):
+        handler.replace_input(node, str(tmp_path / "body_v003.fbx"))
+    assert node.path == str(newer)
+    assert [pv for pv, _n, _i in handler.iter_input_stamps()] == ["pv-mesh"]
+    monkeypatch.setattr(SubstanceHandler, "_pump_events", staticmethod(lambda: None))
+    monkeypatch.setattr("tik_bridge.handlers.substance.RELOAD_TIMEOUT", 0.0)
+    with pytest.raises(RuntimeError, match="did not finish reloading"):
+        handler.reload_mesh(str(newer))
 
 
 def test_image_needs_a_project(painter, tmp_path):
@@ -360,14 +393,23 @@ def test_menu_and_events(painter, monkeypatch):
     menu.actions[1].slots[0](False)  # the error is printed, Substance Painter goes on
 
     notified = []
-    monkeypatch.setattr(launch.ATTACH, "notify", lambda: notified.append(1))
-    sys.modules["substance_painter"].event.emit("ProjectSaved")
-    assert notified == [1]
+    monkeypatch.setattr(launch.ATTACH, "notify", lambda: notified.append("notify"))
+    monkeypatch.setattr(launch.ATTACH, "scene_replaced", lambda: notified.append("replaced"))
+    events = sys.modules["substance_painter"].event
+    events.emit("ProjectSaved")  # what the project holds stays
+    assert notified == ["notify"]
+    notified.clear()
+    events.emit("ProjectOpened")  # the held ingests are dropped (TM5-175)
+    events.emit("ProjectCreated")
+    events.emit("ProjectAboutToClose")
+    assert notified == ["replaced", "notify"] * 3
+    notified.clear()
 
     plugin.close_plugin()
     assert menu.deleted and bar.removed == [menu]
-    sys.modules["substance_painter"].event.emit("ProjectSaved")
-    assert notified == [1]  # unhooked
+    for name in plugin.EVENTS:
+        events.emit(name)
+    assert notified == []  # unhooked
 
 
 def test_new_version_from_the_menu(painter, project, tmp_path, monkeypatch, hubs):
@@ -426,6 +468,45 @@ def test_main_thread_carries_calls_to_the_invoker(monkeypatch):
     assert results == [7, "raised"]
 
 
+def test_requests_wait_for_a_mesh_reload_that_pumps_events(painter, tmp_path):
+    """The reload pumps Qt events until Painter reports; a hub request that arrives
+    meanwhile runs after the ingest, never nested inside it, and clicks are left out."""
+    import os
+    import threading
+    import time
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from tik_bridge import qt
+
+    if not qt.available():
+        pytest.skip("no working PySide here")
+    app = qt.QtWidgets.QApplication.instance() or qt.QtWidgets.QApplication([])
+    handler = SubstanceHandler()
+    new_project(painter, tmp_path)
+    painter.reload_deferred = True
+    main = QtMainThread()
+    main.install()
+    order = []
+
+    def request():  # what the hub's state poll would read
+        order.append(("request", [pv for pv, _n, _i in handler.iter_input_stamps()]))
+
+    worker = threading.Thread(target=lambda: main.call(request))
+    worker.start()
+    time.sleep(0.2)  # the request is queued for the main thread
+
+    def finished():
+        order.append(("reloaded", None))
+        painter.process_events()
+
+    qt.QtCore.QTimer.singleShot(50, finished)
+    newer = tmp_path / "body_v002.fbx"
+    main.call(lambda: handler.ingest(str(newer), "pv-mesh", 2))  # a menu action
+    worker.join(5)
+    app.processEvents()
+    assert order == [("reloaded", None), ("request", ["pv-mesh"])]
+
+
 def test_install_writes_the_startup_module(tmp_path):
     startup = tmp_path / "python" / "startup"
     (path,) = substance_setup.install(str(startup), str(BRIDGE), "/engine")
@@ -433,11 +514,6 @@ def test_install_writes_the_startup_module(tmp_path):
     ast.parse(text, feature_version=(3, 9))
     assert repr(str(BRIDGE).replace("\\", "/")) in text and "'/engine'" in text
     assert "def start_plugin" in text and "def close_plugin" in text
-    assert substance_setup.is_tik_script(path)
-    assert substance_setup.uninstall(str(startup)) == [path]
-    other = startup / "tik_manager5.py"
-    other.write_text("# someone else's\n")
-    assert substance_setup.uninstall(str(startup)) == [] and other.is_file()
 
 
 def test_detect_and_install_substance(tmp_path):
@@ -468,6 +544,10 @@ def test_detect_and_install_substance(tmp_path):
     assert (script / "tik_manager5.py").is_file() and is_installed(host, found)
     removed = uninstall(host, ["substance"], [found], BRIDGE)
     assert [a.status for a in removed] == ["removed"] and not is_installed(host, found)
+    other = script / "tik_manager5.py"
+    other.write_text("# someone else's\n")  # never removes a file it did not write
+    assert [a.status for a in uninstall(host, ["substance"], [found], BRIDGE)] == ["not installed"]
+    assert other.is_file()
 
     custom = Host(
         system="linux",

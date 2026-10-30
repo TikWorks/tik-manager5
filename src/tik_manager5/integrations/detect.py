@@ -43,8 +43,9 @@ import os
 import re
 import sys
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 from tik_manager5.core import dccs
 
@@ -57,6 +58,7 @@ __all__ = [
     "Host",
     "detect",
     "detect_dcc",
+    "windows_fixed_drives",
 ]
 
 DCCS = dccs.dcc_ids()
@@ -169,7 +171,7 @@ class Host:
                     program_files.append(Path(value))
             if not program_files:
                 program_files.append(Path("C:/Program Files"))
-            for folder in drive_program_files(Path(f"{d}:/") for d in _windows_fixed_drives()):
+            for folder in drive_program_files(Path(f"{d}:/") for d in windows_fixed_drives()):
                 if folder not in program_files:
                     program_files.append(folder)
             return cls(
@@ -248,6 +250,10 @@ class DccInstall:
 def detect(host: Host | None = None, dccs: Iterable[str] = DCCS) -> list[DccInstall]:
     """Every install of ``dccs`` found on ``host``, newest version first per DCC."""
     host = host or Host.current()
+    if host.system == "windows" and host.registry is _windows_registry:
+        # The Uninstall tree is the same for every DCC: walk it once for this call.
+        entries = _uninstall_entries()
+        host = replace(host, registry=lambda dcc: _windows_registry(dcc, entries))
     found: list[DccInstall] = []
     for dcc in dccs:
         found.extend(detect_dcc(host, dcc))
@@ -610,7 +616,51 @@ _UNINSTALL_NAMES = {
 }
 
 
-def _windows_registry(dcc: str) -> list[Path]:  # pragma: no cover - Windows only
+def _reg_subkeys(winreg, root, path):  # pragma: no cover - Windows only
+    try:
+        with winreg.OpenKey(root, path) as key:
+            index = 0
+            while True:
+                try:
+                    yield winreg.EnumKey(key, index)
+                except OSError:
+                    return
+                index += 1
+    except OSError:
+        return
+
+
+def _reg_value(winreg, root, path, name):  # pragma: no cover - Windows only
+    try:
+        with winreg.OpenKey(root, path) as key:
+            return str(winreg.QueryValueEx(key, name)[0])
+    except OSError:
+        return None
+
+
+_UNINSTALL_KEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
+
+
+def _uninstall_entries() -> list[tuple[Any, str, str]]:  # pragma: no cover - Windows only
+    """``(hive, key path, DisplayName)`` of every Uninstall entry, HKLM before HKCU: read
+    once per ``detect`` and matched against each DCC's name there."""
+    try:
+        import winreg
+    except ImportError:
+        return []
+    entries: list[tuple[Any, str, str]] = []
+    for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        for sub in _reg_subkeys(winreg, root, _UNINSTALL_KEY):
+            path = rf"{_UNINSTALL_KEY}\{sub}"
+            entries.append((root, path, _reg_value(winreg, root, path, "DisplayName") or ""))
+    return entries
+
+
+def _windows_registry(
+    dcc: str, uninstall: list[tuple[Any, str, str]] | None = None
+) -> list[Path]:  # pragma: no cover - Windows only
+    """Install folders the registry names for ``dcc``. ``uninstall`` is the Uninstall
+    entries already read (``_uninstall_entries``); left out, they are read now."""
     try:
         import winreg
     except ImportError:
@@ -618,24 +668,10 @@ def _windows_registry(dcc: str) -> list[Path]:  # pragma: no cover - Windows onl
     hklm = winreg.HKEY_LOCAL_MACHINE
 
     def subkeys(root, path):
-        try:
-            with winreg.OpenKey(root, path) as key:
-                index = 0
-                while True:
-                    try:
-                        yield winreg.EnumKey(key, index)
-                    except OSError:
-                        return
-                    index += 1
-        except OSError:
-            return
+        return _reg_subkeys(winreg, root, path)
 
     def value(root, path, name):
-        try:
-            with winreg.OpenKey(root, path) as key:
-                return str(winreg.QueryValueEx(key, name)[0])
-        except OSError:
-            return None
+        return _reg_value(winreg, root, path, name)
 
     folders: list[Path] = []
     if dcc == "maya":
@@ -661,14 +697,12 @@ def _windows_registry(dcc: str) -> list[Path]:  # pragma: no cover - Windows onl
                 found = value(hklm, rf"SOFTWARE\Side Effects Software\{sub}", "InstallPath")
                 if found:
                     folders.append(Path(found))
-    for root in (hklm, winreg.HKEY_CURRENT_USER):
-        base = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
-        for sub in subkeys(root, base):
-            name = value(root, rf"{base}\{sub}", "DisplayName") or ""
-            if _UNINSTALL_NAMES[dcc].match(name):
-                location = value(root, rf"{base}\{sub}", "InstallLocation")
-                if location:
-                    folders.append(Path(location))
+    entries = uninstall if uninstall is not None else _uninstall_entries()
+    for root, path, name in entries:
+        if _UNINSTALL_NAMES[dcc].match(name):
+            location = value(root, path, "InstallLocation")
+            if location:
+                folders.append(Path(location))
     return folders
 
 
@@ -683,7 +717,7 @@ def drive_program_files(drives: Iterable[Path]) -> list[Path]:
     return out
 
 
-def _windows_fixed_drives() -> list[str]:  # pragma: no cover - Windows only
+def windows_fixed_drives() -> list[str]:  # pragma: no cover - Windows only
     """This computer's local fixed drive letters. Network, removable and optical drives
     are left out: looking at a disconnected one can stall for seconds."""
     try:

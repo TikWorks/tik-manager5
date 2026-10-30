@@ -73,6 +73,16 @@ def test_a_bad_folder_refuses_before_the_claim_and_the_save(world):
     assert arda.store.list_claims(world["work"].id) == []
 
 
+def test_a_bad_folder_refuses_new_work_from_file_before_the_work_is_made(world, tmp_path):
+    source = tmp_path / "incoming.ma"
+    source.write_text("from a vendor")
+    arda = world["make"](folder=world["root"] / "inside-the-project")
+    with pytest.raises(LocalCacheProblem, match="Settings > Localization"):
+        arda.create_work_from_file(world["category"].id, "vendor", source)
+    names = [w.body["name"] for w in arda.children(world["category"].id, "work")]
+    assert names == ["hero_Model_main"]  # no empty work holds the name
+
+
 def test_new_work_from_file_saves_locally_too(world, tmp_path):
     source = tmp_path / "incoming.ma"
     source.write_text("from a vendor")
@@ -152,6 +162,49 @@ def test_a_save_after_the_send_replaces_origin_only_if_unchanged(world):
     local.write_text("three")
     (refused,) = arda.send([version.id])
     assert not refused.ok and origin.read_text() == "edited at the studio"
+
+
+def test_a_replace_that_fails_leaves_origin_and_no_temp(world, monkeypatch):
+    from tik_manager5.core.errors import StoreBusy
+    from tik_manager5.store.fs import atomic
+
+    arda = world["arda"]
+    version = arda.new_work_version(world["work"].id, FakeSceneHandler(content="one"))
+    arda.send([version.id])
+    local = arda.locate(version.id).local_path
+    arda.save(version.id, FakeSceneHandler(content="two"))
+    os.utime(local, ns=(1, 1))
+
+    def busy(src, dst):
+        raise StoreBusy("the studio file is open")
+
+    monkeypatch.setattr(atomic, "replace", busy)
+    (failed,) = arda.send([version.id])
+    assert not failed.ok
+    origin = arda.ctx.abs_path(version.body["scene_path"])
+    assert origin.read_text() == "one"
+    assert not [p for p in origin.parent.iterdir() if p.name.endswith(send_mod.TEMP_SUFFIX)]
+
+
+def test_a_folder_that_cannot_be_put_in_place_is_rolled_back(tmp_path, monkeypatch):
+    target = tmp_path / "scene"
+    target.mkdir()
+    (target / "a.txt").write_text("studio")
+    temp = tmp_path / f".scene.x{send_mod.TEMP_SUFFIX}"
+    temp.mkdir()
+    (temp / "a.txt").write_text("mine")
+    real = os.rename
+
+    def refuse(src, dst):
+        if str(src) == str(temp):
+            raise PermissionError("someone at the studio holds a file")
+        real(src, dst)
+
+    monkeypatch.setattr(os, "rename", refuse)
+    with pytest.raises(PermissionError):
+        send_mod._place_over(temp, target)
+    assert (target / "a.txt").read_text() == "studio"
+    assert [p.name for p in tmp_path.iterdir()] == ["scene"]
 
 
 def test_a_frozen_version_is_not_replaced(world):

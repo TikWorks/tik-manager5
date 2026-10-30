@@ -27,13 +27,13 @@ def connect_tools(window: MainWindow) -> None:
     bar.tool_requested.connect(lambda name: run_tool(window, name))
 
 
-def load_tools(window: MainWindow, refresh: bool = False) -> list[dict[str, Any]]:
+def load_tools(window: MainWindow) -> list[dict[str, Any]]:
     """Ask the DCC for its tools and fill the menu; returns them."""
     tools: list[dict[str, Any]] = []
     problem = ""
     if window.api.dcc and window.api.is_open:
         try:
-            found = window.api.call("dcc.extensions", refresh=refresh)
+            found = window.api.call("dcc.extensions")
             tools = list(found.get("extensions") or [])
         except HubError as exc:
             problem = f"Could not list the tools: {exc.message}"

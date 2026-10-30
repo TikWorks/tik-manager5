@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -83,7 +83,13 @@ class PickerDialog(QDialog):
         self.tree.setUniformRowHeights(True)
         self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self.tree.header().setStretchLastSection(False)
-        self.tree.currentItemChanged.connect(lambda _now, _before: self._show_work())
+        # Reading a work's versions stats each one's files, so moving across works only
+        # reads the work the artist stops on.
+        self._show_timer = QTimer(self)
+        self._show_timer.setSingleShot(True)
+        self._show_timer.setInterval(200)
+        self._show_timer.timeout.connect(self._show_work)
+        self.tree.currentItemChanged.connect(lambda _now, _before: self._work_changed())
         split.addWidget(self.tree)
         self.versions = QTreeWidget()
         self.versions.setObjectName("picker:versions")
@@ -181,10 +187,30 @@ class PickerDialog(QDialog):
             found = find(self.tree.topLevelItem(i))
             if found is not None:
                 self.tree.setCurrentItem(found)
+                self._show_timer.stop()
+                self._show_work()
                 return True
         return False
 
+    def _work_changed(self) -> None:
+        item = self.tree.currentItem()
+        node = item.data(0, NODE_ROLE) if item is not None else None
+        if not node or node.get("kind") != "work":
+            self._show_work()  # nothing to read
+            return
+        # The previous work's versions go at once, so Use cannot return one of them.
+        self.versions.blockSignals(True)
+        self.versions.clear()
+        self.versions.blockSignals(False)
+        self.use_button.setEnabled(False)
+        set_role(self.path_label, "muted")
+        self.path_label.setToolTip("")
+        self._path_text = ""
+        self.path_label.setText("Reading versions...")
+        self._show_timer.start()
+
     def _show_work(self) -> None:
+        self._show_timer.stop()
         self.versions.clear()
         item = self.tree.currentItem()
         node = item.data(0, NODE_ROLE) if item is not None else None

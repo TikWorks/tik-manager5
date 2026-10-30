@@ -11,6 +11,7 @@ Proxies from the environment are ignored: the sidecar is always on 127.0.0.1.
 
 from __future__ import annotations
 
+import http.client
 import itertools
 import json
 import os
@@ -87,9 +88,15 @@ class SidecarClient:
             except (ValueError, AttributeError):
                 pass
             raise SidecarTransportError(exc.code, str(detail)) from None
-        except (urllib.error.URLError, OSError) as exc:
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
+            # HTTPException: a DCC that dies mid-reply (IncompleteRead) or a garbled one.
             raise SidecarTransportError(None, f"sidecar unreachable: {exc}") from None
-        return json.loads(raw) if raw else None
+        try:
+            return json.loads(raw) if raw else None
+        except ValueError as exc:  # UnicodeDecodeError is a ValueError too
+            raise SidecarTransportError(
+                None, f"sidecar sent a reply that is not JSON: {exc}"
+            ) from None
 
     def call(self, method: str, params: dict[str, Any] | None = None, **kwargs: Any) -> Any:
         """Call one method; returns its result or raises ``SidecarRpcError``."""
@@ -98,7 +105,7 @@ class SidecarClient:
         payload = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": merged}
         response = self.post(payload)
         if not isinstance(response, dict):
-            raise SidecarError(f"unexpected response {response!r}")
+            raise SidecarTransportError(None, f"unexpected response {response!r}")
         if "error" in response:
             err = response["error"]
             raise SidecarRpcError(int(err.get("code", 0)), str(err.get("message")), err.get("data"))

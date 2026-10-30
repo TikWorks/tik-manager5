@@ -2,12 +2,14 @@
 
 ``GatewayClient`` holds the seat's access token (short-lived) and refresh token. It
 refreshes the access token before it expires and once more when the gateway says it has
-(``expired``); a revoked seat raises ``SeatUnauthorized`` with code ``revoked``.
+(``expired``) or refuses its signature (``unauthorized``: the project's token key was
+rotated); a revoked seat raises ``SeatUnauthorized`` with code ``revoked``.
 """
 
 from __future__ import annotations
 
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
@@ -35,6 +37,9 @@ DEFAULT_TIMEOUT = 30.0
 #: Refresh this many seconds before the access token runs out.
 REFRESH_MARGIN = 30.0
 _CHUNK = 1024 * 1024
+#: A checked download is dated this far back, past the sandbox's racy window (2 s), so
+#: its stamp can be trusted at once: any later edit gets a newer mtime.
+_SETTLED_NS = 3_000_000_000
 
 
 def _is_loopback(host: str) -> bool:
@@ -126,21 +131,33 @@ class GatewayClient:
 
     def download(self, record_id: str, role: str, target: str | os.PathLike[str]) -> Path:
         """Stream one file to ``target`` (through a temporary file beside it), checking its
-        SHA-256 against what the gateway says."""
+        SHA-256 against what the gateway says. Checked bytes are dated a few seconds back,
+        so the sandbox may remember their hash straight away."""
         target = Path(target)
         path = f"/v1/files/{quote(record_id)}?{urlencode({'role': role})}"
-        response = self._open("GET", path)
+        try:
+            response = self._open("GET", path)
+        except SeatUnauthorized as exc:
+            if not self._refreshable(exc):
+                raise
+            self.refresh()
+            response = self._open("GET", path)
         tmp = target.with_name(f".{target.name}.part")
         target.parent.mkdir(parents=True, exist_ok=True)
         digest = hashlib.sha256()
         try:
             with response, open(tmp, "wb") as handle:
                 expected = response.headers.get(protocol.SHA_HEADER, "")
-                while chunk := response.read(_CHUNK):
+                while chunk := self._read(response, _CHUNK):
                     digest.update(chunk)
                     handle.write(chunk)
             if expected and digest.hexdigest() != expected:
                 raise SeatError(f"{target.name} arrived damaged; pull again", "damaged")
+            if expected:
+                # Done on the private .part, before the rename: nothing can edit the
+                # bytes in between, so no edit can share the back-dated mtime.
+                now = time.time_ns()
+                os.utime(tmp, ns=(now, now - _SETTLED_NS))
             os.replace(tmp, target)
         except BaseException:
             tmp.unlink(missing_ok=True)
@@ -231,13 +248,18 @@ class GatewayClient:
         try:
             return self._request(method, path, body, **kwargs)
         except SeatUnauthorized as exc:
-            if exc.code != "expired" or not self.refresh_token:
+            if not self._refreshable(exc):
                 raise
             raw = kwargs.get("raw")
             if raw is not None:
                 raw.seek(0)
             self.refresh()
             return self._request(method, path, body, **kwargs)
+
+    def _refreshable(self, exc: SeatUnauthorized) -> bool:
+        """Whether a refused access token is worth one refresh: it ran out, or its signature
+        is refused because the key was rotated. A revoked seat fails at the refresh."""
+        return exc.code in ("expired", "unauthorized") and bool(self.refresh_token)
 
     def _request(
         self,
@@ -250,7 +272,7 @@ class GatewayClient:
         headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         with self._open(method, path, body, auth=auth, raw=raw, headers=headers) as response:
-            data = response.read()
+            data = self._read(response)
         try:
             doc = json.loads(data.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
@@ -285,17 +307,31 @@ class GatewayClient:
             return self._opener.open(request, timeout=self.timeout)
         except urllib.error.HTTPError as exc:
             self._raise(exc)
-        except OSError as exc:  # URLError, timeouts, resets
+        except (OSError, http.client.HTTPException) as exc:
+            # URLError, timeouts and resets are OSErrors; a reply that is not HTTP at all
+            # (a TLS gateway asked over http://, the wrong port) is an HTTPException
             reason = getattr(exc, "reason", exc)
             raise SeatUnreachable(
                 f"the gateway at {self.url} is not answering ({reason})"
             ) from None
         raise AssertionError("unreachable")  # pragma: no cover
 
+    def _read(self, response: Any, size: int | None = None) -> bytes:
+        """``response.read(size)``, a connection dropped mid-answer raising ``SeatUnreachable``.
+
+        Only the network read is converted: a local disk error while saving stays an OSError.
+        """
+        try:
+            return response.read(size)
+        except (OSError, http.client.HTTPException) as exc:
+            raise SeatUnreachable(
+                f"the gateway at {self.url} broke off mid-answer ({str(exc) or type(exc).__name__})"
+            ) from None
+
     def _raise(self, exc: urllib.error.HTTPError) -> None:
         try:
             doc = json.loads(exc.read().decode("utf-8"))
-        except (ValueError, UnicodeDecodeError, OSError):
+        except (ValueError, UnicodeDecodeError, OSError, http.client.HTTPException):
             doc = {}
         if not isinstance(doc, dict):
             doc = {}

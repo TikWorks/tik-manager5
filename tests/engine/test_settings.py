@@ -9,6 +9,7 @@ import json
 
 import pytest
 
+from tests.grant_helper import grant
 from tik_manager5.core import settings as st
 from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.engine import Engine, GrantPolicy, actor_for
@@ -92,6 +93,25 @@ def test_user_settings_round_trip_and_drop_bad_values(tmp_path):
     assert studio_folder(UserSettings.load(path)) is None
 
 
+def test_user_settings_keep_what_this_build_does_not_know(tmp_path):
+    # A newer build sharing the file wrote a section, a key and a value this one rejects.
+    path = tmp_path / "settings.json"
+    newer = {
+        "future_section": {"a": 1},
+        "general": {"future_key": True},
+        "viewers": {"usd_viewer": 3},
+    }
+    path.write_text(json.dumps(newer))
+    user = UserSettings.load(path)
+    assert user.values == {} and user.get("general", "future_key") is None
+    user.set("general", "studio_folder", "/mnt/studio")
+    on_disk = json.loads(path.read_text())
+    assert on_disk == {**newer, "general": {"future_key": True, "studio_folder": "/mnt/studio"}}
+    assert UserSettings.load(path).values == {"general": {"studio_folder": "/mnt/studio"}}
+    user.unset("general", "studio_folder")
+    assert json.loads(path.read_text()) == newer
+
+
 def test_studio_folder_falls_back_to_the_environment(monkeypatch, tmp_path):
     monkeypatch.setenv("TIK_STUDIO", str(tmp_path))
     assert studio_folder() == tmp_path
@@ -136,7 +156,7 @@ def test_settings_live_on_the_project_or_the_studio_only(engine, shot):
 def test_setting_needs_configure(make_engine, engine, shot):
     p = shot["project"].id
     engine.create_principal(p, "Anil")
-    engine.create_grant(p, ANIL.id, p, ["read_meta", "publish"])
+    grant(engine, p, ANIL.id, p, ["read_meta", "publish"])
     anil = make_engine(ANIL, policy=GrantPolicy(engine.store))
     with pytest.raises(PermissionDenied):
         anil.set_setting("preview", "codec", "h264")
@@ -196,7 +216,6 @@ def test_a_project_inherits_the_studio_and_overrides_it(studio_dir, engine, shot
     codec = resolved.item("preview", "codec")
     assert (codec.value, codec.source) == ("prores", "project")
     assert codec.scopes == {"project": "prores", "studio": "h264"}
-    assert codec.inherited_for("project") == ("h264", "studio")
     crf = resolved.item("preview", "crf_value")
     assert (crf.value, crf.source) == (18, "studio")
     where = resolved.where["studio"]
@@ -280,6 +299,25 @@ def test_resolve_without_a_project(studio_dir):
         "updates",
         "help",
     ]
+
+
+def test_a_personal_projects_roles_resolve_from_the_project_only(
+    studio_dir, engine, shot, monkeypatch
+):
+    """A project the studio did not accept reads its own roles (``Rights.roles``), so the
+    studio's are listed as ignored."""
+    from tik_manager5.engine import access
+
+    studio = engine.studio()
+    studio.max_age = 0
+    studio.set("roles", "supervisor", {"label": "Sup", "capabilities": ["promote"]})
+    engine.set_setting("roles", "lead", {"label": "Lead", "capabilities": ["review"]})
+    monkeypatch.setattr(access, "studio_applies", lambda _engine: False)
+    roles = engine.settings()
+    assert roles.item("roles", "lead").source == "project"
+    assert roles.item("roles", "lead").ignored == ()
+    sup = roles.item("roles", "supervisor")
+    assert (sup.source, sup.value, sup.ignored) == ("default", None, ("studio",))
 
 
 def test_engine_without_studio(backend, tmp_path, studio_dir):

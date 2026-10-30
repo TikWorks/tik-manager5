@@ -142,9 +142,11 @@ def run_save(args: argparse.Namespace) -> int:
         )
         folder = template_folder("studio" if args.studio else "user")
         if args.studio:
-            studio = engine.studio()
-            if studio is not None:
-                studio.require()  # needs manage_settings on the studio
+            from tik_manager5.commands.access import _studio
+
+            # the studio at the folder written to (not this project's studio, which can
+            # differ or be unknown here); needs manage_settings there
+            _studio(str(folder.parent)).require()
         path = save_template(template, folder, overwrite=args.force)
     except TikError as exc:
         raise CommandError(str(exc)) from None

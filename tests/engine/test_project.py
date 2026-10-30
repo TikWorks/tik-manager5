@@ -1,11 +1,14 @@
 import pytest
 
 from tik_manager5.cache import LocalCache
+from tik_manager5.core import canonical
 from tik_manager5.core.records import Record
-from tik_manager5.engine import CacheIndex, IndexPort, Principal, ProjectIndex, actor_for
+from tik_manager5.engine import CacheIndex, Engine, IndexPort, Principal, ProjectIndex, actor_for
 from tik_manager5.engine.errors import InvalidName, NameCollision, WrongKind
+from tik_manager5.engine.grants import Grants
+from tik_manager5.store.memory import MemoryBackend, MemoryStore
 
-from .conftest import ANIL
+from .conftest import ANIL, ARDA
 
 
 def test_hierarchy_and_children(engine, shot):
@@ -156,12 +159,20 @@ def test_index_catches_up_from_other_writers(make_engine, shot):
     assert task.id in {r.id for r in arda.index.children(shot["shot"].id)}
 
 
-def test_grant_requires_scope_in_project(engine, shot):
-    other = engine.create_project("Other")
-    with pytest.raises(ValueError):
-        engine.create_grant(other.id, "x", shot["shot"].id, ["read_meta"])
-    with pytest.raises(ValueError):
-        engine.create_grant(shot["project"].id, "x", shot["shot"].id, ["fly"])
+def test_grant_requires_scope_in_project(engine, shot, tmp_path):
+    with pytest.raises(ValueError, match="unknown capabilities"):
+        Grants(engine=engine).set_role("x", None, scope_id=shot["shot"].id, capabilities=["fly"])
+    # A scope from another project's store is not inside this one.
+    other = Engine(MemoryStore(actor_for(ARDA, "ws"), MemoryBackend()), tmp_path / "other", ARDA)
+    other.create_project("Other")
+    with pytest.raises(ValueError, match="is not inside this project"):
+        Grants(engine=engine).set_role(
+            "x",
+            None,
+            scope_id=other.ctx.project_id(),
+            capabilities=["read_meta"],
+            project_engine=other,
+        )
 
 
 def test_engine_uses_requested_index(engine, index_kind):
@@ -177,3 +188,70 @@ def test_records_are_stamped_with_actor_host(engine, shot):
     for record in shot.values():
         assert record.host == "ws"
         assert created[record.id] == f"{record.created_by}@{record.host}"
+
+
+@pytest.mark.parametrize("change", [{"kind": "future_kind"}, {"schema_version": 2}])
+def test_engine_without_a_cache_opens_a_project_holding_a_newer_tm5_s_record(tmp_path, change):
+    root = tmp_path / "show"
+    root.mkdir()
+    first = Engine.open(root, ARDA, host="ws1")
+    project = first.create_project("show")
+    future = {**Record.new("task", project.id, "arda").to_dict(), **change}
+    path = first.store.record_path(future["id"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(canonical.dumps(future))
+    first.store.append_event("record.created", future["id"], {"kind": future["kind"]})
+    task = first.create_task(project.id, "model", [])
+
+    again = Engine.open(root, ARDA, host="ws2")  # an in-memory index, as the CLI uses
+    assert again.store.get_record(task.id).id == task.id
+    assert [r.id for r in again.children(project.id)] == [task.id]
+    again.index.refresh()  # not asked for again, and still not fatal
+
+
+def test_project_index_rebuild_fetches_only_what_the_scan_missed(engine, shot, monkeypatch):
+    """The scan reads every record; only an id in the logs it missed is read one by one."""
+    store = engine.store
+    fetched = []
+    get_record = store.get_record
+    monkeypatch.setattr(store, "get_record", lambda rid: fetched.append(rid) or get_record(rid))
+    index = ProjectIndex(store)
+    assert fetched == []
+    assert {r.id for r in index.records()} == {r.id for r in store.iter_records()}
+    events = list(store.read_events())
+    assert index.cursor() == {"arda@ws": max(e.seq for e in events)}
+    created = next(e for e in events if e.record_id == shot["work"].id)
+    assert index.event_of(shot["work"].id) == (created.actor, created.seq)
+    # A record whose file the scan does not see yet (not synced) is fetched once.
+    iter_records = store.iter_records
+    monkeypatch.setattr(
+        store,
+        "iter_records",
+        lambda **kw: (r for r in iter_records(**kw) if r.id != shot["work"].id),
+    )
+    index = ProjectIndex(store)
+    assert fetched == [shot["work"].id]
+    assert index.find(shot["work"].id) is not None
+
+
+def test_project_index_records_by_kind(engine, shot):
+    """``records(kind)`` matches a scan of every record, in the same order, after adds,
+    refreshes and rebuilds."""
+    engine.annotate(shot["work"].id, "status", "wip")
+    engine.create_task(shot["shot"].id, "fx", ["FX"])
+    index = ProjectIndex(engine.store)
+    index.add(shot["task"])  # a duplicate add changes nothing
+
+    def check():
+        everything = index.records()
+        kinds = {r.kind for r in everything} | {"grant", "no_such_kind"}
+        for kind in kinds:
+            assert index.records(kind) == [r for r in everything if r.kind == kind]
+
+    check()
+    engine.annotate(shot["work"].id, "status", "done")
+    index.refresh()
+    assert len(index.records("annotation")) == len(engine.index.records("annotation"))
+    check()
+    index.rebuild()
+    check()

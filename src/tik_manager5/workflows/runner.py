@@ -76,7 +76,6 @@ from tik_manager5.workflows.runs import RunDir, hash_path
 _log = logging.getLogger(__name__)
 
 __all__ = [
-    "STEP_STATES",
     "StepResult",
     "PlannedStep",
     "WorkflowRunResult",
@@ -84,9 +83,6 @@ __all__ = [
     "WorkflowRunner",
     "run_action",
 ]
-
-#: What became of a step in one run.
-STEP_STATES = ("ok", "warning", "failed", "skipped", "blocked")
 
 _VALIDATION_STATES = {
     ValidationState.OK: "ok",
@@ -108,6 +104,7 @@ class StepResult:
     plugin: str
     kind: str
     target: str = ""
+    #: What became of the step: "ok", "warning", "failed", "skipped" or "blocked".
     state: str = "ok"
     message: str = ""
     detail: str = ""
@@ -132,10 +129,6 @@ class StepResult:
     def vetoed(self) -> bool:
         """A hook stopped the publish here."""
         return self.kind == "action" and self.state == "failed"
-
-    @property
-    def ran(self) -> bool:
-        return self.state not in ("skipped", "blocked")
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {

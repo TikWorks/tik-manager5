@@ -25,7 +25,8 @@ import sqlite3
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
@@ -36,6 +37,7 @@ from tik_manager5.core.annotations import RESERVED_ANNOTATION_FIELDS as RESERVED
 from tik_manager5.core.annotations import tracker_field
 from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.core.ids import is_id
+from tik_manager5.core.iters import zip_equal
 from tik_manager5.core.records import Record
 from tik_manager5.engine import AllowAllPolicy, Engine, GrantPolicy, Principal
 from tik_manager5.engine.deletion import deleted_info
@@ -286,6 +288,39 @@ class OpenProject:
     engine: Engine
     actor: str
     lock: threading.RLock = field(default_factory=threading.RLock)
+    #: The ``LocalCache`` the api opened for this handle (None: in memory, or attached),
+    #: closed with the handle so its SQLite file handles go at once.
+    cache: Any = None
+
+    def release(self) -> threading.Thread | None:
+        """Close the cache, never under a request that is still reading it, and never
+        blocking the caller (the hub's UI thread, a DCC's main thread on exit): a request
+        holding the lock (a send, a verify, a refresh on a slow share) or a snapshot being
+        written leaves the close to a background thread, which is returned."""
+        cache = self.cache
+        if cache is None:
+            return None
+        if self.lock.acquire(blocking=False):
+            try:
+                if not cache.snapshot_running():
+                    self._close_cache(cache)
+                    return None
+            finally:
+                self.lock.release()
+
+        def close_later() -> None:
+            with self.lock:  # after the last request using it
+                self._close_cache(cache)
+
+        closer = threading.Thread(target=close_later, name="tik-cache-close", daemon=True)
+        closer.start()
+        return closer
+
+    def _close_cache(self, cache: Any) -> None:
+        try:
+            cache.close()
+        except (OSError, sqlite3.Error) as exc:  # pragma: no cover - best effort
+            LOG.warning("closing the local cache of %s failed: %s", self.project_root, exc)
 
     def describe(self) -> dict[str, Any]:
         store_root = getattr(self.engine.store, "root", None)
@@ -334,6 +369,8 @@ class SidecarApi:
         self.on_shutdown = on_shutdown
         self._projects: dict[str, OpenProject] = {}
         self._lock = threading.Lock()
+        #: Caches still closing in the background (``OpenProject.release``).
+        self._closers: list[threading.Thread] = []
         #: Background jobs (a TM4 import) by id; each is guarded by ``jobs_lock``.
         self.jobs: dict[str, Any] = {}
         self.jobs_lock = threading.Lock()
@@ -360,13 +397,21 @@ class SidecarApi:
             engine_policy = AllowAllPolicy()
         else:
             engine_policy = None  # the project's access mode decides (AccessPolicy)
-        engine = Engine(
-            store, root, principal, engine_policy, index=self._cache_for(root, actor, store)
-        )
-        engine.read_max_age = self.read_max_age
-        if not self.trusted:
-            self.resolve_identity(engine, requested.id if requested is not None else self.requested)
-        return self.attach(engine, actor=engine.store.actor)
+        cache = self._cache_for(root, actor, store)
+        try:
+            engine = Engine(store, root, principal, engine_policy, index=cache)
+            engine.read_max_age = self.read_max_age
+            if not self.trusted:
+                self.resolve_identity(
+                    engine, requested.id if requested is not None else self.requested
+                )
+        except BaseException:
+            if cache is not None:
+                cache.close()
+            raise
+        project = self.attach(engine, actor=engine.store.actor)
+        project.cache = cache
+        return project
 
     def resolve_identity(self, engine: Engine, requested: str | None = None):
         """Make ``engine`` act as whoever this login is in its project's studio."""
@@ -379,11 +424,12 @@ class SidecarApi:
         if self.cache_dir is None:
             return None
         from tik_manager5.cache import LocalCache
-        from tik_manager5.cache.location import cache_file
+        from tik_manager5.cache.location import cache_file, remove_stale_caches
 
         path = cache_file(self.cache_dir, root, actor)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
+            remove_stale_caches(path)
             return LocalCache(path, store, snapshots=True)
         except (OSError, sqlite3.Error) as exc:
             LOG.warning("no local cache for %s (%s); indexing in memory", root, exc)
@@ -406,15 +452,43 @@ class SidecarApi:
 
     def close(self, handle: str) -> bool:
         with self._lock:
-            return self._projects.pop(handle, None) is not None
+            project = self._projects.pop(handle, None)
+            # A running transfer worker finishes its queue; nothing can reach it any more.
+            self.__dict__.get("local_transfers", {}).pop(handle, None)
+        if project is None:
+            return False
+        self._closing(project.release())
+        return True
+
+    def _closing(self, closer: threading.Thread | None) -> None:
+        with self._lock:
+            self._closers = [t for t in self._closers if t.is_alive()]
+            if closer is not None:
+                self._closers.append(closer)
 
     def projects(self) -> list[OpenProject]:
         with self._lock:
             return list(self._projects.values())
 
-    def close_all(self) -> None:
+    def close_all(self, wait: float | None = None) -> None:
+        """Close every project without blocking. With ``wait`` (seconds), also wait up to
+        that long for caches still closing, including those of projects closed earlier,
+        and for the snapshots they finish: a process about to exit (``serve.run``) would
+        otherwise cut a snapshot off halfway through writing it to the share."""
         with self._lock:
+            projects = list(self._projects.values())
             self._projects.clear()
+            self.__dict__.get("local_transfers", {}).clear()
+        for project in projects:
+            self._closing(project.release())
+        if wait is None:
+            return
+        deadline = time.monotonic() + wait
+        with self._lock:
+            closers = list(self._closers)
+        for closer in closers:
+            closer.join(max(0.0, deadline - time.monotonic()))
+        self._closing(None)
 
 
 def default_principal() -> Principal:
@@ -1256,10 +1330,13 @@ def _conflicts_resolve(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any] | N
         return record_dict(engine.resolve_conflict(p["target_id"], p["field"], p["annotation_id"]))
 
 
-def _conflicted_fields(engine: Engine) -> dict[str, list[str]]:
-    """Target id -> its conflicted fields, sorted (cheap: one index pass)."""
+def _conflicted_fields(
+    engine: Engine, target_ids: Iterable[str] | None = None
+) -> dict[str, list[str]]:
+    """Target id -> its conflicted fields, sorted (cheap: one index pass), for the whole
+    project or only ``target_ids``."""
     out: dict[str, list[str]] = {}
-    for target_id, field_name in engine.index.conflicted_fields():
+    for target_id, field_name in engine.index.conflicted_fields(target_ids):
         out.setdefault(target_id, []).append(field_name)
     return out
 
@@ -1769,15 +1846,15 @@ def _works_direct_publish(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
         required = engine.category_definition_of(p["category_id"]).get("validations") or []
         check_validations(validations, required)
     with project.lock:
-        work, work_version, _created = engine.create_work_from_file(
+        work, work_version, record = engine.direct_publish(
             p["category_id"],
             p["name"],
             p["file_path"],
+            p["notes"],
             dcc=p["dcc"],
-            notes=p["notes"],
             vendor=p["vendor"],
+            validations=validations,
         )
-        record = engine.publish_snapshot(work_version.id, p["notes"], validations)
     return {
         "work": work.to_dict(),
         "work_version": work_version.to_dict(),
@@ -2072,7 +2149,8 @@ def _files_exist(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
             continue
         target = Path(os.path.abspath(raw))
         inside = root in target.parents or (area is not None and area in target.parents)
-        out[raw] = bool(inside and (target.is_file() or target.is_dir()))
+        # One stat (a file or a folder: a bundle), a round trip on the share.
+        out[raw] = bool(inside and target.exists())
     return {"exists": out}
 
 
@@ -2233,7 +2311,11 @@ def _work_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]
         engine.refresh_for_read()
         index = engine.index
         found = index.work_versions(p["work_id"], include_deleted=bool(p["include_deleted"]))
-        conflicted = _conflicted_fields(engine)
+        conflicted = _conflicted_fields(engine, [r.id for r in found])
+        # Where each file is, from records alone (decision 0014): one call for all the
+        # rows, so the hubs' presence is read once, not once per unsent version.
+        storage = engine.local.storage_state([r.id for r in found])
+        live_inputs: dict[str, Any] = {}
         for work_version in found:
             scene = _project_file(
                 engine,
@@ -2257,12 +2339,11 @@ def _work_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]
                     "deleted_info": deleted_info(index, work_version.id),
                     "published": bool(index.publish_versions_of_work_version(work_version.id)),
                     "inputs": _inputs_of(index, work_version),
-                    "out_of_date": _out_of_date_count(engine, work_version),
+                    "out_of_date": _out_of_date_count(engine, work_version, live_inputs),
                     "notes": engine.current_notes(work_version),
                     "notes_edited": bool(index.notes(work_version.id)),
                     "conflicts": conflicted.get(work_version.id, []),
-                    # Where its file is, from records alone (decision 0014).
-                    "storage": engine.local.storage_state([work_version.id]).get(work_version.id),
+                    "storage": storage.get(work_version.id),
                     **_latest_preview(engine, previews_of(index, work_version)),
                     **_quick_checks(index, work_version),
                 }
@@ -2295,13 +2376,14 @@ def _latest_preview(engine: Engine, previews: list[dict[str, Any]]) -> dict[str,
     return {"previews": len(previews), "preview_media": media}
 
 
-def _out_of_date_count(engine: Engine, record: Record) -> int:
+def _out_of_date_count(engine: Engine, record: Record, live: dict[str, Any]) -> int:
     """How many of ``record``'s inputs are behind (``Engine.out_of_date``; TM5-173): the
-    lists badge it. Read from the index, no file is touched."""
+    lists badge it. Read from the index and each input publish's live pointer, once per
+    list (``live`` is shared by its rows)."""
     if not tracked_inputs(engine.index, record):
         return 0
     try:
-        return len(engine.out_of_date(record.id))
+        return len(engine.out_of_date(record.id, live=live))
     except Exception:  # a broken input never hides the version
         return 0
 
@@ -2407,8 +2489,10 @@ def _publish_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, A
         live = engine.resolve(publish.id)
         promoted = engine.resolve(publish.id, via="promoted")
         found = index.publish_versions(publish.id, include_deleted=bool(p["include_deleted"]))
-        conflicted = _conflicted_fields(engine)
+        conflicted = _conflicted_fields(engine, [pv.id for pv in found])
+        storage = engine.local.storage_state([pv.id for pv in found])  # one presence read
         stable = _stable_folders(engine, publish.id, check, {"live": live, "promoted": promoted})
+        live_inputs: dict[str, Any] = {}
         for pv in found:
             body = pv.body
             elements = [
@@ -2426,12 +2510,12 @@ def _publish_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, A
                     "deleted_info": deleted_info(index, pv.id),
                     "elements": elements,
                     "inputs": _inputs_of(index, pv),
-                    "out_of_date": _out_of_date_count(engine, pv),
+                    "out_of_date": _out_of_date_count(engine, pv, live_inputs),
                     "thumbnail_path": _existing(engine, current_thumbnail(index, pv), check),
                     "notes": engine.current_notes(pv),
                     "notes_edited": bool(index.notes(pv.id)),
                     "conflicts": conflicted.get(pv.id, []),
-                    "storage": engine.local.storage_state([pv.id]).get(pv.id),
+                    "storage": storage.get(pv.id),
                 }
             )
     return {
@@ -2500,6 +2584,10 @@ def _open_by_dict(seen: OpenBy, index) -> dict[str, Any]:
     }
 
 
+#: Works' presence folders ``presence.who_has_open`` reads at once (as the store's readers).
+_PRESENCE_READERS = 16
+
+
 @method(
     "presence.who_has_open",
     "Who has these works open, judged by this sidecar's presence tracker (live, assumed "
@@ -2528,8 +2616,21 @@ def _presence_who(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     works: dict[str, list[dict[str, Any]]] = {}
     with project.lock:
         for work_id in ids:
-            seen = engine.who_has_open(
-                work_id, include_self=p["include_self"], include_stale=p["include_stale"]
+            engine.authorize("read", work_id)
+        store = engine.store
+    # Each work's notes are a folder listing on the share: read them in parallel and
+    # outside the project lock (store reads are thread-safe), then judge them under it.
+    if len(ids) > 1:
+        with ThreadPoolExecutor(
+            max_workers=_PRESENCE_READERS, thread_name_prefix="tik-presence"
+        ) as pool:
+            notes = list(pool.map(store.read_presence, ids))
+    else:
+        notes = [store.read_presence(work_id) for work_id in ids]
+    with project.lock:
+        for work_id, found in zip_equal(ids, notes):
+            seen = engine.judge_open(
+                work_id, found, include_self=p["include_self"], include_stale=p["include_stale"]
             )
             works[work_id] = [_open_by_dict(s, engine.index) for s in seen]
     return {"works": works}
@@ -2643,11 +2744,10 @@ def _check_cursor(after: Any) -> dict[str, int]:
 
 
 def _tip(engine: Engine) -> dict[str, int]:
-    cursor: dict[str, int] = {}
-    for event in engine.store.read_events():
-        if event.seq > cursor.get(event.actor, 0):
-            cursor[event.actor] = event.seq
-    return cursor
+    # A full refresh (never read_max_age's) reads every log to its end, past the index's
+    # cursor only; the cursor then holds each actor's last seq, with no history re-read.
+    engine.refresh()
+    return engine.index.cursor()
 
 
 @method(
@@ -2693,8 +2793,12 @@ def _events_poll(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     while True:
         with project.lock:
             engine.authorize("read", None)
-            events = engine.store.read_events(after)
-            if events:
+            store = engine.store
+        # The logs are read outside the project lock (store reads are thread-safe), so an
+        # idle long poll holds it only to absorb what it found.
+        events = store.read_events(after)
+        if events:
+            with project.lock:
                 engine.refresh()
         if events or time.monotonic() >= deadline:
             break

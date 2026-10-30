@@ -211,14 +211,12 @@ class HelpActions:
             self,
             support=self.help_setting("help", "support_link", True) is not False,
         )
-        self.about_dialog = dialog
         dialog.exec()
 
     def check_for_updates(self: MainWindow) -> None:
         from tik_manager5_hub.views.help_dialogs import UpdateDialog
 
         dialog = UpdateDialog(self)
-        self.update_dialog = dialog
         dialog.start()
         dialog.exec()
 

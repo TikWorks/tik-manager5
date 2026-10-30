@@ -27,10 +27,8 @@ from typing import List, Optional
 
 from tik_bridge.maya_setup import _engine_arg, bridge_dir
 
-__all__ = ["PLUGIN_PATH_ENV", "install", "plugin_folder", "plugin_text", "uninstall"]
+__all__ = ["install", "plugin_folder", "plugin_text", "uninstall"]
 
-#: The variable that names the folders Trigger loads plugins from.
-PLUGIN_PATH_ENV = "TRIGGER_PLUGIN_PATH"
 MARKER = "# Tik Manager 5 for Trigger: written by tik dcc install."
 #: Plugin name -> the bridge module whose ``register()`` it runs.
 PLUGINS = {

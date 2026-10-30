@@ -58,3 +58,5 @@ def test_cache_index_matches_project_index_edges(tmp_path):
         assert index.get(hidden.id) == hidden
         assert index.label(hidden.id) == "H"
         assert index.find("not-an-id") is None
+        # count() is len(records()), deleted ones and the lazily found one included.
+        assert index.count() == len(index.records())

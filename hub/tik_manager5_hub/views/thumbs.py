@@ -8,7 +8,9 @@ thread) when it lands, and views repaint. Loads are newest-first, so the rows on
 come in before ones scrolled past.
 
 A work version's thumbnail is written once when the version is saved, so a loaded image
-stays valid (a replacement is a new file, TM5-151); ``clear()`` (Refresh) forgets everything.
+stays valid (a replacement is a new file, TM5-151). A missing one may still be syncing from
+another machine: ``forget_missing()`` (every Refresh, live updates too) reads those again on
+their next ``get``. ``clear()`` forgets everything.
 
 ``fit=True`` scales the image to fit inside the box, keeping all of it (the caller
 letterboxes it); the default fills the box and crops the middle.
@@ -127,6 +129,12 @@ class Thumbnails(QObject):
     def missing(self, path: str | None, width: int, height: int, fit: bool = False) -> bool:
         """True once a load found no readable image at ``path``."""
         return bool(path) and self._cache.get((path, width, height, fit)) is _MISSING
+
+    def forget_missing(self) -> None:
+        """Forget the paths found missing, so their next ``get`` reads them again (a
+        thumbnail saved on another machine may have synced since). UI thread only."""
+        for key in [k for k, v in self._cache.items() if v is _MISSING]:
+            del self._cache[key]
 
     def clear(self) -> None:
         with self._cond:

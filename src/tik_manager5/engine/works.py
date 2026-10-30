@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import os
 import shutil
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -39,12 +39,15 @@ from tik_manager5.engine.errors import (
     SourceFileError,
 )
 from tik_manager5.engine.publishing import (
+    copy_and_hash_file,
+    copy_and_hash_tree,
     current_scene_sha256,
     hash_file,
     hash_tree,
     inputs_from_paths,
     recorded_scene_sha256,
 )
+from tik_manager5.engine.required_notes import check_notes
 
 __all__ = [
     "DCC_EXTENSIONS",
@@ -94,8 +97,7 @@ class FileCopy:
         return ""
 
     def save_as(self, path: str | os.PathLike[str]) -> str:
-        expected = hash_file(self.source)[0]
-        shutil.copyfile(self.source, path)
+        expected = copy_and_hash_file(self.source, path)[0]  # the source is read once
         copied = hash_file(path)[0]
         if copied != expected:
             raise SourceFileError(
@@ -132,10 +134,9 @@ class FolderCopy(FileCopy):
 
     def save_as(self, path: str | os.PathLike[str]) -> str:
         target = Path(path)
-        expected_sha, _size, expected = hash_tree(self.source)
-        if not expected:
+        if not any(p.is_file() for p in self.source.rglob("*")):
             raise SourceFileError(f"{self.source} has no files")
-        shutil.copytree(self.source, target)
+        expected_sha, _size, expected = copy_and_hash_tree(self.source, target)
         copied_sha, _size, copied = hash_tree(target)
         if copied_sha != expected_sha:
             bad = sorted(r for r in set(expected) | set(copied) if expected.get(r) != copied.get(r))
@@ -162,6 +163,8 @@ class Works:
         notes: str = "",
         vendor: str = "",
         template: Mapping[str, Any] | None = None,
+        *,
+        before_claim: Callable[[str, str], None] | None = None,
     ) -> tuple[Record, Record, bool]:
         """Copy ``file_path`` (a file, or a folder: TM5-107) in as the next work version of
         the work ``name`` in a category. ``template`` (``{id, scope, label}``) says it was a
@@ -173,6 +176,9 @@ class Works:
         file must have an extension; a folder must hold files. Nothing is written when
         the source is not usable. The work version records where it came from
         (``delivery``: source path, ``vendor`` when given, when it was received).
+        ``before_claim(target_id, dcc)`` runs once the source is checked and before anything
+        is written (the live work's id, or the category's when a work is to be created);
+        it may raise to stop the copy (the pre hooks' ``Veto``).
         """
         self.ctx.authorize(principal, "create_work", category_id)
         category = self.ctx.get(category_id, "category")
@@ -192,9 +198,21 @@ class Works:
                     "restore it first"
                 )
 
-        _subprojects, task_name, category_name = self.ctx.category_path_names(category)
+        subprojects, task_name, category_name = self.ctx.category_path_names(category)
         full_name = naming.construct_work_name(task_name, category_name, name)
         work = self._existing(category_id, full_name, dcc)
+        # new_work_version's refusals before a number is claimed (TM5-158 notes, the file
+        # name, a Local Cache Folder that cannot take it), run here too: a new work record
+        # is written below and records are write-once, so a refusal after it would leave
+        # an empty work holding the name.
+        check_notes(self.ctx, notes, "work_version")
+        ext = None if source.is_dir() else naming.normalize_extension(source.suffix)
+        naming.work_file_path(subprojects, task_name, category_name, dcc, full_name, 1, ext)
+        local = getattr(self.work_versions, "local", None)
+        if local is not None:
+            local.save_area(work if work is not None else category)
+        if before_claim is not None:
+            before_claim(work.id if work is not None else category_id, dcc)
         created = work is None
         if work is None:
             try:
@@ -247,8 +265,14 @@ class Works:
         work = self.ctx.get(old.parent_id or "", "work")
         if self.ctx.index.is_deleted(work_version_id):
             raise SourceFileError("this work version is deleted: restore it first")
-        source = self.ctx.abs_path(old.body["scene_path"])
+        # Its local copy when this machine holds one (decision 0014), else the studio's.
+        source = self.ctx.file_path(old)
         if not source.exists():
+            if old.body.get("storage") == "local":
+                raise SourceFileError(
+                    f"the file of this work version is not on this machine ({old.host} has "
+                    f"it and has not sent it yet): {source}"
+                )
             raise SourceFileError(f"the file of this work version is missing: {source}")
         dcc = str(work.body.get("dcc", ""))
         if source.is_dir():
@@ -333,7 +357,7 @@ def _first_image(source: Path) -> Path | None:
     if source.is_file():
         return source if source.suffix.lower() in IMAGE_EXTENSIONS else None
     for path in sorted(source.rglob("*")):
-        if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS:
+        if path.suffix.lower() in IMAGE_EXTENSIONS and path.is_file():  # stat images only
             return path
     return None
 

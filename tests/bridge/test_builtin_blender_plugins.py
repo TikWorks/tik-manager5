@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import sys
 import threading
+import types
 from pathlib import Path
 
 import pytest
@@ -25,7 +26,7 @@ from tik_manager5.plugins import (
     run_ingest,
 )
 
-from .fake_bpy import add_object, make_bpy, make_collection, mesh
+from .fake_bpy import ID, Object, add_object, make_bpy, make_collection, mesh
 
 EXPECTED = {
     "validator": {"fps", "frame_range", "ngons", "missing_files"},
@@ -257,6 +258,21 @@ def test_runner_publishes_every_extract(registry, bpy, tmp_path):
     }, [o.message for o in outcomes]
 
 
+def test_export_objects_keeps_first_seen_order_once_and_in_the_layer(bpy):
+    from tik_bridge.plugins.blender import _blender
+
+    props = make_collection("props")
+    bpy.context.scene.collection.children.link(props)
+    cup = add_object(bpy, "cup", collection=props)
+    plate = add_object(bpy, "plate", collection=props)
+    plate_b = add_object(bpy, "plate_b")
+    stray = Object("plate_stray")  # in bpy.data, not in the view layer
+    bpy.data.objects.append(stray)
+    bpy.data.collections.append(props)
+    assert _blender.export_objects({"objects": "props plate*"}) == [cup, plate, plate_b]
+    assert _blender.export_objects({"objects": "plate* props"}) == [cup, plate, plate_b]
+
+
 # -- validators ------------------------------------------------------------------------------
 
 
@@ -308,6 +324,28 @@ def test_missing_files(registry, bpy, tmp_path):
     assert result.items == ("pCube1", "pCube2")
 
 
+def test_missing_files_walks_a_shared_material_once(registry, bpy, tmp_path):
+    BlenderHandler().save_as(str(tmp_path / "shot.blend"))
+    gone = ID("gone", filepath="/nowhere/gone.png", source="FILE", packed_file=None)
+    bpy.data.images.append(gone)
+    reads = []
+
+    class Material(ID):
+        @property
+        def node_tree(self):
+            reads.append(self.name)
+            return types.SimpleNamespace(nodes=[types.SimpleNamespace(image=self.image)])
+
+    shared = Material("shared", image=gone)
+    clean = Material("clean", image=None)
+    for name, material in (("a", shared), ("b", clean), ("c", shared), ("d", shared)):
+        slots = [types.SimpleNamespace(material=None), types.SimpleNamespace(material=material)]
+        add_object(bpy, name, material_slots=slots)
+    result = check(registry, "missing_files", tmp_path)
+    assert result.items == ("a", "c", "d")
+    assert sorted(reads) == ["clean", "shared"]
+
+
 # -- ingest and the scene inventory -----------------------------------------------------------
 
 
@@ -349,11 +387,29 @@ def test_inventory_methods(bpy, tmp_path):
 
     handler.select_nodes([library])
     assert sorted(o.name for o in bpy.context.scene.objects if o.selected) == ["body", "eyes"]
+    # A linked object outside the view layer (a bone widget) is skipped, never made active.
+    widget = Object("a_widget", library=library)
+    bpy.data.objects.insert(0, widget)
+    handler.select_nodes([library])
+    assert bpy.context.view_layer.objects.active.name == "body"
+    bpy.data.objects.remove(widget)
     handler.remove_input(fbx)
     assert "prop" not in bpy.data.collections and "Body" not in bpy.data.objects
     handler.remove_input(library)
     assert not bpy.data.libraries and "body" not in bpy.data.objects
     assert [pv for pv, _n, _node in handler.iter_input_stamps()] == ["pv-1"]
+
+
+def test_an_appended_blend_is_not_repathed_through_its_caches(bpy, tmp_path):
+    handler = BlenderHandler()
+    (appended,) = handler.ingest(str(tmp_path / "shot.blend"), "pv-1", 1, mode="import")
+    cache = ID("anim.abc", filepath="/caches/anim.abc")
+    obj = next(iter(handler.input_objects(appended)))
+    obj.modifiers.append(types.SimpleNamespace(type="MESH_SEQUENCE_CACHE", cache_file=cache))
+    # Its caches read other files: the session removes it and appends the new version.
+    assert handler.replace_input(appended, str(tmp_path / "v2" / "shot.blend")) is False
+    assert cache.filepath == "/caches/anim.abc"
+    assert handler.replace_input(appended, "/caches/v2/anim.abc")
 
 
 # -- the hub's requests on Blender's main thread ------------------------------------------------
@@ -398,7 +454,7 @@ def test_host_starts_the_timer_and_new_version_runs(bpy, monkeypatch, project):
     assert level == "INFO" and "v002" in message
     started = object()
     monkeypatch.setattr(launch.HubAttach, "host", lambda self: started)
-    assert launch.host() is started
+    assert launch.ATTACH.host() is started
     assert bpy.app.timers.is_registered(launch.pump)
     BlenderHandler().save_as("/tmp/elsewhere.blend")
     monkeypatch.setattr(launch.ATTACH, "show_hub", lambda: None)

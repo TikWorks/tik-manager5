@@ -22,7 +22,16 @@ from typing import Any, Callable, Optional, Tuple
 from tik_bridge.handlers.blender import BlenderHandler
 from tik_bridge.hub_attach import HubAttach
 
-__all__ = ["ATTACH", "call_in_main", "host", "notify", "pump", "report", "run_action", "show_hub"]
+__all__ = [
+    "ATTACH",
+    "call_in_main",
+    "notify",
+    "scene_replaced",
+    "pump",
+    "report",
+    "run_action",
+    "show_hub",
+]
 
 #: How often the timer looks for hub requests, in seconds.
 PUMP_INTERVAL = 0.05
@@ -110,12 +119,15 @@ ATTACH = _Attach(
 )
 
 
-def host():
-    return ATTACH.host()
-
-
 def notify() -> None:
     ATTACH.notify()
+
+
+def scene_replaced() -> None:
+    """The open scene is another one (opened or new): drop the ingests held for the
+    one before (``Session.scene_replaced``). The scene callbacks call this before
+    :func:`notify`."""
+    ATTACH.scene_replaced()
 
 
 def show_hub():

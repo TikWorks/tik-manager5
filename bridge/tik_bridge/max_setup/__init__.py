@@ -24,7 +24,7 @@ Python 3.9 syntax. Nothing here imports ``pymxs`` at module level.
 from __future__ import annotations
 
 import os
-from typing import List, Optional, Tuple
+from typing import Optional, Tuple
 
 from tik_bridge.maya_setup import _engine_arg, bridge_dir
 
@@ -34,7 +34,6 @@ __all__ = [
     "install",
     "launcher_text",
     "startup_text",
-    "uninstall",
     "user_scripts_dir",
 ]
 
@@ -90,22 +89,10 @@ def install(
     if not os.path.isdir(startup_dir):
         os.makedirs(startup_dir)
     launcher = os.path.join(scripts_dir, LAUNCHER_FILE)
-    with open(launcher, "w") as handle:
+    with open(launcher, "w", encoding="utf-8") as handle:
         handle.write(launcher_text(bridge_path or bridge_dir(), _engine_arg(engine_path)))
     startup = os.path.join(startup_dir, STARTUP_FILE)
-    with open(startup, "w") as handle:
+    # With a BOM 3ds Max reads the script as Unicode, not in the ANSI code page.
+    with open(startup, "w", encoding="utf-8-sig") as handle:
         handle.write(startup_text(launcher))
     return launcher, startup
-
-
-def uninstall(scripts_dir: str) -> List[str]:
-    """Remove what :func:`install` wrote; return the files removed."""
-    removed = []
-    for path in (
-        os.path.join(scripts_dir, "startup", STARTUP_FILE),
-        os.path.join(scripts_dir, LAUNCHER_FILE),
-    ):
-        if os.path.isfile(path):
-            os.remove(path)
-            removed.append(path)
-    return removed

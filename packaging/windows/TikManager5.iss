@@ -75,6 +75,17 @@ SignedUninstaller=yes
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
+[InstallDelete]
+; An upgrade replaces the code whole, as on macOS and Linux: a module an earlier version had
+; must not be left behind to be imported. defaults.json (the default studio) stays.
+Type: filesandordirs; Name: "{app}\src"
+Type: filesandordirs; Name: "{app}\bridge"
+Type: filesandordirs; Name: "{app}\hub"
+Type: filesandordirs; Name: "{app}\python"
+Type: filesandordirs; Name: "{app}\bin"
+Type: filesandordirs; Name: "{app}\wheels"
+Type: filesandordirs; Name: "{app}\licenses"
+
 [Files]
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
@@ -83,7 +94,7 @@ Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs c
 Name: "{autoprograms}\Tik Manager Hub"; Filename: "{app}\python\pythonw.exe"; Parameters: "-E -s ""{app}\hub\run_hub.py"""; WorkingDir: "{userdocs}"; Comment: "Tik Manager 5 project hub"
 
 [Run]
-Filename: "{app}\python\python.exe"; Parameters: "-E -s -m tik_manager5.cli defaults set --studio ""{code:StudioParam}"""; WorkingDir: "{app}"; StatusMsg: "Setting the default studio..."; Flags: runhidden waituntilterminated; Check: HasStudio
+Filename: "{app}\python\python.exe"; Parameters: "-E -s -m tik_manager5.cli defaults set --studio ""{code:StudioArg}"""; WorkingDir: "{app}"; StatusMsg: "Setting the default studio..."; Flags: runhidden waituntilterminated; Check: HasStudio
 Filename: "{app}\python\pythonw.exe"; Parameters: "-E -s ""{app}\hub\run_hub.py"""; WorkingDir: "{userdocs}"; Description: "Open Tik Manager Hub"; Flags: postinstall nowait skipifsilent
 
 [UninstallRun]
@@ -112,6 +123,21 @@ end;
 function HasStudio: Boolean;
 begin
   Result := StudioParam('') <> '';
+end;
+
+// /STUDIO for the python.exe command line, inside quotes: backslashes just before the closing
+// quote would escape it (\\server\tik_studio\ would get a stray quote), so they are doubled.
+function StudioArg(Param: String): String;
+var
+  I: Integer;
+begin
+  Result := StudioParam('');
+  I := Length(Result);
+  while (I > 0) and (Result[I] = '\') do
+  begin
+    Result := Result + '\';
+    I := I - 1;
+  end;
 end;
 
 function EnvRoot: Integer;

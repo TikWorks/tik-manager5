@@ -233,3 +233,48 @@ def test_browse_functions_without_a_window():
     assert [w["id"] for w in filter_works(works, assigned=True, me="arda")] == ["2"]
     assert [w["id"] for w in filter_works(works, this_dcc=True, dcc="nuke")] == ["2"]
     assert [w["id"] for w in filter_works(works, sort="creator")] == ["2", "1"]
+
+
+def test_refiltering_keeps_the_selected_work_without_reading_it_again(window, project, monkeypatch):
+    """Typing in "Filter works", a chip or the sort keep the selected work while it stays
+    listed, without reading its versions or checking its files again; a reload still
+    reads them (versions from other machines come in there)."""
+    window.open_project(str(project[0]))
+    window.settle()
+    window.tree_panel.everything_below.setChecked(True)
+    _pick(window, _node(window, "subproject", "Assets"), _node(window, "subproject", "Sequences"))
+    panel = window.works_panel
+    anim = _node(window, "work", "anim_Animation_main")
+    panel.set_works(panel._all_works, anim["id"])
+    window.settle()
+    version_id = panel.selected_version()["id"]
+    calls = []
+    real_call = window.api.call
+
+    def counting(method, **kwargs):
+        calls.append(method)
+        return real_call(method, **kwargs)
+
+    monkeypatch.setattr(window.api, "call", counting)
+    picked = []
+    panel.work_selected.connect(lambda work: picked.append(work and work["label"]))
+    for text in ("a", "an", "ani", "anim"):
+        panel.work_filter.setText(text)
+        window.settle()
+    panel.set_sort("versions")
+    window.settle()
+    assert picked == []
+    assert "work_versions.details" not in calls and "files.exist" not in calls
+    assert panel.selected_work()["id"] == anim["id"]
+    assert panel.selected_version()["id"] == version_id
+    # Filtering the selected work out selects the first work left, and reads it.
+    panel.work_filter.setText("nuke")
+    window.settle()
+    assert picked == ["comp_Comp_main"]
+    assert calls.count("work_versions.details") == 1
+    # A reload reads the selected work's versions again even though it stays selected.
+    calls.clear()
+    panel.set_works(panel._all_works)
+    window.settle()
+    assert picked == ["comp_Comp_main", "comp_Comp_main"]
+    assert calls.count("work_versions.details") == 1

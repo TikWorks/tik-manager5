@@ -73,12 +73,23 @@ def menu_block() -> List[str]:
     ]
 
 
+def _read_lines(path: str) -> List[str]:
+    # UTF-8, as Python reads source files; surrogateescape keeps the bytes of a file in
+    # another encoding as they were instead of failing on them (or mangling them).
+    with open(path, encoding="utf-8", errors="surrogateescape") as handle:
+        return handle.read().splitlines()
+
+
+def _write_lines(path: str, lines: List[str]) -> None:
+    with open(path, "w", encoding="utf-8", errors="surrogateescape") as handle:
+        handle.write("\n".join(lines) + "\n")
+
+
 def inject_block(path: str, block: List[str]) -> str:
     """Put ``block`` into the file at ``path``, replacing a previous one (TM4's Injector)."""
     lines: List[str] = []
     if os.path.isfile(path):
-        with open(path) as handle:
-            lines = handle.read().splitlines()
+        lines = _read_lines(path)
     try:
         start = lines.index(START_MARKER)
         end = lines.index(END_MARKER, start)
@@ -87,8 +98,7 @@ def inject_block(path: str, block: List[str]) -> str:
         if lines and lines[-1].strip():
             lines.append("")
         lines.extend(block)
-    with open(path, "w") as handle:
-        handle.write("\n".join(lines) + "\n")
+    _write_lines(path, lines)
     return path
 
 
@@ -99,8 +109,7 @@ def remove_block(path: str) -> bool:
     """
     if not os.path.isfile(path):
         return False
-    with open(path) as handle:
-        lines = handle.read().splitlines()
+    lines = _read_lines(path)
     try:
         start = lines.index(START_MARKER)
         end = lines.index(END_MARKER, start)
@@ -110,8 +119,7 @@ def remove_block(path: str) -> bool:
     if start and start <= len(lines) and not lines[start - 1].strip():
         del lines[start - 1]  # the blank separator inject_block added
     if any(line.strip() for line in lines):
-        with open(path, "w") as handle:
-            handle.write("\n".join(lines) + "\n")
+        _write_lines(path, lines)
     else:
         os.remove(path)
     return True
@@ -162,7 +170,6 @@ def write_site_folder(
     written = []
     for name, block in blocks:
         path = os.path.join(folder, name)
-        with open(path, "w") as handle:
-            handle.write("\n".join(block) + "\n")
+        _write_lines(path, block)
         written.append(path)
     return written[0], written[1]

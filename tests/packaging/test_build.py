@@ -5,11 +5,14 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import py_compile
 import re
 import shutil
 import subprocess
 import sys
 import tarfile
+import threading
 import zipfile
 from pathlib import Path
 
@@ -41,6 +44,16 @@ def test_one_version_stamp():
         'dynamic = ["version"]' in pyproject
         and 'path = "src/tik_manager5/__init__.py"' in pyproject
     )
+
+
+def test_hatchling_floor_reads_the_list_form_license_files():
+    # Hatchling before 1.26 takes `project.license-files` only as a table and
+    # fails on the list form; 1.27 is the PEP 639 release that writes
+    # License-Expression. The declared floor must be able to build the engine.
+    pyproject = (REPO / "pyproject.toml").read_text(encoding="utf-8")
+    assert re.search(r"^license-files = \[", pyproject, re.MULTILINE)
+    floor = re.search(r'"hatchling>=(\d+)\.(\d+)', pyproject)
+    assert floor and (int(floor.group(1)), int(floor.group(2))) >= (1, 27)
 
 
 @pytest.mark.parametrize(
@@ -268,6 +281,120 @@ def test_smoke_script_against_the_staged_copy(staged, tmp_path):
         assert step in text
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in Python is a sh script")
+def test_smoke_gives_up_on_a_sidecar_that_never_gets_ready(tmp_path, monkeypatch):
+    smoke = load("smoke")
+    monkeypatch.setattr(smoke, "SIDECAR_START_TIMEOUT", 1)
+    home = tmp_path / "home"
+    python = home / "python" / "bin" / "python3"
+    python.parent.mkdir(parents=True)
+    python.write_text("#!/bin/sh\nexec sleep 600\n")  # starts, never prints its ready line
+    python.chmod(0o755)
+    runner = smoke.Smoke(home, None)
+    started = []
+    real_popen = subprocess.Popen
+
+    def popen(*args, **kwargs):
+        started.append(real_popen(*args, **kwargs))
+        return started[-1]
+
+    monkeypatch.setattr(smoke.subprocess, "Popen", popen)
+    done = []
+    worker = threading.Thread(
+        target=lambda: done.append(smoke._start_sidecar(runner, tmp_path / "run")), daemon=True
+    )
+    worker.start()
+    worker.join(timeout=30)
+    assert done == [None], "the start wait never returned"
+    assert runner.results[-1][:2] == ("sidecar starts", False)
+    assert "no ready line" in runner.results[-1][2]
+    assert started[0].poll() is not None  # killed
+
+
+def test_make_dev_remakes_a_broken_venv(tmp_path, monkeypatch):
+    make = load("make")
+    venv = tmp_path / ".venv"
+    venv_bin = venv / ("Scripts" if sys.platform == "win32" else "bin")
+    venv_bin.mkdir(parents=True)
+    if sys.platform != "win32":
+        (venv_bin / "python").symlink_to(tmp_path / "removed-python3.12")  # dangling
+    monkeypatch.setattr(make, "VENV", venv)
+    monkeypatch.setattr(make, "VENV_BIN", venv_bin)
+    calls = []
+
+    def run(*args, env=None):
+        calls.append(list(args))
+        if args[1:3] == ("-m", "venv"):
+            new = make.venv_python()
+            new.parent.mkdir(parents=True, exist_ok=True)
+            new.write_text("")
+
+    monkeypatch.setattr(make, "run", run)
+    make.dev("--no-dcc")
+    assert calls[0] == [sys.executable, "-m", "venv", str(venv)]
+    pip = [call for call in calls if "pip" in call]
+    assert pip and all(call[0] == str(make.venv_python()) for call in pip)
+
+
+def test_make_dev_remakes_a_venv_whose_python_does_not_run(tmp_path, monkeypatch):
+    # Windows: the venv's python.exe is a copied redirector that outlives its base Python.
+    make = load("make")
+    venv = tmp_path / ".venv"
+    venv_bin = venv / ("Scripts" if sys.platform == "win32" else "bin")
+    venv_bin.mkdir(parents=True)
+    monkeypatch.setattr(make, "VENV", venv)
+    monkeypatch.setattr(make, "VENV_BIN", venv_bin)
+    make.venv_python().write_text("not a program")
+    calls = []
+    monkeypatch.setattr(make, "run", lambda *args, env=None: calls.append(list(args)))
+    assert not make.venv_runs()
+    make.dev("--no-dcc")
+    assert calls[0] == [sys.executable, "-m", "venv", str(venv)]
+    assert not venv.exists()  # removed; the stubbed run made nothing
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("make") is None, reason="needs GNU make"
+)
+def test_makefile_skips_a_venv_whose_python_is_gone(tmp_path):
+    shutil.copy2(REPO / "Makefile", tmp_path / "Makefile")
+    venv_bin = tmp_path / ".venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    (venv_bin / "python").symlink_to(tmp_path / "removed-python3.12")  # dangling
+
+    def dry_run():
+        env = {k: v for k, v in os.environ.items() if k != "PYTHON"}
+        result = subprocess.run(
+            ["make", "-n", "-f", "Makefile", "dev"],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+
+    assert dry_run().startswith("python3 packaging/make.py dev")
+    (venv_bin / "python").unlink()
+    (venv_bin / "python").symlink_to(sys.executable)
+    assert dry_run().startswith(".venv/bin/python packaging/make.py dev")
+
+
+def test_python_archive_is_named_after_the_pin(tmp_path, monkeypatch):
+    # A pin bump must not reuse the archive kept from the old pin (it fails its SHA-256).
+    make = load("make")
+    base = "https://example.invalid/download/{0}/cpython-3.13.{0}%2B2026-x86_64.tar.gz"
+    pin = {"targets": {"linux-x64": {"url": base.format(1), "sha256": "a"}}}
+    monkeypatch.setattr(make.build, "pins", lambda: pin)
+    monkeypatch.setattr(make, "BUILD", tmp_path)
+    monkeypatch.setattr(make.build, "fetch_python", lambda target, out: out)
+    old = make.python_archive("linux-x64")
+    pin["targets"]["linux-x64"]["url"] = base.format(2)
+    new = make.python_archive("linux-x64")
+    assert old == tmp_path / "cpython-3.13.1+2026-x86_64.tar.gz"
+    assert new == tmp_path / "cpython-3.13.2+2026-x86_64.tar.gz"
+
+
 def test_linux_tarball(staged, tmp_path):
     path = build.linux_tarball(staged, tmp_path)
     name = f"tik-manager5-{tik_manager5.__version__}-linux-x64"
@@ -292,6 +419,26 @@ def test_macos_app(staged, tmp_path):
     assert f"<string>{build.version_as('semver')}</string>" in plist
 
 
+def test_launchers_never_write_bytecode():
+    # The .app is signed: a .pyc written on first launch would break its seal.
+    for launcher in (build.APP_LAUNCHER, build.TIK_SH, build.TIK_HUB_SH):
+        assert " -B -E -s " in launcher
+
+
+def test_precompile_covers_site_packages(tmp_path):
+    if sys.platform == "win32":
+        pytest.skip("the local stand-in Python is a POSIX venv")
+    build._venv_python(tmp_path)
+    package = build.site_packages(tmp_path, "linux-x64") / "fakeqt"
+    package.mkdir()
+    (package / "__init__.py").write_text("VALUE = 1\n")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "mod.py").write_text("VALUE = 2\n")
+    build._precompile(tmp_path, "linux-x64")
+    assert list((package / "__pycache__").glob("__init__.cpython-*.pyc"))
+    assert list((tmp_path / "src" / "__pycache__").glob("mod.cpython-*.pyc"))
+
+
 @pytest.mark.skipif(shutil.which("sh") is None, reason="no POSIX sh here")
 def test_install_sh_is_posix_sh():
     script = PACKAGING / "linux" / "install.sh"
@@ -303,12 +450,139 @@ def test_install_sh_is_posix_sh():
     assert subprocess.run(["sh", "-n", str(command)]).returncode == 0
 
 
+@pytest.mark.skipif(shutil.which("sh") is None, reason="no POSIX sh here")
+def test_install_sh_writes_absolute_paths_for_a_relative_prefix(tmp_path):
+    unpacked = tmp_path / "unpacked"
+    (unpacked / "src" / "tik_manager5").mkdir(parents=True)
+    shutil.copy2(PACKAGING / "linux" / "install.sh", unpacked / "install.sh")
+    for rel in ("python/bin/python3", "bin/tik", "bin/tik-hub"):
+        stub = unpacked / rel
+        stub.parent.mkdir(parents=True, exist_ok=True)
+        stub.write_text("#!/bin/sh\nexit 0\n")
+        stub.chmod(0o755)
+    env = {"HOME": str(tmp_path / "home"), "PATH": "/usr/bin:/bin"}
+    result = subprocess.run(
+        ["sh", str(unpacked / "install.sh"), "--prefix", "rel/tik", "--bin-dir", "rel/bin"]
+        + ["--no-dcc"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    prefix = (tmp_path / "rel" / "tik").resolve()
+    wrapper = tmp_path / "rel" / "bin" / "tik"
+    assert f'exec "{prefix}/bin/tik"' in wrapper.read_text()
+    desktop = tmp_path / "home" / ".local/share/applications/tik-manager5-hub.desktop"
+    assert f'Exec="{prefix}/bin/tik-hub"' in desktop.read_text()
+    elsewhere = subprocess.run([str(wrapper), "--version"], cwd=unpacked, env=env)
+    assert elsewhere.returncode == 0
+
+    # HOME reached through a symlink (Silverblue: /home -> /var/home): the default
+    # ~/.local/bin is on PATH as given, so no "Add ... to your PATH" hint.
+    (tmp_path / "var" / "home").mkdir(parents=True)
+    (tmp_path / "linked").symlink_to(tmp_path / "var")
+    home = tmp_path / "linked" / "home"
+    env = {"HOME": str(home), "PATH": f"{home}/.local/bin:/usr/bin:/bin"}
+    result = subprocess.run(
+        ["sh", str(unpacked / "install.sh"), "--no-dcc"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "to your PATH" not in result.stdout
+    wrapper = home / ".local" / "bin" / "tik"
+    assert f'exec "{home}/.local/share/tik-manager5/bin/tik"' in wrapper.read_text()
+
+
+@pytest.mark.skipif(shutil.which("sh") is None, reason="no POSIX sh here")
+def test_install_sh_never_deletes_a_prefix_that_is_not_an_install(tmp_path):
+    unpacked = tmp_path / "unpacked"
+    (unpacked / "src" / "tik_manager5").mkdir(parents=True)
+
+
+def test_install_sh_keeps_the_shipped_bytecode_valid(tmp_path):
+    # The launchers run -B: a .pyc whose recorded source mtime no longer matches is never
+    # rewritten, so the install must keep the mtimes (cp -Rp, not cp -R).
+    unpacked = tmp_path / "unpacked"
+    package = unpacked / "src" / "tik_manager5"
+    package.mkdir(parents=True)
+    shutil.copy2(PACKAGING / "linux" / "install.sh", unpacked / "install.sh")
+    for rel in ("python/bin/python3", "bin/tik", "bin/tik-hub"):
+        stub = unpacked / rel
+        stub.parent.mkdir(parents=True, exist_ok=True)
+        stub.write_text("#!/bin/sh\nexit 0\n")
+        stub.chmod(0o755)
+    home = tmp_path / "home"
+    env = {"HOME": str(home), "PATH": "/usr/bin:/bin"}
+
+    def install(*args):
+        return subprocess.run(
+            ["sh", str(unpacked / "install.sh"), "--bin-dir", str(tmp_path / "bin"), *args],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+    # --prefix ~/.local style: a folder that holds other things.
+    keep = tmp_path / "base" / "other" / "keep.txt"
+    keep.parent.mkdir(parents=True)
+    keep.write_text("mine")
+    for args in (("--no-dcc",), ("--uninstall",)):
+        result = install("--prefix", str(tmp_path / "base"), *args)
+        assert result.returncode == 1, result.stdout
+        assert "not a Tik Manager 5 install" in result.stderr
+        assert keep.read_text() == "mine"
+    assert not (tmp_path / "base.new").exists()
+    home.mkdir()
+    (home / "notes.txt").write_text("mine")
+    for args in (("--no-dcc",), ("--uninstall",)):
+        result = install("--prefix", str(home), *args)
+        assert result.returncode == 1 and "refusing" in result.stderr
+        assert (home / "notes.txt").is_file()
+
+    # A real install is upgraded (keeping its defaults) and uninstalled as before.
+    tik = tmp_path / "tik"
+    assert install("--prefix", str(tik), "--no-dcc").returncode == 0
+    (tik / "defaults.json").write_text("{}")
+    result = install("--prefix", str(tik), "--no-dcc")
+    assert result.returncode == 0, result.stderr
+    assert (tik / "defaults.json").is_file()
+    result = install("--prefix", str(tik), "--uninstall")
+    assert result.returncode == 0, result.stderr
+    assert not tik.exists()
+
+    module = package / "m.py"
+    module.write_text("VALUE = 1\n")
+    old = 1_000_000_000
+    os.utime(module, (old, old))
+    pyc = Path(py_compile.compile(str(module), doraise=True))
+    env = {"HOME": str(tmp_path / "home"), "PATH": "/usr/bin:/bin"}
+    result = subprocess.run(
+        ["sh", str(unpacked / "install.sh"), "--prefix", str(tmp_path / "inst")]
+        + ["--bin-dir", str(tmp_path / "bin"), "--no-dcc"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    installed = tmp_path / "inst" / "src" / "tik_manager5" / "m.py"
+    assert int(installed.stat().st_mtime) == old
+    header = (installed.parent / "__pycache__" / pyc.name).read_bytes()
+    assert int.from_bytes(header[8:12], "little") == old
+
+
 # Inno Setup ---------------------------------------------------------------------------
 
 ISS = PACKAGING / "windows" / "TikManager5.iss"
 SECTIONS = {
     "Setup",
     "Languages",
+    "InstallDelete",
     "Files",
     "Icons",
     "Run",
@@ -368,7 +642,15 @@ def test_inno_script_structure():
         "Type",
         "MessagesFile",
     }
-    for section in ("Languages", "Files", "Icons", "Run", "UninstallRun", "UninstallDelete"):
+    for section in (
+        "Languages",
+        "InstallDelete",
+        "Files",
+        "Icons",
+        "Run",
+        "UninstallRun",
+        "UninstallDelete",
+    ):
         for line in sections[section]:
             for part in re.split(r";\s+(?=\w+:)", line):
                 key, sep, value = part.partition(":")
@@ -410,6 +692,31 @@ def test_inno_code_blocks_balance():
     routines = re.findall(r"^(?:function|procedure)\s+(\w+)", code, re.MULTILINE | re.IGNORECASE)
     assert {"NoDcc", "AddToPath", "RemoveFromPath", "CurStepChanged"} <= set(routines)
     assert {"InitializeWizard", "LoadDccs", "NextButtonClick", "ShouldSkipPage"} <= set(routines)
+
+
+def test_inno_upgrade_clears_code_folders(staged):
+    # Inno copies over the old install: a module removed since would stay and be imported.
+    entries = iss_sections()["InstallDelete"]
+    names = set()
+    for line in entries:
+        fields = dict(part.split(": ", 1) for part in line.split("; "))
+        assert fields["Type"] == "filesandordirs"
+        names.add(fields["Name"].strip('"'))
+    folders = {p.name for p in staged.iterdir() if p.is_dir()}
+    assert {f"{{app}}\\{name}" for name in folders} <= names
+    assert "{app}" not in names and not any("defaults.json" in n for n in names)
+
+
+def test_inno_studio_keeps_a_trailing_backslash():
+    # "\\server\studio\" would end in \" on the command line: the CRT reads an escaped quote.
+    run = "\n".join(iss_sections()["Run"])
+    assert '--studio ""{code:StudioArg}""' in run and "StudioParam}" not in run
+    code = "\n".join(iss_sections()["Code"])
+    body = code[code.index("function StudioArg") :]
+    body = body[: body.index("end;\n\n") + 4]
+    assert "Result := StudioParam('')" in body
+    assert "while (I > 0) and (Result[I] = '\\') do" in body
+    assert "Result := Result + '\\';" in body
 
 
 def test_workflow_is_valid_yaml():

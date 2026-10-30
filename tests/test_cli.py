@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import shutil
+import threading
 
 import pytest
 
 from tik_manager5.cli import main
+from tik_manager5.commands._common import take_inventory
 from tik_manager5.engine import Engine, Principal
 from tik_manager5.engine.publishing import MANIFEST_NAME
 from tik_manager5.engine.work_versions import latest_pointer
@@ -206,6 +208,34 @@ def test_verify_detects_bad_pointers(project, capsys):
     assert f"pointer {name} points at work version v005" in out and "another parent" in out
     assert f"pointer {live} points at a work version, not a publish version" in out
     assert f"pointer {promoted} points at a work, not a publish version" in out
+
+
+def test_inventory_reads_pointers_side_by_side_in_walk_order(project, monkeypatch):
+    # TM5-25: pointer reads wait on the share like record reads, so they share the pool.
+    root, ids = project
+    store = _store(root)
+    bad = store.pointer_path(latest_pointer(ids["anim_work"]))
+    bad.write_text("{not json", encoding="utf-8")
+    monkeypatch.setattr("tik_manager5.store.fs.store.time.sleep", lambda _s: None)
+    threads = []
+    read_pointer = store.read_pointer
+
+    def spy(name):
+        threads.append(threading.current_thread().name)
+        return read_pointer(name)
+
+    monkeypatch.setattr(store, "read_pointer", spy)
+    inv = take_inventory(store)
+    assert threads and all(t.startswith("tik-inventory") for t in threads)
+    assert list(inv.unreadable_pointers) == [latest_pointer(ids["anim_work"])]
+    assert "unreadable" in inv.unreadable_pointers[latest_pointer(ids["anim_work"])]
+    names = list(inv.pointers)
+    walked = sorted(
+        str(p.relative_to(root / ".tik" / "pointers").with_suffix("")).replace("\\", "/")
+        for p in (root / ".tik" / "pointers").rglob("*.json")
+    )
+    assert names == [n for n in walked if n not in inv.unreadable_pointers]
+    assert inv.pointers[f"live/{ids['publish']}"] == read_pointer(f"live/{ids['publish']}")
 
 
 def test_verify_rebuilds_pointers_from_their_history(project, capsys):

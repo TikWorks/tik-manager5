@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 
 from tik_manager5_hub.api import HubError
 from tik_manager5_hub.theme import set_role
+from tik_manager5_hub.views.trackers import _message, _run, _wait
 
 __all__ = ["INTERVAL_MS", "OFFLINE_INTERVAL_MS", "TrackerFindingsDialog", "chip_text"]
 
@@ -84,10 +85,17 @@ class TrackerFindingsDialog(QDialog):
 
     changed = Signal()
 
-    def __init__(self, api, status: dict[str, Any], parent=None):
+    def __init__(self, api, status: dict[str, Any], parent=None, background=None):
         super().__init__(parent)
         self.api = api
         self.status = status
+        #: Runs Sync Now off the UI thread (``workers.Background``); None runs inline.
+        self.background = background
+        #: Sync Now is waiting on the tracker's server.
+        self.busy = False
+        #: Moves on with each Sync Now and when the dialog closes, so a late answer is dropped.
+        self._sync_token = 0
+        self.finished.connect(self._drop_sync)
         label = status.get("label") or "Tracker"
         self.setWindowTitle(f"{label} sync")
         self.setMinimumSize(720, 420)
@@ -179,8 +187,9 @@ class TrackerFindingsDialog(QDialog):
 
     def _update_buttons(self) -> None:
         action = (self.current() or {}).get("action")
-        self.hide_button.setEnabled(action == "hide")
-        self.restore_button.setEnabled(action == "restore")
+        # Not while Sync Now runs: its answer would bring a hidden finding back.
+        self.hide_button.setEnabled(action == "hide" and not self.busy)
+        self.restore_button.setEnabled(action == "restore" and not self.busy)
 
     def show_problem(self, text: str) -> None:
         self.problem.setText(text)
@@ -188,7 +197,7 @@ class TrackerFindingsDialog(QDialog):
 
     def resolve(self, action: str) -> bool:
         finding = self.current()
-        if not finding or finding.get("action") != action:
+        if self.busy or not finding or finding.get("action") != action:
             return False
         params: dict[str, Any] = {
             "tracker": self.status.get("tracker") or None,
@@ -216,17 +225,52 @@ class TrackerFindingsDialog(QDialog):
         return True
 
     def sync_now(self) -> bool:
-        self.setCursor(Qt.CursorShape.WaitCursor)
-        try:
-            status = self.api.call(
-                "tracker.auto_sync", tracker=self.status.get("tracker") or None, force=True
-            )
-        except HubError as exc:
-            self.show_problem(exc.message)
+        """Sync with the tracker now, off the UI thread: the findings show when it answers.
+        False when Sync Now is still running."""
+        if self.busy:
             return False
-        finally:
-            self.unsetCursor()
-        self.show_problem("")
-        self.set_status(status)
-        self.changed.emit()
+        self._sync_token += 1
+        token, api, handle = self._sync_token, self.api, self.api.handle
+        tracker = self.status.get("tracker") or None
+
+        def done(status):
+            if token != self._sync_token:
+                return
+            self._set_busy(False)
+            self.show_problem("")
+            self.set_status(status)
+            self.changed.emit()
+
+        def failed(exc):
+            if token != self._sync_token:
+                return
+            self._set_busy(False)
+            self.show_problem(_message(exc))
+
+        self._set_busy(True)
+        _run(
+            self.background,
+            lambda: api.call("tracker.auto_sync", handle=handle, tracker=tracker, force=True),
+            done,
+            failed,
+        )
         return True
+
+    def _drop_sync(self, _result: int = 0) -> None:
+        """Closed: an answer to a Sync Now still running no longer shows anywhere."""
+        self._sync_token += 1
+        if self.busy:
+            self._set_busy(False)
+
+    def _set_busy(self, busy: bool) -> None:
+        self.busy = busy
+        self.sync_button.setEnabled(not busy)
+        self._update_buttons()
+        if busy:
+            self.setCursor(Qt.CursorShape.WaitCursor)
+        else:
+            self.unsetCursor()
+
+    def wait(self, timeout: float = 30.0) -> bool:
+        """Process events until Sync Now has answered (tests and scripted use)."""
+        return _wait(lambda: not self.busy, timeout)

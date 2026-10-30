@@ -19,12 +19,10 @@ from __future__ import annotations
 
 import json
 import os
-import shlex
 import subprocess
-import sys
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
-from tik_bridge.session import HUB_ENV, find_hub_command, hub_environment
+from tik_bridge.session import HUB_ENV, find_hub_command, hub_environment, split_command
 
 __all__ = ["pick", "pick_arguments", "read_choice"]
 
@@ -74,7 +72,7 @@ def pick(
     if command is None:
         override = os.environ.get(HUB_ENV)
         if override:
-            command = shlex.split(override, posix=not sys.platform.startswith("win"))
+            command = split_command(override)
         else:
             command = find_hub_command() or []
     if not command:

@@ -37,7 +37,7 @@ then use `python -m tik_manager5.sidecar`.)
 | `--runtime-dir` | per-user (below) | Where the discovery file goes. |
 | `--idle-timeout` | `0` (never) | Exit after this many seconds with no request in flight and none received. |
 | `--parent-stdin` | off | Exit when stdin reaches end of file. The hub launches with a stdin pipe and never writes to it; when the hub dies the OS closes the pipe and the sidecar exits. |
-| `--principal` | none | Who to act as when `project.open` names no one: only a request, honoured in access mode `open` or for a service person (below). Without it, who acts comes from the OS login (`access.whoami`). |
+| `--principal` | none | Who to act as when `project.open`, `project.create` or `tm4.import` names no one: only a request, honoured in access mode `open` or for a service person (below). Without it, who acts comes from the OS login (`access.whoami`). |
 | `--service` | off | A service (the farm): when its login is a studio `service` person it may act for others; records carry `meta.identity`. |
 | `--test-mode` | off | Tests only: `--principal`, RPC `principal` and `policy` are trusted as given. |
 | `--max-body` | `1048576` | Largest accepted request body in bytes. |
@@ -74,7 +74,7 @@ Location (unless `--runtime-dir` is given):
 
 | platform | directory | permissions |
 |---|---|---|
-| Linux/macOS | `$XDG_RUNTIME_DIR/tik` if `XDG_RUNTIME_DIR` is set, else `~/.tik/run` | directory `0700`, file `0600`; the sidecar refuses a directory owned by another user |
+| Linux/macOS | `$XDG_RUNTIME_DIR/tik` if `XDG_RUNTIME_DIR` is set, else `~/Library/Caches/Tik/run` (macOS) or `$XDG_CACHE_HOME/tik/run` (default `~/.cache/tik/run`); never under `~/.tik`, which would make the home folder look like a project | directory `0700`, file `0600`; the sidecar refuses a directory owned by another user |
 | Windows | `%LOCALAPPDATA%\Tik\run` | inherits the user profile ACL |
 
 A stale file may survive a crash (`kill -9`, power loss). Before trusting a file,
@@ -634,7 +634,8 @@ else, and any task, needs `review`. Reviving something not omitted is -32602.
 
 With the project or studio setting `publish.omitted_closes`, the engine refuses new works,
 work versions and publishes under an omitted task or work, or on an omitted publish:
-`PermissionDenied` (-32001, `data.type` `Omitted`) with a sentence such as "The task anim
+`PermissionDenied` (-32001, `data.type` `Omitted`, `data.record_id` the omitted task,
+work or publish, so a client can offer Revive) with a sentence such as "The task anim
 was omitted by arda on 2026-10-15 (cut): revive it to save new work versions." Without
 it, omitting only marks and hides.
 
@@ -860,7 +861,8 @@ is *conflicted*. Nothing is lost; these methods show it and let someone settle i
 whole project; else that record's conflicted fields, and with `subtree` also those of every
 record under it. Records the principal may not read are left out; deleted records are
 included (`deleted: true`), since a conflict on `deleted` itself is one of them. Fields:
-`label`, `status`, `note`, `tag`, `deleted`, `subproject_type` and `metadata.<key>`.
+`label`, `status`, `note`, `tag`, `deleted`, `subproject_type` and `metadata.<key>`, and
+`parent` for a move that loops with a move made on another machine (`looped`).
 
 ```ts
 Conflict = {
@@ -870,15 +872,17 @@ Conflict = {
   deleted: boolean,           // the record is deleted now
   field: string,              // e.g. "label", "metadata.fps"
   key: string | null,         // the metadata key for metadata.<key>
-  shown_id: Id,               // the annotation whose value is shown (values[0])
+  shown_id: Id | null,        // the annotation whose value is shown (values[0]); null when looped
   values: {                   // the competing values, the shown one first, then by descending id
     annotation_id: Id, value: any,
     by: string, host: string, // the writer's principal id and machine
     shown: boolean,
     text: string              // the value as it reads in a sentence: “Hero”, deleted, 25
   }[],
-  text: string                // e.g. "Renamed to “Hero” by anil and to “Villain” by arda at the
+  text: string,               // e.g. "Renamed to “Hero” by anil and to “Villain” by arda at the
                               // same time; showing “Villain”."
+  looped: boolean             // a `parent` move (its one value) that loops with a move made on
+                              // another machine: the record stays where it was created
 }
 ```
 
@@ -890,7 +894,9 @@ annotate path, editing rules and capabilities included (the same as `annotations
 every head it sees, so the field has one value again; the rule itself does not change.
 `NotConflicted` (-32007) when `annotation_id` is not a competing value any more (someone
 settled it meanwhile): refresh and look again. Writing any new value with `annotations.set`
-settles a conflict the same way.
+settles a conflict the same way. Keeping a `looped` move writes null `parent` annotations
+on the other moved records on its loop instead (each goes back where it was created) and
+returns the last of them; refused with a sentence when no such set lets the move stand.
 
 The hub's views carry the cheap part: `TreeNode`, `WorkVersionDetail` and
 `PublishVersionDetail` each have `conflicts: string[]`, the conflicted fields of that record
@@ -943,7 +949,8 @@ owns the structure: `create.subproject` and `create.task` anywhere in the projec
 `create.category`, `structure.rename`, `structure.delete`, `structure.restore`,
 `subproject.set_type` and the tracker's metadata keys (`metadata.set`, e.g.
 `start_frame`) on a record linked to that tracker, fail with `PermissionDenied`
-(-32001, `data.type` `StructureLocked`) and a message saying where to make the change,
+(-32001, `data.type` `StructureLocked`, `data.tracker` the tracker, e.g. `kitsu`) and a
+message saying where to make the change,
 e.g. "Shots/SQ010 is managed by Kitsu: add tasks there, then sync with Kitsu."
 Records made here (not linked) stay free. Only the tracker sync (and Hide/Restore from
 `tracker.resolve_finding`) writes there, as the service person `tik-tracker-sync`.
@@ -1436,7 +1443,10 @@ its original folder.
 a subproject or task under another project or subproject of the same project. The tree
 (`project.tree`'s `parent_id`, with `created_under` naming the original parent), metadata
 inheritance, deletes and permissions follow the new parent. Latest change wins and
-concurrent moves show as a conflict, like any annotation. Refused: into itself or below
+concurrent moves show as a conflict, like any annotation. Concurrent moves of two
+records that loop leave each where it was created, and each shows as a conflicted
+`parent` (`looped: true`, see `conflicts.list`) until one of them is kept or moved again.
+Refused: into itself or below
 itself, outside its project, under a deleted record (`ParentDeleted`), beside a live
 sibling with the same label (`NameCollision`), or onto a category. Moving it back where it
 was created writes null.
@@ -1636,7 +1646,7 @@ Identity = {principal: {id, name, type}, login: string, host: string,
             source: "person" | "newcomer" | "login" | "requested" | "explicit",
             assured: boolean,          // false when the login is not the evidence
             acting_for: string,        // the service acting for principal, or ""
-            studio_uid: string, notes: string[]}
+            studio_uid: string}
 Person = {id: Id, name: string, type: "user" | "service" | "external", email: string,
           initials: string, logins: string[], aliases: string[], restricted: boolean,
           active: boolean, display_name: string}   // "Name (inactive)" once deactivated
@@ -2364,7 +2374,8 @@ category, work_name, scene_path, file_format, label, latest_number, latest_id,
 latest_author, is_latest, latest_text}`: the last five say whether someone saved a newer
 version of the open work (`latest_text` reads "latest is v005 by anil", "" when the open
 version is the newest; TM5-155). `updates` counts the scene's inputs
-that are not their publish's live publish version (the DCC bar's "2 updates").
+that are not their publish's live publish version (the DCC bar's "2 updates"), leaving
+out tracked inputs whose stamp is gone (`in_scene: false`), as `dcc.inventory` does.
 
 #### `dcc.wait`
 `{since?: integer = 0, timeout_ms?: integer = 25000}` (at most 60000) → `{seq, raise}`.

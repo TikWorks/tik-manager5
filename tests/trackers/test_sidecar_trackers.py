@@ -183,3 +183,51 @@ def test_auto_sync_and_findings(rpc, handle, fake):
     assert offline["state"] == "offline" and offline["offline_since"]
     statuses = rpc.call("tracker.statuses", {"handle": handle})
     assert statuses["offline"] is True and statuses["statuses"] == offline["statuses"]
+
+
+def test_sync_asks_the_tracker_for_people_outside_the_project_lock(
+    rpc, handle, fake, tracker_config, monkeypatch
+):
+    from tik_manager5.trackers.kitsu import KitsuTracker
+
+    rpc.call("tracker.login", {"url": fake.url, "login": LOGIN, "password": PASSWORD})
+    projects = rpc.call("tracker.projects", {"url": fake.url})["projects"]
+    sintel = next(p for p in projects if p["name"] == "Sintel Shorts")
+    rpc.call("tracker.link", {"handle": handle, "url": fake.url, "project_id": sintel["id"]})
+    project = rpc.api.project(handle)
+    record = project.engine.index.records("project")[0]
+    bot = next(p for p in fake.data["persons"] if p.get("is_bot"))
+    project.engine.create_principal(record.id, "mira", "user", bot["email"])
+    held = []
+    person_id = KitsuTracker.person_id
+
+    def watched(self, email):
+        held.append(project.lock._is_owned())
+        return person_id(self, email)
+
+    monkeypatch.setattr(KitsuTracker, "person_id", watched)
+    assert rpc.call("tracker.sync", {"handle": handle})["dry_run"] is True
+    assert held == []  # a preview never asks
+    applied = rpc.call("tracker.sync", {"handle": handle, "dry_run": False})
+    assert applied["people"] == 1
+    assert held == [False]
+
+
+def test_sync_maps_a_person_added_on_another_machine(rpc, handle, fake, root, tracker_config):
+    from tik_manager5.core.annotations import tracker_field
+    from tik_manager5.engine import Engine
+
+    rpc.call("tracker.login", {"url": fake.url, "login": LOGIN, "password": PASSWORD})
+    projects = rpc.call("tracker.projects", {"url": fake.url})["projects"]
+    sintel = next(p for p in projects if p["name"] == "Sintel Shorts")
+    rpc.call("tracker.link", {"handle": handle, "url": fake.url, "project_id": sintel["id"]})
+    project = rpc.api.project(handle)
+    record = project.engine.index.records("project")[0]
+    bot = next(p for p in fake.data["persons"] if p.get("is_bot"))
+    mira = Engine.open(root, ARDA, host="ws2").create_principal(
+        record.id, "mira", "user", bot["email"]
+    )
+    applied = rpc.call("tracker.sync", {"handle": handle, "dry_run": False})
+    assert applied["people"] == 1
+    project.engine.refresh()
+    assert project.engine.index.value(mira.id, tracker_field("kitsu"))["person_id"] == bot["id"]

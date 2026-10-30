@@ -82,19 +82,22 @@ def install_hotkeys() -> list:
         keys = _actions.maya_hotkey(action.hotkey)
         if not editable or keys is None:
             continue
+        # hotkeyCheck has no Shift flag (an upper-case key means Shift) and answers
+        # with the bound nameCommand's annotation, which for ours is the label.
+        key = keys["keyShortcut"]
         taken = cmds.hotkeyCheck(
-            keyString=keys["keyShortcut"],
+            keyString=key.upper() if keys["shiftModifier"] else key,
             ctl=keys["ctrlModifier"],
             alt=keys["altModifier"],
         )
-        if taken and taken != named:
+        if taken and taken not in (label, named):
             continue
         cmds.hotkey(name=named, **keys)
         assigned.append(action.hotkey)
     return assigned
 
 
-def install_menu(reset: bool = False) -> str:
+def install_menu() -> str:
     from maya import cmds, mel
 
     main_window = mel.eval("$tmpVar=$gMainWindow")
@@ -104,7 +107,7 @@ def install_menu(reset: bool = False) -> str:
             for item in cmds.menu(MENU_NAME, query=True, itemArray=True) or []
             if not cmds.menuItem(item, query=True, divider=True)
         ]
-        if not reset and labels == [label for label, _, _ in ITEMS] + ["Re-create Shelf"]:
+        if labels == [label for label, _, _ in ITEMS] + ["Re-create Shelf"]:
             return MENU_NAME
         cmds.deleteUI(MENU_NAME, menu=True)
     menu = cmds.menu(MENU_NAME, label=MENU_LABEL, parent=main_window, tearOff=True)

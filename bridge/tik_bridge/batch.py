@@ -153,6 +153,7 @@ def _work_dcc(args) -> str:
     from tik_bridge.session import open_engine
 
     engine = open_engine(args.project, user=args.user or None)
+    args._engine = engine  # publish() goes on with it: one full read of the project
     record = engine.get(args.work_version)
     work = engine.get(record.parent_id)
     return str(work.body.get("dcc") or "standalone")
@@ -164,7 +165,11 @@ def publish(args, handler) -> dict:
     from tik_bridge.dcc_host import result_dict
     from tik_bridge.session import Session, open_engine
 
-    engine = open_engine(args.project, user=args.user or None)
+    engine = getattr(args, "_engine", None)
+    if engine is None:
+        engine = open_engine(args.project, user=args.user or None)
+    else:
+        engine.refresh()  # catch up with what was written while the DCC started
     record = engine.get(args.work_version)
     if record.kind != "work_version":
         return {"ok": False, "started": False, "message": "%s is a %s" % (record.id, record.kind)}

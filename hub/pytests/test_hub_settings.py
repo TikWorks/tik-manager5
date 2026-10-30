@@ -229,10 +229,35 @@ def test_theme_and_projects_root_go_to_hub_json(qtbot, window, settings, tmp_pat
     assert isinstance(general.theme, QComboBox)
 
 
-def test_plugin_folders_reach_the_dccs_the_hub_starts(qtbot, window, settings, tmp_path):
+def test_a_rebuild_keeps_unsaved_hub_settings(qtbot, window, settings, tmp_path):
+    """People, Access and Studio actions rebuild the pages: what Apply has not saved yet
+    stays on them, and Apply still saves it."""
+    settings.theme = "dark"
+    dialog = _dialog(qtbot, window)
+    general = dialog.pages["user/general"]
+    general.theme.setCurrentIndex(general.theme.findData("light"))
+    general.plugin_dirs.setPlainText(str(tmp_path))
+    dialog.dcc_page._add_row("maya", "2024", "/x/maya")
+    dialog.dcc_page._add_row("blender", "4.2", "")  # no program picked yet
+    dialog.dccs_changed()
+    dialog.reload("studio/people")
+    general = dialog.pages["user/general"]
+    assert general.theme.currentData() == "light"
+    assert general.plugin_dirs_value() == [str(tmp_path)]
+    assert dialog.dcc_page.executables() == {"maya@2024": "/x/maya"}
+    assert dialog.dcc_page.rows() == [("maya", "2024", "/x/maya"), ("blender", "4.2", "")]
+    assert dialog.summary.text() == "Unsaved changes"
+    assert dialog.apply()
+    assert (settings.theme, settings.plugin_dirs) == ("light", [str(tmp_path)])
+    assert settings.dcc_executables == {"maya@2024": "/x/maya"}
+
+
+def test_plugin_folders_reach_the_dccs_the_hub_starts(
+    qtbot, window, settings, tmp_path, monkeypatch
+):
     import os
 
-    from tik_manager5_hub.dccs import launch_env
+    from tik_manager5_hub.dccs import DccExecutable, launch_dcc
 
     dialog = SettingsDialog(window.api, settings, parent=window)
     qtbot.addWidget(dialog)
@@ -242,14 +267,25 @@ def test_plugin_folders_reach_the_dccs_the_hub_starts(qtbot, window, settings, t
     assert dialog.apply()
     assert settings.plugin_dirs == [str(tmp_path / "a"), str(tmp_path / "b")]
 
-    env = launch_env("/show", settings.plugin_dirs, base={"TIK_PLUGIN_PATH": "/farm"})
+    started = []
+    maya = DccExecutable("maya", "/apps/maya", "test")
+    monkeypatch.setenv("TIK_PLUGIN_PATH", "/farm")
+    launch_dcc(
+        maya,
+        "/show",
+        plugin_dirs=settings.plugin_dirs,
+        popen=lambda a, **kw: started.append(kw["env"]),
+    )
+    monkeypatch.delenv("TIK_PLUGIN_PATH")
+    launch_dcc(maya, "/show", plugin_dirs=[], popen=lambda a, **kw: started.append(kw["env"]))
+    env, bare = started
     assert env["TIK_PROJECT_ROOT"] == "/show"
     assert env["TIK_PLUGIN_PATH"].split(os.pathsep) == [
         str(tmp_path / "a"),
         str(tmp_path / "b"),
         "/farm",
     ]
-    assert "TIK_PLUGIN_PATH" not in launch_env("/show", [], base={})
+    assert "TIK_PLUGIN_PATH" not in bare
 
 
 def test_viewers_open_published_files(qtbot, window, monkeypatch, tmp_path):

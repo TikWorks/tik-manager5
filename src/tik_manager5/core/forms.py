@@ -32,30 +32,11 @@ from dataclasses import dataclass
 from typing import Any
 
 __all__ = [
-    "FIELD_TYPES",
     "Rules",
     "InvalidRules",
     "is_visible",
     "rules_from",
 ]
-
-#: The field types a form draws, each with its editor. ``path`` is a folder and ``file`` a
-#: program (both text with a browse button); ``vector2Int`` and friends are TM4's.
-FIELD_TYPES = (
-    "string",
-    "path",
-    "file",
-    "combo",
-    "boolean",
-    "integer",
-    "float",
-    "vector2Int",
-    "vector2Float",
-    "vector3Int",
-    "vector3Float",
-    "list",
-    "dict",
-)
 
 _RULE_KEYS = ("min", "max", "decimals", "placeholder", "required", "visible_if")
 
@@ -112,9 +93,6 @@ class Rules:
             if self.maximum is not None and number > self.maximum:
                 return f"must be at most {_text(self.maximum)}"
         return ""
-
-    def visible(self, values: Mapping[str, Any]) -> bool:
-        return is_visible(self.visible_if, values)
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {}

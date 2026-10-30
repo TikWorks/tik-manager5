@@ -145,6 +145,7 @@ def _checked(section: str, key: str, value: Any, notes: list[str], what: str) ->
 
 def read_commons(folder: str | os.PathLike[str]) -> CommonsPlan:
     """What importing the commons at ``folder`` would write. Reads only."""
+    from tik_manager5.engine.project import is_email
     from tik_manager5.engine.roles import TM4_LEVEL_ROLES
     from tik_manager5.engine.templates import BUILTIN_TEMPLATES
 
@@ -211,12 +212,17 @@ def read_commons(folder: str | os.PathLike[str]) -> CommonsPlan:
             if level is not None and level > 3:
                 role = "admin"
             seeded = SEEDED_ACCOUNTS.get(str(tm4_name)) == level
+            # TM4 never checked emails: one TM5 cannot hold (``ann@studiox``) is left out.
+            email = str(info.get("email") or "").strip()
+            if email and not is_email(email):
+                notes.append(f"user {tm4_name}: email {email!r} is not an address; kept out")
+                email = ""
             plan.people.append(
                 TM4Person(
                     tm4_name=str(tm4_name),
                     name=str(tm4_name),
                     initials=str(info.get("initials") or "")[:4],
-                    email=str(info.get("email") or ""),
+                    email=email,
                     level=level,
                     role=role,
                     login="" if seeded else proposed_login(str(tm4_name)),
@@ -270,6 +276,7 @@ def import_commons(
     from tik_manager5.engine.grants import Grants
     from tik_manager5.engine.identity import resolve
     from tik_manager5.engine.people import People
+    from tik_manager5.engine.project import is_email
     from tik_manager5.engine.settings import Studio
     from tik_manager5.engine.studios import KnownStudios
 
@@ -285,7 +292,8 @@ def import_commons(
         Studio.init(folder, studio_name or plan.name, principal, host=host, meta={"tm4": tm4_meta})
         reader.expire()
     me = resolve(reader, mode=reader.mode(), host=host, service=False).principal
-    studio = Studio(folder, me, host=host, max_age=0)
+    # Cached reads are safe: every write here refreshes first, and its own writes expire it.
+    studio = Studio(folder, me, host=host)
     done: dict[str, Any] = {
         "studio": studio.status(),
         "made": made,
@@ -336,10 +344,13 @@ def import_commons(
                 name = f"{name} (TM4)"
             free = login if login and people.by_login(login) is None else ""
             aliases = [] if tm4.seeded else [tm4.tm4_name, f"tm4:{tm4.tm4_name}"]
+            email = tm4.email if is_email(tm4.email) else ""
+            if tm4.email and not email:
+                done["notes"].append(f"{tm4.name}: email {tm4.email!r} is not an address; kept out")
             person = people.add(
                 name,
                 logins=[free] if free else [],
-                email=tm4.email,
+                email=email,
                 initials=tm4.initials,
                 aliases=aliases,
                 id=pid,
@@ -366,7 +377,7 @@ def import_commons(
                 and people.by_name(tm4.name) is None
             ):
                 people.rename(existing.id, tm4.name)
-            if tm4.email and not existing.email:
+            if tm4.email and not existing.email and is_email(tm4.email):
                 people.set_email(existing.id, tm4.email)
             if tm4.initials and not existing.initials:
                 people.set_initials(existing.id, tm4.initials)
@@ -378,6 +389,17 @@ def import_commons(
             if login and login not in existing.logins and people.by_login(login) is None:
                 people.bind_login(existing.id, login)
                 entry["bound_login"] = login
+            # A person an earlier, interrupted import made but never gave a role gets it now.
+            # Revoked grants count: a role an admin took away stays away.
+            if (
+                existing.id == pid
+                and not tm4.seeded
+                and not any(g.body.get("principal_id") == pid for g in grants.list(live=False))
+            ):
+                try:
+                    grants.set_role(pid, tm4.role)
+                except Exception as exc:  # noqa: BLE001 - reported, never half-silent
+                    done["notes"].append(f"{tm4.name}: role {tm4.role} not given ({exc})")
         done["people"].append(entry)
     KnownStudios.load().remember(studio)
     return done

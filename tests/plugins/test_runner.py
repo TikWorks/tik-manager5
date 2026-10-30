@@ -202,12 +202,55 @@ def test_only_ignorable_failures_can_be_ignored(registry):
 def test_fix_and_select_actions(registry):
     report = PublishRunner(registry, "maya").validate(validators=["fixable", "fails"])
     fixable, fails = report.results
-    assert fixable.can_fix and fixable.can_select
-    assert not fails.can_fix and not fails.can_select
+    assert fixable.fix is not None and fixable.select is not None
+    assert fails.fix is None and fails.select is None
     fixable.select()
     assert CALLS[-1] == "select:pCube1"
     fixed = fixable.fix()
     assert fixed.state is ValidationState.OK and fixed.fix is None
+
+
+def test_a_fix_that_returns_nothing_is_a_failed_fix_not_a_crash(registry):
+    class FixesNothing(Validator):
+        name = "fixes_nothing"
+
+        def check(self, context):
+            return ValidationResult.failed("bad")
+
+        def fix(self, context, result):
+            return None
+
+    result = FixesNothing().run(PublishRunner(registry, "maya").context())
+    fixed = result.fix()
+    assert fixed.state is ValidationState.FAILED
+    assert "fix() must return a ValidationResult, got NoneType" in fixed.message
+
+
+@pytest.mark.parametrize("broken", ["raises", "returns_nothing"])
+def test_a_failed_fix_keeps_the_validators_ignorable_name_and_actions(registry, broken):
+    class StrictFix(Validator):
+        name = "strict_fix"
+        ignorable = False
+
+        def check(self, context):
+            return ValidationResult.failed("bad", items=("pCube1",))
+
+        def fix(self, context, result):
+            if broken == "raises":
+                raise RuntimeError("no luck")
+            return None
+
+        def select(self, context, result):
+            CALLS.append("select")
+
+    result = StrictFix().run(PublishRunner(registry, "maya").context())
+    assert result.ignorable is False and result.plugin == "strict_fix"
+    fixed = result.fix()
+    assert fixed.state is ValidationState.FAILED and "could not fix" in fixed.message
+    assert fixed.ignorable is False and fixed.plugin == "strict_fix"
+    assert fixed.fix is not None and fixed.select is not None
+    assert fixed.items == ("pCube1",)
+    assert "could not fix" in fixed.fix().message
 
 
 def test_missing_validator_blocks(registry):

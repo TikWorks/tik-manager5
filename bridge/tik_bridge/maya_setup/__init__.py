@@ -24,8 +24,6 @@ __all__ = [
     "MODULE_VERSION",
     "module_file_text",
     "install_module",
-    "uninstall_module",
-    "is_tik_module_file",
     "bridge_dir",
     "engine_src_dir",
 ]
@@ -91,23 +89,4 @@ def install_module(
     )
     with open(path, "w") as handle:
         handle.write(text)
-    return path
-
-
-def is_tik_module_file(path: str) -> bool:
-    """True when ``path`` is a module file this installer wrote."""
-    try:
-        with open(path) as handle:
-            first = handle.readline()
-    except (IOError, OSError):
-        return False
-    return first.startswith("+ %s " % MODULE_NAME)
-
-
-def uninstall_module(modules_dir: str) -> Optional[str]:
-    """Remove ``tik_bridge.mod`` from ``modules_dir``; return its path, or None if absent."""
-    path = os.path.join(modules_dir, MODULE_NAME + ".mod")
-    if not is_tik_module_file(path):
-        return None
-    os.remove(path)
     return path

@@ -15,6 +15,7 @@ the DCC's (``SceneHandler.thumbnail``) and grabbing the screen is the hub's.
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 from pathlib import Path
@@ -23,6 +24,8 @@ from typing import Any
 from tik_manager5.core.ids import new_id
 from tik_manager5.core.records import Record
 from tik_manager5.engine.auth import is_me
+
+LOG = logging.getLogger(__name__)
 
 __all__ = [
     "IMAGE_EXTENSIONS",
@@ -56,8 +59,10 @@ def current_thumbnail(index, record: Record) -> str | None:
 def thumbnail_history(index, record: Record) -> list[dict[str, Any]]:
     """Every thumbnail the version had, the current one first: ``{path, by, at, source,
     current}``. The original is ``source: "saved"`` (or ``"published"``)."""
+    from tik_manager5.engine.history import newest_first
+
     out: list[dict[str, Any]] = []
-    for annotation in index.annotations(record.id, THUMBNAIL):
+    for annotation in newest_first(index, record.id, THUMBNAIL):  # ``at`` is shown only
         value = annotation.body.get("value")
         if isinstance(value, dict) and isinstance(value.get("path"), str):
             out.append(
@@ -69,7 +74,6 @@ def thumbnail_history(index, record: Record) -> list[dict[str, Any]]:
                     "annotation_id": annotation.id,
                 }
             )
-    out.sort(key=lambda e: (e["at"], e["annotation_id"]), reverse=True)
     original = record.body.get("thumbnail")
     if isinstance(original, str) and original:
         out.append(
@@ -142,6 +146,13 @@ def replace_thumbnail(engine, version_id: str, source_path: str | os.PathLike[st
     engine.authorize(action, version_id)
     if isinstance(engine.index.value(version_id, "purged"), dict):
         raise ValueError("its files were purged from disk; it takes no new thumbnail")
+    if record.kind == "publish_version" and engine.publishing.unsent(record):
+        # Its package is only in this machine's cache: an image written at the studio
+        # would make the package folder there, and the send would then refuse it.
+        raise ValueError(
+            "this publish version is only on this machine; "
+            "send it to the studio first, then replace its thumbnail"
+        )
     path = Path(source_path)
     ext = path.suffix.lower()
     if ext not in IMAGE_EXTENSIONS:
@@ -156,6 +167,12 @@ def replace_thumbnail(engine, version_id: str, source_path: str | os.PathLike[st
     with open(path, "rb") as reader, open(target, "xb") as writer:
         shutil.copyfileobj(reader, writer)
     sha, size = hash_file(target)
+    if record.kind == "publish_version" and engine.publishing._write_protect():
+        # Every file of a package is read-only, the thumbnail too (protect.py).
+        from tik_manager5.engine.protect import protect_tree
+
+        for problem in protect_tree(target):
+            LOG.warning("could not make the new thumbnail read-only: %s", problem)
     value = {"path": engine.ctx.rel_path(target), "sha256": sha, "size": size, "source": source}
     return engine.projects.annotate(
         engine.principal, version_id, THUMBNAIL, value, reserved=True, action=action

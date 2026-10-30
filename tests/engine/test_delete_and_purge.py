@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from tests.grant_helper import grant
 from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.engine import GrantPolicy
 from tik_manager5.engine.errors import NameCollision, ParentDeleted
@@ -74,7 +75,7 @@ def test_authors_delete_their_own_unpublished_work(make_engine, shot):
     admin = make_engine()
     project = shot["project"]
     admin.create_principal(project.id, ANIL.id, "user", "anil@studio.test")
-    admin.create_grant(project.id, ANIL.id, project.id, ["write_work_versions"])
+    grant(admin, project.id, ANIL.id, project.id, ["write_work_versions"])
     anil = make_engine(ANIL, policy=GrantPolicy(admin.store))
     handler = FakeSceneHandler()
     mine = anil.create_work(shot["category"].id, "mine", "maya")
@@ -95,7 +96,7 @@ def test_authors_delete_their_own_unpublished_work(make_engine, shot):
         anil.delete_version(arda_version.id)  # someone else's
     with pytest.raises(PermissionDenied, match="delete_nonempty"):
         anil.delete(shot["task"].id)  # structure holding work stays with admins
-    admin.create_grant(project.id, ANIL.id, project.id, ["delete"])
+    grant(admin, project.id, ANIL.id, project.id, ["delete"])
     anil.delete_version(v1.id)
 
 
@@ -167,10 +168,158 @@ def test_purge_skips_what_was_restored_and_reports_missing_files(engine, shot, h
     assert (tmp_path / v1.body["scene_path"]).is_file()
 
 
+def test_a_file_that_cannot_be_removed_still_records_what_went(
+    engine, shot, handler, tmp_path, monkeypatch
+):
+    from tik_manager5.engine import purge as purge_module
+
+    v1 = engine.new_work_version(shot["work"].id, handler)
+    engine.delete_version(v1.id)
+    scene, thumbnail = v1.body["scene_path"], v1.body["thumbnail"]
+    real_remove = purge_module._remove
+
+    def remove(eng, entry, *rest):
+        if entry.path == thumbnail:  # open in a DCC, or locked on a file server
+            raise PermissionError(f"in use: {entry.path}")
+        return real_remove(eng, entry, *rest)
+
+    monkeypatch.setattr(purge_module, "_remove", remove)
+    result = purge(engine, [v1.id])
+    assert result.purged == [v1.id]
+    assert not (tmp_path / scene).exists() and (tmp_path / thumbnail).is_file()
+    assert [f["path"] for f in result.failed] == [thumbnail]
+    assert result.to_dict()["failed"] == result.failed
+    engine.refresh()
+    marker = engine.index.value(v1.id, "purged")
+    assert [f["path"] for f in marker["files"]] == [scene]
+    assert len(marker["files"][0]["sha256"]) == 64
+    assert [f["path"] for f in marker["failed"]] == [thumbnail]
+    with pytest.raises(ValueError, match="purged"):
+        engine.restore_version(v1.id)
+    # Purgatory offers what was left over; a second purge removes it and keeps both hashes.
+    (item,) = plan(engine)
+    assert item.record_id == v1.id and [f.path for f in item.files] == [thumbnail]
+    monkeypatch.setattr(purge_module, "_remove", real_remove)
+    again = purge(engine, [v1.id])
+    assert again.purged == [v1.id] and again.failed == []
+    assert not (tmp_path / thumbnail).exists()
+    engine.refresh()
+    marker = engine.index.value(v1.id, "purged")
+    assert [f["path"] for f in marker["files"]] == [scene, thumbnail]
+    assert marker["failed"] == []
+    assert plan(engine) == []
+
+
+def test_a_version_of_which_nothing_went_stays_restorable(
+    engine, shot, handler, tmp_path, monkeypatch
+):
+    from tik_manager5.engine import purge as purge_module
+
+    engine.new_work_version(shot["work"].id, handler)
+    v2 = engine.new_work_version(shot["work"].id, handler)
+    engine.delete(shot["task"].id)
+
+    def remove(eng, entry, *rest):  # every file open in a DCC on Windows
+        raise PermissionError(f"in use: {entry.path}")
+
+    monkeypatch.setattr(purge_module, "_remove", remove)
+    result = purge(engine, [shot["task"].id])
+    assert result.purged == [] and result.removed == []
+    assert {f["path"] for f in result.failed} >= {v2.body["scene_path"]}
+    assert (tmp_path / v2.body["scene_path"]).is_file()
+    engine.refresh()
+    assert engine.index.value(v2.id, "purged") is None
+    assert engine.index.value(shot["task"].id, "purged") is None
+    (item,) = plan(engine)  # still offered, for a retry
+    assert item.record_id == shot["task"].id and v2.id in item.versions
+    engine.projects.restore_with_parents(engine.principal, shot["task"].id)
+    engine.refresh()
+    assert not engine.index.is_deleted(shot["task"].id)
+
+
+def test_purging_one_record_reads_only_its_own_files(engine, shot, handler, monkeypatch):
+    from tik_manager5.engine import purge as purge_module
+
+    mine = engine.new_work_version(shot["work"].id, handler)
+    other_work = engine.create_work(shot["category"].id, "other", "maya")
+    theirs = engine.new_work_version(other_work.id, handler)
+    engine.delete_work(shot["work"].id)
+    engine.delete_work(other_work.id)
+    expected = [i for i in plan(engine) if i.record_id == shot["work"].id]
+    seen = []
+    real_files = purge_module._version_files
+
+    def version_files(eng, version):
+        seen.append(version.id)
+        return real_files(eng, version)
+
+    monkeypatch.setattr(purge_module, "_version_files", version_files)
+    assert purge_module.plan(engine, only={shot["work"].id}) == expected
+    result = purge(engine, [shot["work"].id])
+    assert set(seen) == {mine.id}  # the other deleted work's files are never statted
+    assert result.purged == [shot["work"].id]
+    assert engine.project_root.joinpath(theirs.body["scene_path"]).is_file()
+    assert [i.record_id for i in plan(engine)] == [other_work.id]
+
+
+def test_purge_resolves_the_project_root_once_and_still_refuses_outside_paths(
+    engine, shot, handler, monkeypatch
+):
+    from pathlib import Path
+
+    from tik_manager5.engine import purge as purge_module
+    from tik_manager5.engine.purge import PurgeFile
+
+    engine.new_work_version(shot["work"].id, handler)
+    engine.new_work_version(shot["work"].id, handler)
+    engine.delete(shot["task"].id)
+    root = engine.project_root
+    resolved_root = []
+    real_resolve = Path.resolve
+
+    def resolve(self, *args, **kwargs):
+        if self == root:
+            resolved_root.append(self)
+        return real_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    result = purge(engine, [shot["task"].id])
+    # Once for the purge, once more where pruning climbs up to the root: not per file.
+    assert len(result.removed) >= 4 and len(resolved_root) <= 2
+    monkeypatch.setattr(Path, "resolve", real_resolve)
+    root_resolved = root.resolve()
+    for rel in ("../outside.txt", "", "."):
+        with pytest.raises(ValueError, match="refusing to purge"):
+            purge_module._remove(engine, PurgeFile(rel, 1, None), root_resolved)
+
+
 def test_purge_needs_configure(make_engine, shot):
     admin = make_engine()
     project = shot["project"]
-    admin.create_grant(project.id, ANIL.id, project.id, ["publish", "write_work_versions"])
+    grant(admin, project.id, ANIL.id, project.id, ["publish", "write_work_versions"])
     anil = make_engine(ANIL, policy=GrantPolicy(admin.store))
     with pytest.raises(PermissionDenied, match="delete_nonempty"):
         plan(anil)
+
+
+def test_a_thumbnail_written_twice_is_purged_once(engine, shot, handler, tmp_path):
+    from tik_manager5.engine.thumbnails import THUMBNAIL
+
+    version = engine.new_work_version(shot["work"].id, handler)
+    image = tmp_path / "grab.png"
+    image.write_bytes(b"png")
+    kept = engine.replace_thumbnail(version.id, image, "file")
+    # Keeping one side of a thumbnail conflict writes the same value again.
+    engine.projects.annotate(
+        engine.principal, version.id, THUMBNAIL, kept.body["value"], reserved=True
+    )
+    engine.delete_version(version.id)
+    (item,) = plan(engine)
+    paths = [f.path for f in item.files]
+    assert paths.count(kept.body["value"]["path"]) == 1 and len(paths) == len(set(paths))
+    result = purge(engine, [version.id])
+    assert result.missing == []
+    engine.refresh()
+    marker = engine.index.value(version.id, "purged")
+    assert [f["path"] for f in marker["files"]].count(kept.body["value"]["path"]) == 1
+    assert not marker.get("missing")

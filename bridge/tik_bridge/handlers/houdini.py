@@ -29,7 +29,7 @@ import sys
 import tempfile
 from typing import Any, List, Mapping, Optional, Tuple
 
-from tik_bridge.handlers.base import DccHandler, FrameRanges
+from tik_bridge.handlers.base import DccHandler, FrameRanges, repathable
 
 __all__ = [
     "HoudiniHandler",
@@ -412,6 +412,11 @@ class HoudiniHandler(DccHandler):
             group.append(template)
             node.setParmTemplateGroup(group)
         parm = node.parm(name)
+        try:
+            if parm.unexpandedString() == value:
+                return  # unchanged: no needless dirty scene
+        except Exception:  # not a string parameter (hou.OperationFailed)
+            pass
         parm.lock(False)
         parm.set(value)
         parm.lock(True)
@@ -495,14 +500,16 @@ class HoudiniHandler(DccHandler):
 
     def replace_input(self, node, abs_path: str) -> bool:
         """Point a loader (Alembic or File SOP, LOP reference or sublayer) at ``abs_path``;
-        a Tik Import loader moves to that version; a merged scene cannot be repathed."""
+        a Tik Import loader moves to that version; a merged scene cannot be repathed, nor
+        can a node be pointed at a bundle folder or a range (the session brings those in
+        again)."""
         from tik_bridge.houdini_setup import loaders
 
         node = self._node(node)
         if loaders.is_loader(node):
             return loaders.retarget(node, abs_path)
         parm = node.parm(FILE_PARMS.get(node.type().name(), ""))
-        if parm is None:
+        if parm is None or not repathable(abs_path):
             return False
         parm.set(job_relative(abs_path))
         return True

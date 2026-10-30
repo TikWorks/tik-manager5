@@ -322,6 +322,9 @@ def test_stamps_round_trip(maya, tmp_path):
     # A stamp inside a referenced file belongs to the upstream publish: ignored.
     cmds.add_node("rig:upstream", referenced=True)
     cmds.nodes["rig:upstream"]["attrs"]["tikPublishVersionId"] = ["pub-model", True]
+    # So does one on a reference node nested in the rig (the rig's own model input).
+    cmds.add_node("rig:modelRN", "reference", referenced=True)
+    cmds.nodes["rig:modelRN"]["attrs"]["tikPublishVersionId"] = ["pub-model", True]
 
     assert cmds.nodes["rigRN"]["attrs"]["tikPublishVersionId"] == ["pub-rig", True]
     assert cmds.nodes["rigRN"]["attrs"]["tikPublishVersionNumber"] == ["4", True]
@@ -381,6 +384,22 @@ def test_read_input_paths(maya):
         "/pub/hero.abc",
         "/pub/crowd.abc",
     ]
+
+
+def test_read_input_paths_skips_a_type_whose_plugin_is_not_loaded(maya):
+    cmds, _ = maya
+    cmds.references = ["/pub/rig.ma"]
+    cmds.add_node("|hero|heroShape", "gpuCache")
+    cmds.nodes["|hero|heroShape"]["attrs"]["cacheFileName"] = ["/pub/hero.abc", True]
+    ls = cmds.ls
+
+    def strict_ls(*args, **kwargs):  # as Maya: AlembicNode is unknown without AbcImport
+        if kwargs.get("type") == "AlembicNode":
+            raise RuntimeError("Unknown object type: AlembicNode")
+        return ls(*args, **kwargs)
+
+    cmds.ls = strict_ls
+    assert MayaHandler().read_input_paths() == ["/pub/rig.ma", "/pub/hero.abc"]
 
 
 def test_modified_scene_detection(maya):
@@ -532,3 +551,36 @@ def test_shelf_new_version_and_publish_open_the_hubs_dialog(maya, project, monke
     cmds.batch = True
     result = launch.run_action("increment_version")  # batch: no dialog, empty notes
     assert result.ok and len(hubs.started) == 2
+
+
+def test_a_new_or_opened_scene_drops_the_held_inputs(maya, monkeypatch):
+    """File > New and File > Open replace the scene the held ingests went into; a save
+    keeps it (TM5-175)."""
+    from tik_bridge.maya_setup import launch
+
+    callbacks = {}
+
+    def add_callback(kind, fn):
+        callbacks[kind] = fn
+        return len(callbacks)
+
+    scene_message = types.SimpleNamespace(
+        kAfterOpen="open", kAfterSave="save", kAfterNew="new", addCallback=add_callback
+    )
+    open_maya = types.ModuleType("maya.OpenMaya")
+    open_maya.MSceneMessage = scene_message
+    sys.modules["maya"].OpenMaya = open_maya
+    monkeypatch.setitem(sys.modules, "maya.OpenMaya", open_maya)
+    monkeypatch.setitem(launch._STATE, "callbacks", [])
+    calls = []
+    started = types.SimpleNamespace(
+        scene_replaced=lambda: calls.append("replaced"), notify=lambda: calls.append("notify")
+    )
+    launch._watch_scene(started)
+    assert sorted(callbacks) == ["new", "open", "save"]
+    callbacks["save"]()
+    assert calls == ["notify"]
+    calls.clear()
+    callbacks["new"](None)
+    callbacks["open"](None)
+    assert calls == ["replaced", "notify", "replaced", "notify"]

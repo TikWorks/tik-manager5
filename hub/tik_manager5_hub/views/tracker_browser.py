@@ -12,12 +12,14 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import time
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QEventLoop, QSize, Qt
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -90,7 +92,13 @@ class TrackerProjectBrowser(QDialog):
         self.background = background or Background(workers=3)
         self.cache_dir = cache_dir or thumbnail_cache_dir()
         self._token = 0
+        #: Bumped by each listing or login, and on close: an older answer lands nowhere.
+        self._list_token = 0
+        #: A listing or login is waiting on the tracker's server.
+        self.busy = False
         self.items: dict[str, QListWidgetItem] = {}
+        #: The tracker and address the shown list came from (None: nothing listed).
+        self._source: dict[str, str] | None = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(18, 16, 18, 14)
@@ -161,6 +169,7 @@ class TrackerProjectBrowser(QDialog):
         self.list_button.clicked.connect(self.load)
         self.login_button.clicked.connect(self.log_in)
         self.url.returnPressed.connect(self.load)
+        self.url.textChanged.connect(self._source_changed)
         self.search.textChanged.connect(self.apply_filter)
         self.show_closed.toggled.connect(self.apply_filter)
         self.as_thumbnails.toggled.connect(self._set_view)
@@ -180,6 +189,16 @@ class TrackerProjectBrowser(QDialog):
     def _tracker_changed(self, *_args) -> None:
         placeholder = next(p for n, _l, p in TRACKERS if n == self.tracker_name)
         self.url.setPlaceholderText(placeholder)
+        self._source_changed()
+
+    def _source_changed(self, *_args) -> None:
+        """Clear a list made from another tracker or address: its projects are not on the
+        server the dialog now shows, so Use Project must not pair them with it."""
+        source = self._source
+        if source is None:
+            return
+        if (self.tracker_name, self.url.text().strip()) != (source["tracker"], source["url"]):
+            self.set_projects([])
 
     def show_problem(self, text: str) -> None:
         self.problem.setText(text)
@@ -187,32 +206,76 @@ class TrackerProjectBrowser(QDialog):
 
     def done(self, result: int) -> None:  # noqa: A003 - QDialog's name
         self._token += 1  # pictures still loading land nowhere
+        self._list_token += 1  # ... and so does a listing
         if self._own_background:
             self.background.shutdown()
         super().done(result)
 
     # -- listing -------------------------------------------------------------------------------
 
+    def _set_busy(self, busy: bool) -> None:
+        self.busy = busy
+        for widget in (self.list_button, self.login_button, self.url, self.tracker):
+            widget.setEnabled(not busy)
+        if busy:
+            self.setCursor(Qt.CursorShape.WaitCursor)
+        else:
+            self.unsetCursor()
+
+    def _ask(self, fn, done, failed) -> None:
+        """Run ``fn`` (a call to the tracker's server) off the UI thread; ``done`` or
+        ``failed`` follow on it unless the dialog closed or another call started."""
+        self._list_token += 1
+        token = self._list_token
+
+        def answered(result):
+            if token == self._list_token:
+                self._set_busy(False)
+                done(result)
+
+        def refused(exc):
+            if token == self._list_token:
+                self._set_busy(False)
+                failed(exc)
+
+        self._set_busy(True)
+        self.background.run(fn, answered, refused)
+
+    def wait(self, timeout: float = 15.0) -> bool:
+        """Process events until a listing or login has answered (tests and scripted use)."""
+        app = QApplication.instance()
+        deadline = time.monotonic() + timeout
+        while self.busy and time.monotonic() < deadline:
+            app.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 20)
+            time.sleep(0.005)
+        return not self.busy
+
     def load(self) -> bool:
-        """List the tracker's projects. False (with the reason shown) when it cannot."""
+        """Start listing the tracker's projects; the list fills when the server answers, off
+        the UI thread. False (with the reason shown) when it cannot start."""
         url = self.url.text().strip()
         if not url:
             self.show_problem("Type the tracker's address first.")
             return False
-        self.setCursor(Qt.CursorShape.WaitCursor)
-        try:
-            found = self.api.raw("tracker.projects", tracker=self.tracker_name, url=url)
-        except HubError as exc:
-            hint = " Use Log In to sign in." if "login" in exc.message.lower() else ""
-            self.show_problem(exc.message + hint)
-            return False
-        finally:
-            self.unsetCursor()
-        self.show_problem("")
-        self.set_projects(found.get("projects") or [])
+        api, tracker, label = self.api, self.tracker_name, self.tracker.currentText()
+
+        def listed(found):
+            self.show_problem("")
+            self.set_projects(found.get("projects") or [])
+            self._source = {"tracker": tracker, "label": label, "url": url}
+            self._source_changed()  # changed while listing: the list is stale already
+            self._load_pictures()
+
+        def failed(exc):
+            message = exc.message if isinstance(exc, HubError) else str(exc)
+            hint = " Use Log In to sign in." if "login" in message.lower() else ""
+            self.show_problem(message + hint)
+
+        self._ask(lambda: api.raw("tracker.projects", tracker=tracker, url=url), listed, failed)
         return True
 
     def log_in(self) -> bool:
+        """Ask for a login, sign in off the UI thread, then list again."""
         url = self.url.text().strip()
         if not url:
             self.show_problem("Type the tracker's address first.")
@@ -230,17 +293,21 @@ class TrackerProjectBrowser(QDialog):
         if not ok:
             return False
         key = {"token": secret} if self.tracker_name == "ftrack" else {"password": secret}
-        try:
-            self.api.raw(
-                "tracker.login", tracker=self.tracker_name, url=url, login=login.strip(), **key
-            )
-        except HubError as exc:
-            self.show_problem(exc.message)
-            return False
-        return self.load()
+        api, tracker, login = self.api, self.tracker_name, login.strip()
+
+        def failed(exc):
+            self.show_problem(exc.message if isinstance(exc, HubError) else str(exc))
+
+        self._ask(
+            lambda: api.raw("tracker.login", tracker=tracker, url=url, login=login, **key),
+            lambda _result: self.load(),
+            failed,
+        )
+        return True
 
     def set_projects(self, projects: list[dict[str, Any]]) -> None:
         self._token += 1
+        self._source = None
         self.projects = list(projects)
         self.list.clear()
         self.items = {}
@@ -251,7 +318,6 @@ class TrackerProjectBrowser(QDialog):
             self.list.addItem(item)
             self.items[project["id"]] = item
         self.apply_filter()
-        self._load_pictures()
 
     def apply_filter(self, *_args) -> None:
         text = self.search.text().strip().casefold()
@@ -289,7 +355,9 @@ class TrackerProjectBrowser(QDialog):
     # -- pictures --------------------------------------------------------------------------
 
     def _load_pictures(self) -> None:
-        token, tracker, url = self._token, self.tracker_name, self.url.text().strip()
+        if self._source is None:
+            return
+        token, tracker, url = self._token, self._source["tracker"], self._source["url"]
         folder = self.cache_dir
         for project in self.projects:
             if not project.get("thumbnail"):
@@ -298,6 +366,10 @@ class TrackerProjectBrowser(QDialog):
             cached = _cache_file(folder, tracker, url, pid)
 
             def fetch(pid=pid, cached=cached) -> bytes | None:
+                if token != self._token:
+                    # The dialog closed or the list changed: the picture would land nowhere,
+                    # so a queued fetch leaves the (often shared) workers free at once.
+                    return None
                 if cached.is_file():
                     return cached.read_bytes()
                 answer = self.api.raw("tracker.thumbnail", tracker=tracker, url=url, project_id=pid)
@@ -338,12 +410,7 @@ class TrackerProjectBrowser(QDialog):
 
     def use(self) -> None:
         item = self.list.currentItem()
-        if item is None or item.isHidden():
+        if item is None or item.isHidden() or self._source is None:
             return
-        self.chosen = {
-            "tracker": self.tracker_name,
-            "label": self.tracker.currentText(),
-            "url": self.url.text().strip(),
-            "project": item.data(PROJECT_ROLE),
-        }
+        self.chosen = {**self._source, "project": item.data(PROJECT_ROLE)}
         self.accept()

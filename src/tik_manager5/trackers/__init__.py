@@ -216,16 +216,17 @@ def _url_target(engine, record, tracker: str, record_link) -> tuple[str, str, st
             if tracker == "flow" and ":" not in version_id:
                 version_id = f"{kind}:{version_id}"
             return ("version", version_id, "")
-    current = record
-    while current is not None:
+    # The logical parents (a record moved with Engine.move follows its new parent), as
+    # sync and publish_target do.
+    chain = [record, *index.ancestors(record.id)]
+    for position, current in enumerate(chain):
         link = record_link(index, current, tracker)
         if link is not None and link.entity != "root":
             parent = ""
-            if link.entity == "task" and current.parent_id:
-                above = record_link(index, index.get(current.parent_id), tracker)
+            if link.entity == "task" and position + 1 < len(chain):
+                above = record_link(index, chain[position + 1], tracker)
                 parent = above.entity if above is not None else ""
             return (link.entity, link.id, parent)
-        current = index.get(current.parent_id) if current.parent_id else None
     return None
 
 

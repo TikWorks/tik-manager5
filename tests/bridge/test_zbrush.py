@@ -334,16 +334,7 @@ def test_hub_starts_zbrush_with_the_plugin_folder(monkeypatch, tmp_path):
     assert dccs.dcc_for_file("/art/head_v001.zpr") == "zbrush"
     assert dccs.dcc_for_file("/art/head_v001.ztl") == "zbrush"
     monkeypatch.setenv("HOME", str(tmp_path))
-    env = dccs.launch_env("/proj", base={"ZBRUSH_PLUGIN_PATH": "/studio"}, dcc="zbrush")
-    folders = env["ZBRUSH_PLUGIN_PATH"].split(os.pathsep)
-    # Windows keeps it under %LOCALAPPDATA%\Tik; its paths ignore case.
-    plugin_folder = os.path.normcase(folders[0])
-    assert plugin_folder.endswith(os.path.normcase(os.path.join("tik", "zbrush")))
-    assert folders[1] == "/studio"
-    again = dccs.launch_env("/proj", base=env, dcc="zbrush")
-    assert again["ZBRUSH_PLUGIN_PATH"] == env["ZBRUSH_PLUGIN_PATH"]
-    assert "ZBRUSH_PLUGIN_PATH" not in dccs.launch_env("/proj", base={}, dcc="maya")
-    # The hub's Launch goes through launch_dcc: ZBrush must get the folder there too.
+    # The hub's Launch goes through launch_dcc: ZBrush gets the folder, Maya does not.
     monkeypatch.setenv("ZBRUSH_PLUGIN_PATH", "/studio")
     started = []
     for dcc in ("zbrush", "maya"):
@@ -356,6 +347,11 @@ def test_hub_starts_zbrush_with_the_plugin_folder(monkeypatch, tmp_path):
         os.path.normcase(os.path.join("tik", "zbrush"))
     )
     assert maya_env["ZBRUSH_PLUGIN_PATH"] == "/studio"
+    # A ZBrush started from one the hub started does not get the folder twice.
+    monkeypatch.setenv("ZBRUSH_PLUGIN_PATH", zbrush_env["ZBRUSH_PLUGIN_PATH"])
+    exe = dccs.DccExecutable("zbrush", "/apps/zbrush", "test")
+    dccs.launch_dcc(exe, str(tmp_path), popen=lambda args, **kw: started.append(kw["env"]))
+    assert started[-1]["ZBRUSH_PLUGIN_PATH"] == zbrush_env["ZBRUSH_PLUGIN_PATH"]
 
 
 def test_hub_sync_serves_until_the_requests_stop(zb, monkeypatch, tmp_path):

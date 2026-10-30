@@ -128,6 +128,7 @@ class LocalWorkActions:
     def setup_local_work(self: MainWindow) -> None:
         self.local_overview: dict[str, Any] = {}
         self._local_token = 0
+        self._local_epoch = 0  # bumped only when a project's local work is forgotten
         self._hub_said_open_for = ""
         panel = self.works_panel
         # The status bar (TM5-137): "This machine only: 7 versions, 2.1 GB, oldest 4 days
@@ -224,7 +225,6 @@ class LocalWorkActions:
 
         labels = {n["id"]: str(n.get("label") or "") for n in self.works}
         dialog = LocalFilesDialog(self.api, self.background, labels, parent=self)
-        self.local_files_dialog = dialog
         dialog.finished.connect(lambda _r: self.reload())
         dialog.open()
 
@@ -317,6 +317,26 @@ class LocalWorkActions:
 
         self._local_run(fetch, show, lambda _exc: None)
 
+    def reset_local_work(self: MainWindow) -> None:
+        """Forget the closed project's local work: its counts, Send All and requests must
+        not stay on the start page or act on the next project (whose overview may fail)."""
+        self._local_token += 1  # an overview still on its way is the old project's
+        self._local_epoch += 1  # and so is a transfers poll
+        self.local_overview, self.local_jobs = {}, {}
+        self._queue_was_running = False
+        self._hub_said_open_for = ""
+        self._jobs_timer.stop()
+        self.local_bar.hide()
+        self.send_all_button.setText("Send All")
+        self.send_all_button.setEnabled(True)
+        self.send_all_button.hide()
+        if self.unsent_chip.isChecked():
+            self.unsent_chip.setChecked(False)
+        self.unsent_chip.setVisible(False)
+        self.legend_button.setVisible(False)
+        self.local_files_button.setVisible(False)
+        self._show_requests([])
+
     def show_local_overview(self: MainWindow, found: dict[str, Any]) -> None:
         self.local_overview = found or {}
         counts = self.local_overview.get("counts") or {}
@@ -373,7 +393,8 @@ class LocalWorkActions:
                 widget.deleteLater()
             elif item.layout() is not None:
                 _clear(item.layout())
-        works = {w["id"]: w for w in self.works}
+        # Every work of the tree: self.works holds only the selected node's.
+        works = {n["id"]: n for n in self.nodes if n.get("kind") == "work"}
         shown = requests[:3]
         for request in shown:
             row = QHBoxLayout()
@@ -406,13 +427,18 @@ class LocalWorkActions:
         """Badges on the rows; with nothing asked for, the newest version this machine can
         open is selected (a newer one may be on another machine, not sent)."""
         versions = [with_storage(v) for v in versions]
-        if select or not versions or versions[0].get("kind") != "work_version":
+        if not versions or versions[0].get("kind") != "work_version":
             return versions, select
         newest = versions[0]
         if not unreachable(newest):
             return versions, select
         reachable = next((v for v in versions if not unreachable(v)), None)
         if reachable is None:
+            return versions, select
+        newer = [v for v in versions if v["number"] > reachable["number"]]
+        reachable = {**reachable, "newer_elsewhere": [v["number_text"] for v in newer]}
+        versions = [reachable if v["id"] == reachable["id"] else v for v in versions]
+        if select:  # a version asked for, or the user's pick kept over a reload
             return versions, select
         state = newest.get("storage") or {}
         where = (
@@ -424,9 +450,6 @@ class LocalWorkActions:
             f"{newest['number_text']} {where}; {reachable['number_text']} is the newest "
             "you can open."
         )
-        newer = [v for v in versions if v["number"] > reachable["number"]]
-        reachable = {**reachable, "newer_elsewhere": [v["number_text"] for v in newer]}
-        versions = [reachable if v["id"] == reachable["id"] else v for v in versions]
         return versions, reachable["id"]
 
     def show_local_state(self: MainWindow, version: dict[str, Any] | None) -> None:
@@ -434,22 +457,40 @@ class LocalWorkActions:
         Import and Reference say why they cannot run when the file is out of reach."""
         if version is None:
             return
+        # The answer is kept for redraws of the same selection in the same list (files
+        # checked, presence, ingestors): each locate refreshes under the project lock. A
+        # new selection or a new list of versions asks again.
+        key = (self._versions_token, version["id"])
+        memo = getattr(self, "_located", None)
+        if memo is not None and memo[0] != key:
+            memo = self._located = None
         state = version.get("storage") or {}
         if local_badge(state) is None and not version.get("newer_elsewhere"):
             return
+        if memo is not None:
+            # None: the first answer is on its way and draws the card itself.
+            self._local_card(version if memo[1] is None else {**version, "location": memo[1]})
+            return
         api, version_id = self.api, version["id"]
+        self._located = (key, None)
 
         def fetch():
             return api.call("local.locate", record_id=version_id)
 
         def show(found):
+            if getattr(self, "_located", None) == (key, None):
+                self._located = (key, found)
             selected = self.works_panel.selected_version()
             if selected is None or selected.get("id") != version_id:
                 return
             self._local_card({**selected, "location": found})
 
+        def failed(_exc):
+            if getattr(self, "_located", None) == (key, None):
+                self._located = None  # the next redraw asks again
+
         self._local_card(version)
-        self._local_run(fetch, show, lambda _exc: None)
+        self._local_run(fetch, show, failed)
 
     def _local_card(self: MainWindow, version: dict[str, Any]) -> None:
         details = self.details
@@ -480,7 +521,7 @@ class LocalWorkActions:
         layout.addWidget(text)
         row = QHBoxLayout()
         row.setSpacing(6)
-        for key, label, tip in self._local_choices(version, where, found, state):
+        for key, label, tip in self._local_choices(where, found, state):
             button = QPushButton(label)
             button.setObjectName(f"local:{key}")
             set_role(button, "small")
@@ -495,8 +536,8 @@ class LocalWorkActions:
         if why:
             details.disable_unreachable(why)
 
-    def _local_choices(self, version, where, found, state) -> list[tuple[str, str, str]]:
-        me = str((self.api.project or {}).get("actor") or "").split("@", 1)[0]
+    def _local_choices(self: MainWindow, where, found, state) -> list[tuple[str, str, str]]:
+        me = self.me_id()  # a login may hold '@' itself (akutlu@studio.local)
         mine = state.get("owner") == me
         out = []
         if where == "local" and state.get("unsent"):
@@ -532,7 +573,7 @@ class LocalWorkActions:
                     action.setEnabled(False)
                     action.setToolTip(why)
         state = version.get("storage") or {}
-        choices = self._local_choices(version, state.get("where"), {}, state)
+        choices = self._local_choices(state.get("where"), {}, state)
         if self._local_enabled() and state.get("where", "origin") == "origin":
             choices.append(("pull", "Make Available Locally", "Copy it from the studio, verified"))
             choices.append(
@@ -607,12 +648,21 @@ class LocalWorkActions:
         if not self.api.is_open:
             self._jobs_timer.stop()
             return
-        api = self.api
+        # Not _local_token: a newer overview must not drop this poll, only a reset may.
+        epoch, api = self._local_epoch, self.api
 
         def fetch():
             return api.call("local.jobs")
 
-        self._local_run(fetch, self.show_local_jobs, lambda _exc: self._jobs_timer.stop())
+        def show(found):
+            if epoch == self._local_epoch:
+                self.show_local_jobs(found)
+
+        def failed(_exc):
+            if epoch == self._local_epoch:
+                self._jobs_timer.stop()
+
+        self._local_run(fetch, show, failed)
 
     def show_local_jobs(self: MainWindow, found: dict[str, Any]) -> None:
         self.local_jobs = found or {}
@@ -703,8 +753,6 @@ class LocalWorkActions:
         self.send_all_button.setEnabled(False)
 
         def fetch():
-            if record_ids is None:
-                return api.call("local.send", all=True)["results"]
             return api.call("local.send", record_ids=record_ids)["results"]
 
         def show(results):

@@ -197,11 +197,10 @@ class MetadataEditor(QWidget):
 
     changed = Signal()
 
-    def __init__(self, api, record_id: str, kind: str, parent=None):
+    def __init__(self, api, record_id: str, parent=None):
         super().__init__(parent)
         self.api = api
         self.record_id = record_id
-        self.kind = kind
         self.rows: dict[str, _Row] = {}
         #: Show every value as inherited: the editor stands in for a record not made yet.
         self.inherit_only = False
@@ -470,7 +469,7 @@ def edit_metadata(window, node: dict[str, Any], where: str) -> str | None:
     dialog = FormDialog(window, title, where, action="Save")
     dialog.setMinimumWidth(620)
     dialog.add_hint("explanation", explanation)
-    editor = MetadataEditor(window.api, node["id"], kind)
+    editor = MetadataEditor(window.api, node["id"])
     try:
         editor.load()
     except HubError as exc:

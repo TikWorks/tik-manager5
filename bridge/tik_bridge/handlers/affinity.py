@@ -36,6 +36,7 @@ import os
 import re
 import shutil
 import sys
+import time
 from typing import Any, Dict, List, Optional
 
 from tik_bridge.handlers.base import DccHandler
@@ -55,6 +56,11 @@ DOCUMENT_EXTENSIONS = [".af", ".afphoto", ".afdesign", ".afpub"]
 FOLDER_ENV = "TIK_AFFINITY_DIR"
 STATE_FILE = "state.json"
 _VERSION_SUFFIX = re.compile(r"_v\d{3,}$")
+#: A file written this close to when it was hashed may change again without its size or
+#: mtime changing (coarse timestamps: FAT keeps two seconds), so its hash is not reused.
+_RACY_NS = 2 * 10**9
+#: path -> (size, mtime_ns, inode, sha256, hashed at): the last hash of each file.
+_HASHES: Dict[str, Any] = {}
 
 
 def default_folder() -> str:
@@ -77,6 +83,21 @@ def _sha256(path: str) -> str:
         for block in iter(lambda: handle.read(1 << 20), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def _hash_unless_unchanged(path: str) -> str:
+    """:func:`_sha256` of ``path``, reusing the last one while the file's size, mtime and
+    inode are those it was hashed at (documents run to a gigabyte, and the hub asks
+    :meth:`AffinityHandler.is_modified` on every refresh)."""
+    stat = os.stat(path)
+    key = (stat.st_size, stat.st_mtime_ns, stat.st_ino)
+    known = _HASHES.get(path)
+    if known and known[:3] == key and stat.st_mtime_ns < known[4] - _RACY_NS:
+        return known[3]
+    hashed_at = time.time_ns()
+    digest = _sha256(path)
+    _HASHES[path] = key + (digest, hashed_at)
+    return digest
 
 
 def working_copy_for(work_version: str, folder: Optional[str] = None) -> str:
@@ -149,8 +170,11 @@ class AffinityHandler(DccHandler):
 
     def is_modified(self) -> bool:
         """The working copy was saved in Affinity after it was checked out or versioned."""
-        working = self.working_copy()
-        return bool(working and _sha256(working) != load_state().get("sha256"))
+        state = load_state()
+        working = state.get("working")
+        if not (working and os.path.isfile(working)):
+            return False
+        return _hash_unless_unchanged(working) != state.get("sha256")
 
     def open(self, path, force: bool = True) -> None:
         """Check ``path`` out as a working copy and open that in Affinity. Without
@@ -165,7 +189,9 @@ class AffinityHandler(DccHandler):
         working = working_copy_for(source)
         os.makedirs(os.path.dirname(working), exist_ok=True)
         shutil.copyfile(source, working)
-        _save_state({"scene": source, "working": working, "sha256": _sha256(working)})
+        _save_state(
+            {"scene": source, "working": working, "sha256": _hash_unless_unchanged(working)}
+        )
         if self.launch:
             open_in_affinity(working)
 
@@ -177,7 +203,9 @@ class AffinityHandler(DccHandler):
                 "first, or bring a document made in Affinity in with New Work from File."
             )
         shutil.copyfile(working, abs_path)
-        _save_state({"scene": abs_path, "working": working, "sha256": _sha256(working)})
+        _save_state(
+            {"scene": abs_path, "working": working, "sha256": _hash_unless_unchanged(working)}
+        )
         return abs_path
 
     def _save(self, abs_path: str) -> None:

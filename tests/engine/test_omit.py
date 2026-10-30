@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import pytest
 
+from tests.grant_helper import grant
 from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.engine import GrantPolicy
 from tik_manager5.engine.errors import Omitted, WrongKind
@@ -88,7 +89,7 @@ def test_an_author_omits_their_own_work_and_a_lead_omits_anyones(make_engine, sh
     admin = make_engine()
     project = shot["project"]
     admin.create_principal(project.id, ANIL.id, "user", "anil@studio.test")
-    admin.create_grant(project.id, ANIL.id, project.id, ["write_work_versions", "publish"])
+    grant(admin, project.id, ANIL.id, project.id, ["write_work_versions", "publish"])
     anil = make_engine(ANIL, policy=GrantPolicy(admin.store))
     own = anil.create_work(shot["category"].id, "mine", "maya")
     anil.omit(own.id, "a test")
@@ -98,7 +99,7 @@ def test_an_author_omits_their_own_work_and_a_lead_omits_anyones(make_engine, sh
         anil.omit(shot["work"].id)  # arda's
     with pytest.raises(PermissionDenied, match="review"):
         anil.omit(shot["task"].id)
-    admin.create_grant(project.id, ANIL.id, project.id, ["review"])
+    grant(admin, project.id, ANIL.id, project.id, ["review"])
     anil.omit(shot["work"].id, "duplicate of mine")
     admin.refresh()
     assert admin.omitted(shot["work"].id)["by"] == "anil"
