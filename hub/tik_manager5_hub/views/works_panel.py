@@ -83,6 +83,8 @@ def _badge(painter: QPainter, x: int, y: int, text: str, fg: str, font: QFont) -
 class _RowDelegate(QStyledItemDelegate):
     #: The list shows publishes (the Publish tab): the selection is cyan, not orange.
     publish = False
+    #: The compact density: shorter rows.
+    compact = False
 
     def _background(self, painter: QPainter, option: QStyleOptionViewItem, index) -> None:
         palette = theme.current()
@@ -118,7 +120,7 @@ class _WorkDelegate(_RowDelegate):
     """
 
     def sizeHint(self, option, index) -> QSize:  # noqa: N802
-        return QSize(200, 32)
+        return QSize(200, 24 if self.compact else 32)
 
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index) -> None:
         work: dict[str, Any] = index.data(ITEM_ROLE) or {}
@@ -131,7 +133,11 @@ class _WorkDelegate(_RowDelegate):
         omitted = work.get("status") == "omitted" or bool(work.get("publish_omitted"))
         deleted = bool(work.get("deleted")) or omitted
         published = work_published(work)
-        tile = QRect(rect.left() + 8, mid - 11, 26, 22)
+        tile = (
+            QRect(rect.left() + 8, mid - 9, 26, 18)
+            if self.compact
+            else QRect(rect.left() + 8, mid - 11, 26, 22)
+        )
         if not published:
             path = QPainterPath()
             path.addRoundedRect(tile.adjusted(1, 1, -1, -1), RADIUS, RADIUS)
@@ -207,13 +213,17 @@ class _WorkDelegate(_RowDelegate):
 
 
 class _VersionDelegate(_RowDelegate):
-    #: The thumbnail frame's width: THUMB_H times the project's display ratio (TM5-165).
+    #: The thumbnail frame's width: thumb_h times the project's display ratio (TM5-165).
     thumb_w = THUMB_W
+    #: The thumbnail frame's height: smaller in the compact density.
+    thumb_h = THUMB_H
+    #: Compact density: a small thumbnail, the date beside the number, the notes under.
+    compact = False
     #: The animated thumbnail under the mouse, playing: (its path, the movie).
     playing: tuple[str, QMovie] | None = None
 
     def sizeHint(self, option, index) -> QSize:  # noqa: N802
-        return QSize(300, THUMB_H + 12)
+        return QSize(300, self.thumb_h + (8 if self.compact else 12))
 
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index) -> None:
         version: dict[str, Any] = index.data(ITEM_ROLE) or {}
@@ -222,15 +232,16 @@ class _VersionDelegate(_RowDelegate):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         self._background(painter, option, index)
         rect = option.rect
-        thumb_rect = QRect(rect.left() + 8, rect.top() + 6, self.thumb_w, THUMB_H)
+        top = 4 if self.compact else 6
+        thumb_rect = QRect(rect.left() + 8, rect.top() + top, self.thumb_w, self.thumb_h)
         source = version.get("thumb", version.get("thumbnail_path"))
-        pixmap = thumbnails().get(source, self.thumb_w, THUMB_H, fit=True)
+        pixmap = thumbnails().get(source, self.thumb_w, self.thumb_h, fit=True)
         if self.playing is not None and source and self.playing[0] == source:
             frame = self.playing[1].currentPixmap()
             if not frame.isNull():  # the GIF or WebP under the mouse plays, as TM4's did
                 pixmap = frame.scaled(
                     self.thumb_w,
-                    THUMB_H,
+                    self.thumb_h,
                     Qt.AspectRatioMode.KeepAspectRatio,
                     Qt.TransformationMode.SmoothTransformation,
                 )
@@ -246,7 +257,7 @@ class _VersionDelegate(_RowDelegate):
             painter.drawPixmap(target, pixmap)
             painter.setClipping(False)
         elif version.get("card") and (
-            not source or thumbnails().missing(source, self.thumb_w, THUMB_H, True)
+            not source or thumbnails().missing(source, self.thumb_w, self.thumb_h, True)
         ):
             # No image at all: a card naming the file type, as TM4's file works had.
             painter.setPen(QColor(palette.accent))
@@ -276,10 +287,11 @@ class _VersionDelegate(_RowDelegate):
         painter.setFont(title_font)
         painter.setPen(QColor(palette.muted if deleted else palette.text))
         title = version.get("number_text", "")
-        painter.drawText(QRect(x, rect.top() + 8, 200, 20), 0, title)
+        line1, line2, line3 = (4, 24, 0) if self.compact else (8, 29, 47)
+        painter.drawText(QRect(x, rect.top() + line1, 200, 20), 0, title)
         bx = x + painter.fontMetrics().horizontalAdvance(title) + 8
         small = self._font(option, -2, bold=True)
-        cy = rect.top() + 18
+        cy = rect.top() + line1 + 10
         for text, fg, _bg in version.get("badges", []):
             bx = _badge(painter, bx, cy, text, palette[fg], small) + 8
         for who in version.get("open_by_names", []):
@@ -293,11 +305,14 @@ class _VersionDelegate(_RowDelegate):
             bx += 10 + painter.fontMetrics().horizontalAdvance(text) + 10
         painter.setFont(self._font(option, -1))
         painter.setPen(QColor(palette.muted))
-        painter.drawText(
-            QRect(x, rect.top() + 29, rect.right() - x, 18),
-            0,
-            version_meta(record, body.get("dcc")),
-        )
+        meta = version_meta(record, body.get("dcc"))
+        if self.compact:  # the date and file beside the number and badges
+            bx += 4
+            room = max(0, rect.right() - bx - 10)
+            meta = painter.fontMetrics().elidedText(meta, Qt.TextElideMode.ElideRight, room)
+            painter.drawText(QRect(bx, rect.top() + line1 + 1, room, 18), 0, meta)
+        else:
+            painter.drawText(QRect(x, rect.top() + line2, rect.right() - x, 18), 0, meta)
         painter.setFont(self._font(option, 0))
         painter.setPen(QColor(palette.text))
         notes = str(version.get("notes") or "").splitlines()
@@ -305,7 +320,8 @@ class _VersionDelegate(_RowDelegate):
             text = painter.fontMetrics().elidedText(
                 notes[0], Qt.TextElideMode.ElideRight, rect.right() - x - 10
             )
-            painter.drawText(QRect(x, rect.top() + 47, rect.right() - x, 18), 0, text)
+            y = line2 if self.compact else line3
+            painter.drawText(QRect(x, rect.top() + y, rect.right() - x, 18), 0, text)
         painter.restore()
 
 
@@ -622,11 +638,27 @@ class WorksPanel(QFrame):
     def set_display_ratio(self, ratio: float | None) -> None:
         """Frame the versions' thumbnails at the project's display ratio (Settings >
         Preview, TM5-165); None ("as captured") keeps the usual frame."""
-        width = THUMB_W if not ratio else max(THUMB_H, min(round(THUMB_H * ratio), 160))
+        self._ratio = ratio
         delegate = self.versions.itemDelegate()
-        if isinstance(delegate, _VersionDelegate) and delegate.thumb_w != width:
+        if not isinstance(delegate, _VersionDelegate):
+            return
+        height = delegate.thumb_h
+        default = round(THUMB_W * height / THUMB_H)
+        width = default if not ratio else max(height, min(round(height * ratio), 160))
+        if delegate.thumb_w != width:
             delegate.thumb_w = width
             self.versions.viewport().update()
+
+    def set_compact(self, compact: bool) -> None:
+        """The compact density: tighter margins, shorter work rows, small thumbnails."""
+        works, versions = self.works.itemDelegate(), self.versions.itemDelegate()
+        works.compact = versions.compact = compact
+        versions.thumb_h = 40 if compact else THUMB_H
+        self.layout().setContentsMargins(*((8, 6, 8, 6) if compact else (16, 14, 16, 12)))
+        self.set_display_ratio(getattr(self, "_ratio", None))
+        for view in (self.works, self.versions):
+            view.doItemsLayout()  # the rows' heights changed
+            view.viewport().update()
 
     def set_context(self, me: str, dcc: str | None, assignments: bool = True) -> None:
         """Who "Mine" and "Assigned to me" mean (the person's id), and the DCC "This DCC"

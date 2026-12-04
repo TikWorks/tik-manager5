@@ -113,12 +113,15 @@ def _task_tooltip(node: dict[str, Any]) -> str:
 
 
 class _NodeDelegate(QStyledItemDelegate):
-    """Draws a subproject's TM4 icon (or a task's or category's glyph), the label, and the
-    subproject type in muted text."""
+    """Draws a subproject's TM4 icon in its TM4 colour, or a category's glyph (a task has
+    none), the label, and a task's status glyph once it has one."""
+
+    #: The compact density: shorter rows.
+    compact = False
 
     def sizeHint(self, option, index) -> QSize:  # noqa: N802 - Qt's name
         size = super().sizeHint(option, index)
-        return QSize(size.width() + 60, max(size.height(), 24))
+        return QSize(size.width() + 60, max(size.height(), 20 if self.compact else 24))
 
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index) -> None:
         node: dict[str, Any] = index.data(NODE_ROLE) or {}
@@ -149,8 +152,8 @@ class _NodeDelegate(QStyledItemDelegate):
         kind = node.get("kind")
         if kind == "subproject":
             ratio = opt.widget.devicePixelRatioF() if opt.widget else 1.0
-            # One muted colour: the shape tells the type, colour is kept for meaning.
-            icon = subproject_pixmap(node.get("type"), _ICON, dimmed, ratio, palette.muted)
+            # TM4's colour per type (Arda: they tell things apart at a glance).
+            icon = subproject_pixmap(node.get("type"), _ICON, dimmed, ratio)
             painter.drawPixmap(cx - _ICON // 2, cy - _ICON // 2, icon)
         elif kind == "task":
             pass  # a task needs no glyph: it is the row without an icon

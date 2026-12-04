@@ -211,3 +211,24 @@ def test_a_project_opened_in_my_tasks_keeps_its_saved_layout(qtbot):
     tree.set_nodes(_structure("C"))
     tree.set_mine(False)
     assert tree.expanded_ids() == ["Cs1", "Cs2"]
+
+
+def test_compact_shows_clearly_more(window):
+    """Arda (2026-12-04): the two densities barely differed. Compact now has shorter work
+    and tree rows, small thumbnails and tighter margins."""
+    from PySide6.QtWidgets import QStyleOptionViewItem
+
+    panel = window.works_panel
+    option = QStyleOptionViewItem()
+    rows = lambda: (  # noqa: E731
+        panel.works.itemDelegate().sizeHint(option, None).height(),
+        panel.versions.itemDelegate().sizeHint(option, None).height(),
+    )
+    comfortable = rows()
+    window.set_density("compact", save=False)
+    compact = rows()
+    assert compact[0] <= comfortable[0] - 8 and compact[1] <= comfortable[1] - 24
+    assert panel.versions.itemDelegate().thumb_h == 40
+    assert window.tree_panel.tree.itemDelegate().compact
+    window.set_density("comfortable", save=False)
+    assert rows() == comfortable

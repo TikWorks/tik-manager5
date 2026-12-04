@@ -219,8 +219,13 @@ class LayoutActions:
         """Comfortable or compact: the panes' margins and the tree's rows."""
         self.density = name if name in DENSITIES else "comfortable"
         compact = self.density == "compact"
-        # Panes meet at hairlines in both densities; compact tightens rows and indents.
+        # Panes meet at hairlines in both densities; compact tightens margins, rows,
+        # indents and thumbnails, so it shows clearly more on screen.
         self.tree_panel.tree.setIndentation(12 if compact else 16)
+        self.tree_panel.tree.itemDelegate().compact = compact
+        self.tree_panel.layout().setContentsMargins(*((6, 6, 6, 4) if compact else (10, 10, 10, 8)))
+        self.tree_panel.tree.doItemsLayout()
+        self.works_panel.set_compact(compact)
         self.setProperty("density", self.density)
         if save:
             ui_state(self.settings)["density"] = self.density
