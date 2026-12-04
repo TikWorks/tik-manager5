@@ -71,7 +71,11 @@ from tik_manager5_hub.views.works_panel import WorksPanel
 from tik_manager5_hub.wheel_guard import install_wheel_guard
 from tik_manager5_hub.workers import POLL_MS, Background, Poller
 
-__all__ = ["MainWindow"]
+__all__ = ["FIRST_VIEW_WAIT_MS", "MainWindow"]
+
+#: The longest the extras of opening a project (status chips, tracker sync, the DCC scan,
+#: live updates) wait for its first view; after that they run anyway.
+FIRST_VIEW_WAIT_MS = 4000
 
 
 def _type_card(path_or_ext: str) -> str:
@@ -151,7 +155,15 @@ class MainWindow(
         self.api = api
         self.settings = settings
         self.background = background or Background()
-        self.warm_installed_dccs()  # the Launch menus list them without scanning the disk
+        #: Work that can wait until the opened project's first view is on screen (the
+        #: tree, and the remembered work's versions): it would only slow that view down,
+        #: since every read shares one Python (``after_first_view``).
+        self._first_view_shown = False
+        self._after_view: list = []
+        self._view_deadline = QTimer(self, singleShot=True, interval=FIRST_VIEW_WAIT_MS)
+        self._view_deadline.timeout.connect(self.first_view_shown)
+        # The Launch menus list the DCCs without scanning the disk.
+        self.after_first_view(self.warm_installed_dccs)
         self.live_updates = live_updates
         #: Sync with the linked tracker on opening a project and every few minutes.
         self.tracker_sync = tracker_sync
@@ -173,6 +185,8 @@ class MainWindow(
         #: does not ask twice.
         self._version_asking: set[tuple[str, str]] = set()
         self._open_token = 0
+        #: (work id, version id) ``reveal`` is showing, for the versions read it starts.
+        self._reveal_version: tuple[str, str] | None = None
         self._opening = ""  # the project being opened, by name
         self._opening_root = ""  # ... and its folder
         self._tree_token = 0
@@ -244,6 +258,44 @@ class MainWindow(
         self.restore_window_layout()
         QTimer.singleShot(0, self.maybe_show_first_run)
         QTimer.singleShot(1500, self._check_updates_later)  # TM5-162: only when opted in
+        if settings.recent_projects:
+            self._view_deadline.start()  # opening one restarts it
+        else:
+            self.first_view_shown()  # nothing will be opened: nothing to wait for
+
+    # -- start-up order ------------------------------------------------------------------
+
+    def after_first_view(self, callback) -> None:
+        """Call ``callback`` once the project's first view is on screen (now if it is)."""
+        if self._first_view_shown:
+            callback()
+        elif callback not in self._after_view:
+            self._after_view.append(callback)
+
+    def first_view_shown(self) -> None:
+        """The tree and the remembered versions are on screen (or waited for long enough):
+        run what ``after_first_view`` held back, a moment later so the view paints first."""
+        self._view_deadline.stop()
+        if self._first_view_shown:
+            return
+        self._first_view_shown = True
+        waiting, self._after_view = self._after_view, []
+
+        def run():
+            for callback in waiting:
+                try:
+                    callback()
+                except RuntimeError as exc:  # the window was closed meanwhile
+                    if "already deleted" not in str(exc):
+                        raise
+
+        QTimer.singleShot(0, run)
+
+    def _expect_first_view(self) -> None:
+        """A project is being opened: hold the extras back until it shows (at most
+        ``FIRST_VIEW_WAIT_MS`` more)."""
+        self._first_view_shown = False
+        self._view_deadline.start()
 
     # -- layout --------------------------------------------------------------------------
 
@@ -637,6 +689,7 @@ class MainWindow(
             self.last_problem = problem
             self.start_page.set_problem(problem, missing="" if reachable else root)
             self.set_status(problem, error=True)
+            self.first_view_shown()
             if self._opening:
                 self._opening = ""
                 self._opening_root = ""
@@ -656,6 +709,7 @@ class MainWindow(
         name = os.path.basename(os.path.normpath(root)) or root
         self.last_problem = ""
         self.start_page.set_problem("")
+        self._expect_first_view()
         self.show_opening(root)
         self.set_status(f"Opening {name}...")
         include_deleted = self.tree_panel.show_deleted.isChecked()
@@ -690,7 +744,8 @@ class MainWindow(
             self._opening = ""
             self._opening_root = ""
             self._show_opened(root, focus, *result)
-            self.warm_installed_dccs()  # for its Launch menus (a DCC installed since shows)
+            # For its Launch menus (a DCC installed since shows).
+            self.after_first_view(self.warm_installed_dccs)
 
         def failed(exc):
             if token != self._open_token or self.api is not api:
@@ -703,6 +758,7 @@ class MainWindow(
             self.last_problem = message
             self.start_page.set_problem(message)
             self.fail(exc, "Could not open the project")
+            self.first_view_shown()
 
         self._opening_root = os.path.normpath(root)
         self.background.run(work, done, failed)
@@ -787,13 +843,21 @@ class MainWindow(
             self.focus_record(focus)
         else:
             self.restore_selection()
-        self.start_live_updates()
         self.refresh_dcc_state()
         self.tracker_status = None
         self.show_tracker_status()
-        self.refresh_status_chips()
-        if self.tracker_sync:
-            self.auto_sync_tracker()
+        handle = self.api.handle
+
+        def extras():
+            if not self.api.is_open or self.api.handle != handle:
+                return  # another project opened meanwhile, and asked for its own
+            self.start_live_updates()
+            if self.tracker_sync:
+                self.auto_sync_tracker()
+
+        self.after_first_view(extras)
+        if self.works_panel.selected_work() is None:
+            self.first_view_shown()  # no versions to wait for
 
     def remember_selection(self) -> None:
         """Note what the open project shows, so it opens there next time."""
@@ -870,8 +934,10 @@ class MainWindow(
             title += f" - {self._project_name}"
         self.setWindowTitle(title)
         self.update_dcc_buttons()
-        self.studio_chip.load(self.api)
         self.update_chips()
+        # The studio and person chips read the studio share: off the UI thread, and not
+        # before the project's first view is up.
+        self.after_first_view(self.refresh_status_chips)
 
     def gate_menu(self, menu, record: dict[str, Any] | None) -> list[str]:
         """Grey out what the person may not do on ``record`` (TM5-124), and offer its
@@ -1092,6 +1158,11 @@ class MainWindow(
         their files (a share answers each file call in milliseconds), so the window stays
         responsive however many versions there are; a newer selection drops older answers."""
         self.update_dcc_buttons()
+        revealing = getattr(self, "_reveal_version", None)
+        if revealing is not None and work is not None and work["id"] == revealing[0]:
+            self._reveal_version = None  # ``reveal`` asked for this version of this work
+            if select_version is None:
+                select_version = revealing[1]
         self._versions_token += 1
         self._version_extras, self._version_asking = {}, set()
         token = self._versions_token
@@ -1137,10 +1208,12 @@ class MainWindow(
             versions, chosen = self.local_versions(versions, select)
             self.works_panel.set_versions(versions, chosen)
             startup_clock.mark("versions")
+            self.first_view_shown()
 
         def failed(exc):
             if token == self._versions_token:
                 self.fail(exc, "Could not read the versions")
+                self.first_view_shown()
 
         self.background.run(fetch, show, failed)
 
@@ -1462,8 +1535,14 @@ class MainWindow(
         if self.works_panel.tab != tab:
             self.works_panel.set_tab(tab, emit=False)
         self.tree_panel.select(category_id, emit=False)
-        self.on_node_selected(self.tree_panel.selected_node(), select_work=work_id)
-        if work_id and version_id:
+        # Selecting the work reads its versions once, already aiming at ``version_id``;
+        # reading them again here doubled the slowest read of opening a project.
+        self._reveal_version = (work_id, version_id) if work_id and version_id else None
+        try:
+            self.on_node_selected(self.tree_panel.selected_node(), select_work=work_id)
+        finally:
+            pending, self._reveal_version = self._reveal_version, None
+        if pending is not None:  # the work was not selected anew (nothing read it yet)
             work = self.works_panel.selected_work()
             if work and work["id"] == work_id:
                 self.on_work_selected(work, select_version=version_id)

@@ -634,6 +634,9 @@ class StructureActions:
             self.project_conflicts = []
             self.tree_panel.set_conflicts("", {})
             return
+        if not getattr(self, "_first_view_shown", True):
+            self.after_first_view(self.load_conflicts)  # the versions are read first
+            return
         root = self.api.project_root
 
         def done(result):

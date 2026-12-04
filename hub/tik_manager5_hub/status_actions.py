@@ -102,17 +102,17 @@ class StatusActions:
 
         ``studio.show`` and ``access.whoami`` take the project lock, which a DCC holds for a
         whole save, and stat the studio share: read on the UI thread they froze the window
-        (TM5-44)."""
-        if not self.api.is_open:
-            return
+        (TM5-44). Without a project they show the user's studio, and no relay."""
         self._chip_token += 1
         token, api, handle = self._chip_token, self.api, self.api.handle
 
         def work():
-            try:
-                relay = api.call("relay.status", handle=handle)
-            except HubError:
-                relay = None
+            relay = None
+            if handle is not None:
+                try:
+                    relay = api.call("relay.status", handle=handle)
+                except HubError:
+                    relay = None
             # The binding may have changed elsewhere.
             try:
                 studio = api.raw("studio.show", handle=handle)
@@ -125,7 +125,7 @@ class StatusActions:
             return relay, studio, whoami
 
         def done(result):
-            if token != self._chip_token or not self.api.is_open:
+            if token != self._chip_token or self.api.handle != handle:
                 return
             self.relay_status, studio, whoami = result
             self.person_chip.show_whoami(whoami)
@@ -139,7 +139,9 @@ class StatusActions:
         self.background.run(work, done, lambda _exc: None)
         # Not every half minute in ZBrush: each read would wake it and stall it a moment.
         wakes = getattr(self.api, "wakes_dcc", False)
-        if self.live_updates and not wakes and not self._chip_timer.isActive():
+        if handle is None or not self.live_updates or wakes:
+            return
+        if not self._chip_timer.isActive():
             self._chip_timer.start()
 
     # -- clicks --------------------------------------------------------------------------
