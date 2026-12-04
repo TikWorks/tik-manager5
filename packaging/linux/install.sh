@@ -46,12 +46,20 @@ is_tik_install() {
 is_tik_copy() {
     is_tik_install "$1" || [ -f "$1/install.sh" ] || [ -d "$1/python" ] || [ -d "$1/src/tik_manager5" ]
 }
+# A folder as the file system sees it (links followed), or the path as given when missing.
+physical() {
+    if [ -n "$1" ] && [ -d "$1" ]; then (cd "$1" && pwd -P); else printf '%s' "$1"; fi
+}
 check_prefix() {
+    real=$(physical "$PREFIX")
+    # Also ~/. or /home/me when HOME is /var/home/me (Silverblue): the same folder.
     case "$PREFIX" in
-        ""|/|"$HOME"|"$HOME"/)
-            echo "install.sh: refusing to use '$PREFIX' as the install folder" >&2
-            exit 1 ;;
+        ""|/|"$HOME"|"$HOME"/) real=/ ;;
     esac
+    if [ "$real" = / ] || { [ -n "$HOME" ] && [ "$real" = "$(physical "$HOME")" ]; }; then
+        echo "install.sh: refusing to use '$PREFIX' as the install folder" >&2
+        exit 1
+    fi
     for check in "is_tik_install $PREFIX" "is_tik_copy $PREFIX.new"; do
         dir=${check#* }
         if [ -e "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ] && ! ${check%% *} "$dir"; then
