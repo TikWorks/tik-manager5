@@ -17,10 +17,14 @@ no window and exits 0 when that worked, for the installers' smoke tests.
 
 from __future__ import annotations
 
-import argparse
-import os
-import sys
-from typing import TYPE_CHECKING
+from tik_manager5_hub import startup_clock
+
+startup_clock.mark("python")
+
+import argparse  # noqa: E402
+import os  # noqa: E402
+import sys  # noqa: E402
+from typing import TYPE_CHECKING  # noqa: E402
 
 if TYPE_CHECKING:
     from tik_manager5_hub.api import HubApi
@@ -145,6 +149,7 @@ def main(argv: list[str] | None = None) -> int:
     from tik_manager5_hub.main_window import MainWindow
     from tik_manager5_hub.settings import HubSettings
 
+    startup_clock.mark("imports")
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
     )
@@ -163,6 +168,7 @@ def main(argv: list[str] | None = None) -> int:
     from tik_manager5.support import logs
 
     logs.start("hub")
+    startup_clock.mark("qt")
 
     api = None
     if args.runtime_dir and not args.no_attach:
@@ -196,6 +202,7 @@ def main(argv: list[str] | None = None) -> int:
         api.hello()
 
     window = MainWindow(api, settings)
+    startup_clock.mark("window")
     root = project or (settings.recent_projects[0] if settings.recent_projects else None)
     if root:
         window.show_opening(root)  # straight into the project, no start page first
@@ -208,9 +215,36 @@ def main(argv: list[str] | None = None) -> int:
         # A failed open shows why on the start page and keeps the project in the recent
         # list: a network drive that is not connected yet must not cost the project.
         window.open_project(root, focus=focus)
+    if startup_clock.enabled():
+        _time_startup(app, window)
     code = app.exec()
     close_on_exit(window, api)
     return code
+
+
+def _time_startup(app, window: MainWindow) -> None:
+    """``TIK_HUB_TIMING``: note the first frame, then report once nothing is loading."""
+    from PySide6.QtCore import QTimer
+
+    QTimer.singleShot(0, lambda: startup_clock.mark("painted"))
+    checks = {"quiet": 0}
+
+    def check():
+        if window._opening or window.background.busy():
+            checks["quiet"] = 0
+        else:
+            checks["quiet"] += 1
+        if checks["quiet"] < 3:  # nothing loading for 3 checks in a row
+            return
+        timer.stop()
+        startup_clock.mark("idle")
+        startup_clock.report(project=window.api.project_root if window.api.is_open else "")
+        if os.environ.get("TIK_HUB_TIMING_EXIT"):
+            app.quit()
+
+    timer = QTimer(window, interval=20)
+    timer.timeout.connect(check)
+    timer.start()
 
 
 def close_on_exit(window: MainWindow, api: HubApi) -> None:

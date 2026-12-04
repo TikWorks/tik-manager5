@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from tik_manager5_hub import theme
+from tik_manager5_hub import startup_clock, theme
 from tik_manager5_hub.actions import DccActions, StructureActions, VersionActions
 from tik_manager5_hub.api import HubApi, HubError
 from tik_manager5_hub.browse import categories_for
@@ -781,6 +781,7 @@ class MainWindow(
         self.nodes = nodes
         self.tree_panel.me = self.me_id()  # My tasks, the ring on your avatar (TM5-176)
         self.tree_panel.set_nodes(self.nodes)
+        startup_clock.mark("tree")
         self.set_status(f"Opened {self._project_name}")
         if focus:
             self.focus_record(focus)
@@ -1135,6 +1136,7 @@ class MainWindow(
                     select = current
             versions, chosen = self.local_versions(versions, select)
             self.works_panel.set_versions(versions, chosen)
+            startup_clock.mark("versions")
 
         def failed(exc):
             if token == self._versions_token:
