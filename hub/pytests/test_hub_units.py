@@ -729,3 +729,31 @@ def test_the_inventory_refresh_waits_for_a_running_scene_call(qtbot):
         fetch, done = jobs.pop(0)
         done(fetch())
     assert dialog.refresh_button.isEnabled()
+
+
+def test_work_rows_keep_open_by_short_and_the_rest_in_the_tooltip():
+    """Work rows are one line (initials of who has it open, the version count); the DCC,
+    creator, every open-by name and the publish state are in the tooltip."""
+    from tik_manager5_hub.views.display import open_by_initials, set_author_names
+    from tik_manager5_hub.views.works_panel import work_published, work_tip
+
+    person = "01900000-0000-7e9e-8960-d11b09d8df84"
+    set_author_names({person: "Mina Kaya"})
+    try:
+        people = [{"name": person}, {"name": "leo"}]
+        assert open_by_initials(people) == "MK +1"
+        work = {
+            "label": "hero_Model_main",
+            "dcc": "maya",
+            "version_count": 2,
+            "created_by": person,
+            "open_by": people,
+        }
+        tip = work_tip(work)
+    finally:
+        set_author_names({})
+    assert open_by_initials([]) == ""
+    assert not work_published(work)
+    assert "2 versions" in tip and "created by Mina Kaya" in tip
+    assert "Open by Mina Kaya, leo" in tip and tip.endswith("ever published from this work.")
+    assert "Published." in work_tip({**work, "publish_id": "p1", "open_by": []})

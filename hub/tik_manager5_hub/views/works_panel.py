@@ -18,7 +18,7 @@ from typing import Any
 
 import shiboken6
 from PySide6.QtCore import QEvent, QItemSelectionModel, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QMovie, QPainter, QPainterPath
+from PySide6.QtGui import QColor, QFont, QMovie, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFrame,
@@ -44,7 +44,8 @@ from tik_manager5_hub.views.display import (
     dcc_badge,
     deleted_text,
     omitted_text,
-    open_by_text,
+    open_by_initials,
+    open_by_names,
     resized,
     version_meta,
 )
@@ -92,8 +93,17 @@ class _RowDelegate(QStyledItemDelegate):
 
 
 class _WorkDelegate(_RowDelegate):
+    """One line per work: its DCC tile, its name and, on the right, who has it open and
+    how many versions it has. The rest (DCC name, creator, publish state in words) is in
+    the row's tooltip and the details panel, so the list stays quiet.
+
+    Never published shows in the tile, as TM4 showed it in colour: a published work's
+    tile is filled cyan (cyan is publish everywhere in the hub), an unpublished one's is
+    an empty grey outline. No new colour, so yellow still means "filtered" only.
+    """
+
     def sizeHint(self, option, index) -> QSize:  # noqa: N802
-        return QSize(200, 50)
+        return QSize(200, 38)
 
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index) -> None:
         work: dict[str, Any] = index.data(ITEM_ROLE) or {}
@@ -102,70 +112,83 @@ class _WorkDelegate(_RowDelegate):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         self._background(painter, option, index)
         rect = option.rect
-        badge = QRect(rect.left() + 8, rect.center().y() - 15, 30, 30)
-        _rounded(painter, badge, 6, QColor(palette.contrast_soft))
-        painter.setPen(QColor(palette.contrast))
-        painter.setFont(self._font(option, -2, bold=True))
-        painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, dcc_badge(work.get("dcc")))
-        x = badge.right() + 10
+        mid = rect.center().y()
         omitted = work.get("status") == "omitted" or bool(work.get("publish_omitted"))
         deleted = bool(work.get("deleted")) or omitted
-        name_font = self._font(option, 0, bold=True)
-        name_font.setStrikeOut(deleted)
-        # Right-aligned and muted: the version count over the creator (TM5-157), from the
-        # index, so no file is looked at per row.
+        published = work_published(work)
+        tile = QRect(rect.left() + 8, mid - 13, 28, 26)
+        if not published:
+            path = QPainterPath()
+            path.addRoundedRect(tile.adjusted(1, 1, -1, -1), 6, 6)
+            painter.setPen(QPen(QColor(palette.stale), 1.2))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(path)
+            painter.setPen(QColor(palette.muted))
+        else:
+            _rounded(painter, tile, 6, QColor(palette.contrast_soft))
+            painter.setPen(QColor(palette.contrast))
+        painter.setFont(self._font(option, -2, bold=True))
+        painter.drawText(tile, Qt.AlignmentFlag.AlignCenter, dcc_badge(work.get("dcc")))
+        x = tile.right() + 10
+        end = rect.right() - 10
         small = self._font(option, -1)
         painter.setFont(small)
+        metrics = painter.fontMetrics()
+        # Right to left: the version count, then who has it open (a green dot and
+        # initials), both from memory so no file is looked at per row.
         count = int(work.get("version_count") or 0)
-        count_text = f"{count} version{'s' if count != 1 else ''}" if count else ""
-        creator = creator_text(work)
-        side = max(
-            painter.fontMetrics().horizontalAdvance(count_text),
-            painter.fontMetrics().horizontalAdvance(creator),
-        )
-        right = QRect(rect.right() - side - 10, rect.top(), side, rect.height())
-        painter.setPen(QColor(palette.muted))
-        align = Qt.AlignmentFlag.AlignRight
-        painter.drawText(QRect(right.left(), rect.top() + 7, side, 18), align, count_text)
-        painter.drawText(QRect(right.left(), rect.top() + 26, side, 18), align, creator)
-        end = right.left() - 8 if side else rect.right() - 8
-        painter.setFont(name_font)
-        painter.setPen(QColor(palette.muted if deleted else palette.text))
-        metrics = painter.fontMetrics()
-        name = metrics.elidedText(
-            str(work.get("label", "")), Qt.TextElideMode.ElideRight, max(0, end - x)
-        )
-        painter.drawText(QRect(x, rect.top() + 7, max(0, end - x), 18), 0, name)
-        # Its publish state as a badge in words (TM5-173), first on the second line, so
-        # the name keeps its room.
-        tag_font = self._font(option, -2, bold=True)
-        for text, fg, bg in work.get("badges") or []:
-            x = _badge(painter, x, rect.top() + 35, text, palette[fg], palette[bg], tag_font) + 8
-        painter.setFont(small)
-        line = display_name(work.get("dcc"))
-        if work.get("category_label"):
-            line = f"{work['category_label']}  ·  {line}"
-        if omitted:
-            line = f"{line}  ·  {'publish ' if work.get('publish_omitted') else ''}omitted"
-        if work.get("unsent"):  # local work (TM5-135): versions only on a machine
-            line = f"{line}  ·  {work['unsent']} not sent"
-        painter.setPen(QColor(palette.muted))
-        metrics = painter.fontMetrics()
-        room = max(0, end - x)
-        who = open_by_text(work.get("open_by") or [])
-        # Who has it open shares the line; each gets at most half when both do not fit.
-        who_w = min(metrics.horizontalAdvance(who), room // 2) if who else 0
-        line_room = room - (who_w + 18 if who else 0)
-        line = metrics.elidedText(line, Qt.TextElideMode.ElideRight, max(0, line_room))
-        painter.drawText(QRect(x, rect.top() + 26, max(0, line_room), 18), 0, line)
+        if count:
+            text = str(count)
+            width = max(metrics.horizontalAdvance(text) + 12, 22)
+            pill = QRect(end - width, mid - 9, width, 18)
+            _rounded(painter, pill, 9, QColor(palette.hover))
+            painter.setPen(QColor(palette.muted))
+            painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, text)
+            end = pill.left() - 8
+        who = open_by_initials(work.get("open_by") or [])
         if who:
-            lx = x + metrics.horizontalAdvance(line) + 8
+            width = metrics.horizontalAdvance(who)
+            painter.setPen(QColor(palette.live))
+            painter.drawText(
+                QRect(end - width, rect.top(), width, rect.height()),
+                Qt.AlignmentFlag.AlignVCenter,
+                who,
+            )
             painter.setBrush(QColor(palette.live))
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.drawEllipse(lx, rect.top() + 32, 6, 6)
-            painter.setPen(QColor(palette.live))
-            who = metrics.elidedText(who, Qt.TextElideMode.ElideRight, who_w)
-            painter.drawText(QRect(lx + 10, rect.top() + 26, who_w, 18), 0, who)
+            painter.drawEllipse(end - width - 10, mid - 3, 6, 6)
+            end = end - width - 18
+        # The name, then (muted, only when it says something) its category and how many
+        # versions are not sent yet.
+        extra = []
+        if work.get("category_label"):
+            extra.append(str(work["category_label"]))
+        if omitted:
+            extra.append(f"{'publish ' if work.get('publish_omitted') else ''}omitted")
+        if work.get("unsent"):  # local work (TM5-135): versions only on a machine
+            extra.append(f"{work['unsent']} not sent")
+        name_font = self._font(option, 0, bold=True)
+        name_font.setStrikeOut(deleted)
+        painter.setFont(name_font)
+        colour = palette.muted if deleted else palette.text
+        painter.setPen(QColor(colour))
+        room = max(0, end - x)
+        name = painter.fontMetrics().elidedText(
+            str(work.get("label", "")), Qt.TextElideMode.ElideRight, room
+        )
+        painter.drawText(
+            QRect(x, rect.top(), room, rect.height()), Qt.AlignmentFlag.AlignVCenter, name
+        )
+        x += painter.fontMetrics().horizontalAdvance(name) + 10
+        if extra and end - x > 30:
+            painter.setFont(small)
+            painter.setPen(QColor(palette.muted))
+            text = painter.fontMetrics().elidedText(
+                "  ·  ".join(extra), Qt.TextElideMode.ElideRight, end - x
+            )
+            painter.drawText(
+                QRect(x, rect.top(), end - x, rect.height()), Qt.AlignmentFlag.AlignVCenter, text
+            )
         painter.restore()
 
 
@@ -278,6 +301,37 @@ def _tip(row: dict[str, Any]) -> str:
         row.get("deleted_info")
     )
     return "\n".join(t for t in (reason, row.get("badge_tip") or "") if t)
+
+
+def work_published(work: dict[str, Any]) -> bool:
+    """Whether anything was ever published from ``work`` (its publish exists)."""
+    return bool(work.get("publish_id"))
+
+
+def work_tip(work: dict[str, Any]) -> str:
+    """A work row's tooltip: what the one-line row leaves out (DCC, versions, creator,
+    who has it open, publish state), then why it is omitted or deleted."""
+    count = int(work.get("version_count") or 0)
+    facts = [display_name(work.get("dcc")) if work.get("dcc") else ""]
+    if count:
+        facts.append(f"{count} version{'s' if count != 1 else ''}")
+    creator = creator_text(work)
+    if creator:
+        facts.append(f"created by {creator}")
+    state = (
+        "Published."
+        if work_published(work)
+        else "Unpublished: nothing was ever published from this work."
+    )
+    lines = [
+        str(work.get("label") or ""),
+        "  ·  ".join(f for f in facts if f),
+        open_by_names(work.get("open_by") or []),
+        state,
+        omitted_text(work.get("publish_omitted") or work.get("omitted"))
+        or deleted_text(work.get("deleted_info")),
+    ]
+    return "\n".join(line for line in lines if line)
 
 
 def _row_tip(row: dict[str, Any]) -> str:
@@ -706,7 +760,7 @@ class WorksPanel(QFrame):
         for work in works:
             item = QListWidgetItem()
             item.setData(ITEM_ROLE, work)
-            item.setToolTip(_tip(work))
+            item.setToolTip(work_tip(work))
             self.works.addItem(item)
             if work["id"] == current:
                 chosen = item

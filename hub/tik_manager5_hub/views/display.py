@@ -16,6 +16,8 @@ __all__ = [
     "local_time",
     "omitted_text",
     "deleted_text",
+    "open_by_initials",
+    "open_by_names",
     "open_by_text",
     "resized",
     "set_author_names",
@@ -127,6 +129,23 @@ def open_by_text(people: list[dict[str, Any]]) -> str:
     first = author_name(str(people[0].get("name") or people[0].get("user") or "")) or "someone"
     more = len(people) - 1
     return f"Open by {first}" + (f" +{more}" if more else "")
+
+
+def open_by_initials(people: list[dict[str, Any]]) -> str:
+    """``AD +1`` for a work's presence notes (the row's short form of open_by_text), or ""."""
+    if not people:
+        return ""
+    first = author_name(str(people[0].get("name") or people[0].get("user") or ""))
+    more = len(people) - 1
+    return initials(first) + (f" +{more}" if more else "")
+
+
+def open_by_names(people: list[dict[str, Any]]) -> str:
+    """``Open by Anil Demir, Leo`` (every name, for a tooltip), or ""."""
+    names = [
+        author_name(str(p.get("name") or p.get("user") or "")) or "someone" for p in people or []
+    ]
+    return ("Open by " + ", ".join(names)) if names else ""
 
 
 def version_meta(record: dict[str, Any], dcc: str | None = None) -> str:
