@@ -47,7 +47,7 @@ from tik_manager5_hub.views.access_gate import live_action_text
 from tik_manager5_hub.views.bundle_dialog import BundleDialog
 from tik_manager5_hub.views.conflict_dialog import resolve_conflicts, summary_text
 from tik_manager5_hub.views.dialogs import FormDialog, confirm, name_problem
-from tik_manager5_hub.views.display import local_time
+from tik_manager5_hub.views.display import human_size, local_time
 from tik_manager5_hub.views.inventory_dialog import InventoryDialog
 from tik_manager5_hub.views.metadata_dialog import edit_metadata
 from tik_manager5_hub.views.preflight_dialog import PreflightDialog, run_preflight
@@ -1079,7 +1079,7 @@ class VersionActions:
         if kind == "publish_version":
             detail = (
                 "Anything that loads it keeps its path, but it leaves every list. Its files "
-                "stay on disk until an owner purges deleted files."
+                "stay on disk until purged; Delete Permanently removes them now."
             )
         elif version.get("published"):
             detail = "It was published: the publish versions made from it stay."
@@ -1165,6 +1165,7 @@ class VersionActions:
             menu.addAction("Restore", lambda: self._work_state(work, "restore"))
         else:
             menu.addAction("Delete...", lambda: self._work_state(work, "delete"))
+        self._add_delete_permanently(menu, [work], str(work.get("label", "")))
         self.add_locate_menu(menu, str(work.get("id") or ""), "work")  # TM5-159
         return menu
 
@@ -1277,12 +1278,72 @@ class VersionActions:
                 f"Delete {len(chosen)} versions...", lambda: self.delete_versions(chosen)
             )
             batch.setEnabled(any(not v.get("deleted") for v in chosen))
+            self._add_delete_permanently(
+                menu, chosen, f"{len(chosen)} versions", text=f"Delete {len(chosen)} Permanently..."
+            )
         else:
             menu.addAction(
                 "Restore" if deleted else "Delete...",
                 lambda: self._delete_or_restore_version(version),
             )
+            work = str((self.works_panel.selected_work() or {}).get("label", ""))
+            self._add_delete_permanently(
+                menu,
+                [version],
+                f"{work} {version['number_text']}".strip(),
+                typed=version["number_text"],
+            )
         return menu
+
+    def _add_delete_permanently(
+        self: MainWindow,
+        menu: QMenu,
+        records: list[dict[str, Any]],
+        what: str,
+        *,
+        typed: str = "",
+        text: str = "Delete Permanently...",
+    ) -> None:
+        """Delete Permanently: remove the files from disk for good (purge), from a work or
+        version's own menu. Greyed out once everything chosen was purged already."""
+        left = [r for r in records if not ((r.get("deleted_info") or {}).get("purged"))]
+        action = menu.addAction(text, lambda: self.delete_permanently(left, what, typed or what))
+        action.setEnabled(bool(left))
+        if not left:
+            action.setToolTip("Its files were purged from disk already.")
+
+    def delete_permanently(
+        self: MainWindow, records: list[dict[str, Any]], what: str, typed: str
+    ) -> bool:
+        """Show what Delete Permanently removes (files, sizes, LIVE, who uses it), then
+        delete and purge at once (TM5-148)."""
+        from tik_manager5_hub.views.purge_dialog import DeletePermanentlyDialog
+
+        if not records:
+            return False
+        dialog = DeletePermanentlyDialog(
+            self.api, [r["id"] for r in records], what, typed, parent=self
+        )
+        if not dialog.load():
+            self.fail(HubError(dialog.refusal), "Cannot delete permanently")
+            return False
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return False
+        result = dialog.result_value or {}
+        self.reload()
+        self.refresh_versions()
+        freed = human_size(result.get("freed") or 0)
+        failed = result.get("failed") or []
+        if failed:
+            paths = ", ".join(f["path"] for f in failed)
+            self.set_status(
+                f"Deleted {what}; {freed} freed, but {len(failed)} files could not be removed "
+                f"(in use?): {paths}. Purge Deleted Files tries again.",
+                error=True,
+            )
+        else:
+            self.set_status(f"Deleted {what} permanently: {freed} freed")
+        return True
 
     def build_works_menu(self: MainWindow) -> QMenu:
         """The works list's empty-area menu: TM4's blank-area menu, Save New Work first."""

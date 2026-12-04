@@ -1671,7 +1671,8 @@ def _records_delete_impact(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]
 @method(
     "purge.plan",
     "What purging would remove from disk: each record deleted on its own, deleted more "
-    "than older_than_days ago, with its files and sizes (a dry run). Needs configure.",
+    "than older_than_days ago, with its files, sizes, who still uses it and which is LIVE "
+    "(a dry run). An owner sees everything; anyone else only their own unpublished work.",
     (
         HANDLE,
         Param("under_id", "id", required=False, nullable=True, default=None),
@@ -1691,12 +1692,19 @@ def _purge_plan(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 @method(
     "purge.run",
     "Remove the files of these deleted records from disk and record what went (a purged "
-    "annotation with each file's sha256 and size). They can no longer be restored. Needs "
-    "configure.",
+    "annotation with each file's sha256 and size). They can no longer be restored. Items "
+    "other versions still use are left alone (blocked) unless allow_used.",
     (
         HANDLE,
         Param("record_ids", "array"),
         Param("older_than_days", "number", required=False, nullable=True, default=None),
+        Param(
+            "allow_used",
+            "boolean",
+            required=False,
+            default=False,
+            description="Purge items other versions still use (they are blocked otherwise).",
+        ),
     ),
     result="PurgeResult",
 )
@@ -1704,11 +1712,58 @@ def _purge_run(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     from tik_manager5.engine.purge import purge
 
     project, engine = _engine(api, p)
-    ids = p["record_ids"]
-    if not all(isinstance(i, str) for i in ids):
-        raise InvalidParams("record_ids must be a list of ids")
+    ids = _ids(p["record_ids"])
     with project.lock:
-        return purge(engine, ids, older_than_days=p["older_than_days"]).to_dict()
+        return purge(
+            engine, ids, older_than_days=p["older_than_days"], allow_used=p["allow_used"]
+        ).to_dict()
+
+
+def _ids(value: Any) -> list[str]:
+    if not isinstance(value, list) or not value or not all(isinstance(i, str) for i in value):
+        raise InvalidParams("record_ids must be a non-empty list of ids")
+    return value
+
+
+@method(
+    "purge.preview",
+    "What Delete Permanently would remove for these works, work versions or publish "
+    "versions, deleted or not: files and sizes, who still uses them (used_by) and which "
+    "publish version is LIVE (live). Writes nothing. Refused when the person may not purge "
+    "one of them (their own unpublished work, else an owner's).",
+    (HANDLE, Param("record_ids", "array")),
+    result="{items: PurgeItem[], size: number}",
+)
+def _purge_preview(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.engine.purge import preview
+
+    project, engine = _engine(api, p)
+    ids = _ids(p["record_ids"])
+    with project.lock:
+        items = preview(engine, ids)
+    return {"items": [i.to_dict() for i in items], "size": sum(i.size for i in items)}
+
+
+@method(
+    "purge.delete_permanently",
+    "Delete (keeping the reason) and purge these records at once: their files leave the "
+    "disk and they can no longer be restored. Refused while other versions use them unless "
+    "allow_used.",
+    (
+        HANDLE,
+        Param("record_ids", "array"),
+        Param("reason", "string", required=False, default=""),
+        Param("allow_used", "boolean", required=False, default=False),
+    ),
+    result="PurgeResult",
+)
+def _purge_delete_permanently(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.engine.purge import delete_permanently
+
+    project, engine = _engine(api, p)
+    ids = _ids(p["record_ids"])
+    with project.lock:
+        return delete_permanently(engine, ids, p["reason"], allow_used=p["allow_used"]).to_dict()
 
 
 @method(

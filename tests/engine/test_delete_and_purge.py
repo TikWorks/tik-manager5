@@ -11,7 +11,7 @@ from tests.grant_helper import grant
 from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.engine import GrantPolicy
 from tik_manager5.engine.errors import NameCollision, ParentDeleted
-from tik_manager5.engine.purge import plan, purge
+from tik_manager5.engine.purge import delete_permanently, plan, preview, purge
 
 from .conftest import ANIL, FakeSceneHandler
 from .test_publishing import _extract
@@ -293,13 +293,130 @@ def test_purge_resolves_the_project_root_once_and_still_refuses_outside_paths(
             purge_module._remove(engine, PurgeFile(rel, 1, None), root_resolved)
 
 
-def test_purge_needs_configure(make_engine, shot):
+def test_artists_purge_only_their_own_unpublished_work(make_engine, shot, handler):
+    """Who may purge follows who may delete: the author clears their own unpublished
+    work; everything else stays an owner's (``purge``: delete_nonempty)."""
     admin = make_engine()
     project = shot["project"]
     grant(admin, project.id, ANIL.id, project.id, ["publish", "write_work_versions"])
     anil = make_engine(ANIL, policy=GrantPolicy(admin.store))
+    mine = anil.create_work(shot["category"].id, "mine", "maya")
+    own_v1 = anil.new_work_version(mine.id, handler)
+    own_v2 = anil.new_work_version(mine.id, handler)
+    theirs = admin.new_work_version(shot["work"].id, handler)
+    admin.delete_version(theirs.id)
+    anil.delete_version(own_v1.id)
+    anil.refresh()
+    (item,) = plan(anil)  # only their own
+    assert (item.record_id, item.action) == (own_v1.id, "purge_own")
+    assert {i.record_id for i in plan(admin)} == {own_v1.id, theirs.id}
+    assert purge(anil, [theirs.id]).purged == []  # not theirs: skipped
     with pytest.raises(PermissionDenied, match="delete_nonempty"):
-        plan(anil)
+        preview(anil, [theirs.id])
+    assert purge(anil, [own_v1.id]).purged == [own_v1.id]
+    # Delete Permanently on a version not deleted yet: deleted and purged at once.
+    scene = anil.ctx.abs_path(own_v2.body["scene_path"])
+    assert scene.exists()
+    result = delete_permanently(anil, [own_v2.id], "40 GB cache saved by mistake")
+    assert result.purged == [own_v2.id] and not scene.exists()
+    assert anil.deleted(own_v2.id)["reason"] == "40 GB cache saved by mistake"
+    # Published from: an owner's call.
+    v3 = anil.new_work_version(mine.id, handler)
+    anil.publish(v3.id, _extract({"main": ("a.abc", b"x")}), "main")
+    with pytest.raises(PermissionDenied, match="delete_nonempty"):
+        preview(anil, [v3.id])
+    (published,) = preview(admin, [v3.id])
+    assert published.action == "purge" and not published.deleted
+
+
+def test_delete_permanently_shows_sizes_then_removes_and_cannot_be_restored(engine, shot, handler):
+    v1 = engine.new_work_version(shot["work"].id, handler)
+    (item,) = preview(engine, [v1.id])
+    assert not item.deleted and item.size > 0 and item.files
+    assert engine.deleted(v1.id) is None  # a preview changes nothing
+    result = delete_permanently(engine, [v1.id], "too big")
+    assert result.freed == item.size and result.purged == [v1.id]
+    for f in item.files:
+        assert not engine.ctx.abs_path(f.path).exists()
+    with pytest.raises(ValueError, match="purged from disk"):
+        engine.restore_version(v1.id)
+    # A work and its version named together: purged once, as the work.
+    v2 = engine.new_work_version(shot["work"].id, handler)
+    (work_item,) = preview(engine, [v2.id, shot["work"].id])
+    assert work_item.record_id == shot["work"].id and v2.id in work_item.versions
+    delete_permanently(engine, [v2.id, shot["work"].id])
+    assert engine.is_deleted(shot["work"].id)
+    assert not engine.ctx.abs_path(v2.body["scene_path"]).exists()
+
+
+def _publish_from(engine, work, handler, inputs=None, name="out.ma"):
+    version = engine.new_work_version(work.id, handler)
+    return engine.publish(version.id, _extract({"main": (name, b"data")}), "main", inputs=inputs)
+
+
+def _asset_work(engine, shot, task_name, category):
+    found = [
+        s for s in engine.children(shot["project"].id, "subproject") if s.body["name"] == "Hero"
+    ]
+    hero = found[0] if found else engine.create_subproject(shot["project"].id, "Hero", "character")
+    task = engine.create_task(hero.id, task_name, [category])
+    (cat,) = engine.children(task.id, "category")
+    return engine.create_work(cat.id, "main", "maya")
+
+
+def test_a_publish_version_still_used_downstream_is_not_purged_unless_allowed(
+    engine, shot, handler
+):
+    """TM5-175: a publish version another work still uses (in its inputs, or an ingest
+    recorded on its work version) is never purged without a person seeing who uses it."""
+    from tik_manager5.engine.purge import StillUsed
+
+    model = _asset_work(engine, shot, "model", "Model")
+    model_v1 = _publish_from(engine, model, handler, name="model.ma")
+    rig = _asset_work(engine, shot, "rig", "Rig")
+    rig_v1 = _publish_from(engine, rig, handler, inputs=[model_v1.id], name="rig.ma")
+    anim = engine.new_work_version(shot["work"].id, handler)
+    engine.record_ingest(anim.id, rig_v1.id, route="dcc.reference", mode="reference")
+
+    (model_item,) = preview(engine, [model_v1.id])
+    assert [(u["kind"], u["id"], u["current"]) for u in model_item.used_by] == [
+        ("publish_version", rig_v1.id, True)
+    ]
+    (rig_item,) = preview(engine, [rig_v1.id])
+    assert [u["id"] for u in rig_item.used_by] == [anim.id]  # a recorded ingest
+
+    with pytest.raises(StillUsed, match="1 version still use"):
+        delete_permanently(engine, [model_v1.id])
+    assert engine.deleted(model_v1.id) is None  # refused before anything was written
+
+    engine.delete_version(model_v1.id)
+    (planned,) = plan(engine)
+    assert planned.used_by
+    result = purge(engine, [model_v1.id])
+    assert result.purged == [] and result.blocked[0]["record_id"] == model_v1.id
+    element = model_v1.body["elements"][0]["path"]
+    assert engine.ctx.abs_path(element).exists()
+
+    # Purging what uses it too: nobody is left outside, so it goes.
+    (both,) = [i for i in preview(engine, [rig.id]) if i.record_id == rig.id]
+    assert [u["id"] for u in both.used_by] == [anim.id]
+    engine.delete_version(anim.id)  # a deleted user does not count
+    assert preview(engine, [rig_v1.id])[0].used_by == []
+
+    assert purge(engine, [model_v1.id], allow_used=True).purged == [model_v1.id]
+    assert not engine.ctx.abs_path(element).exists()
+
+
+def test_preview_says_which_publish_version_is_live(engine, shot, handler):
+    first = _publish_from(engine, shot["work"], handler)
+    second = _publish_from(engine, shot["work"], handler)
+    (item,) = preview(engine, [second.id])
+    assert item.live == [{"number": "v002", "others": 1}]
+    assert preview(engine, [first.id])[0].live == []
+    (both_first,) = [i for i in preview(engine, [first.id, second.id]) if i.record_id == second.id]
+    assert both_first.live == [{"number": "v002", "others": 0}]
+    delete_permanently(engine, [second.id])
+    assert engine.publishing._resolve_current(first.parent_id).id == first.id
 
 
 def test_a_thumbnail_written_twice_is_purged_once(engine, shot, handler, tmp_path):
