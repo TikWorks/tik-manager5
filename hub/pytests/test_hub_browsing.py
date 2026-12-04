@@ -76,7 +76,7 @@ def test_filter_chips_and_sort(window, project, tmp_path):
     panel.work_filter.clear()
     panel.set_sort("versions")
     assert _labels(panel.works)[0] == "anim_Animation_main"  # six versions
-    assert panel.works_title.text() == "WORKS"
+    assert panel.works_title.text() == "Works"
     assert panel.filters.property("role") == "filter-menu"
     panel.chips["mine"].setChecked(True)
     # Records name the person; the actor is "<person>@<host>" and must never be matched.
@@ -121,7 +121,7 @@ def test_filter_chips_and_sort(window, project, tmp_path):
     assert saved["sort"] == "versions" and saved["mine"] and saved["everything_below"]
 
     panel.filters.clear()
-    assert panel.works_title.text() == "WORKS"
+    assert panel.works_title.text() == "Works"
 
     # Pills: Enter keeps a word; a work shows when it matches any kept word.
     panel.work_filter.setText("nuke")
@@ -152,7 +152,7 @@ def test_filter_chips_and_sort(window, project, tmp_path):
     assert panel.versions_title.property("role") == "section-filtered"
     panel.version_filter.clear()
     assert _rows(panel.versions, "number") == [7, 6, 5, 4, 3, 2, 1]
-    assert panel.versions_title.text() == "VERSIONS"
+    assert panel.versions_title.text() == "Versions"
 
 
 def test_tree_filter_keeps_parents_and_task_kinds(window, project):
@@ -175,7 +175,7 @@ def test_tasks_at_the_root_and_in_several_subprojects(window, project, dialogs):
     panel = window.tree_panel
     panel.tree.clearSelection()
     window.settle()
-    assert panel.add_task_button.isEnabled()  # nothing picked: the project root
+    assert panel.add_task_action.isEnabled()  # nothing picked: the project root
     dialogs.answers = [{"name": "main"}]
     window.new_task(panel.task_targets())
     window.settle()

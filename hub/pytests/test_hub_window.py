@@ -112,7 +112,7 @@ def test_publish_tab_shows_live_and_promoted(window, project):
         info["hero_model_category_id"], info["hero_model_work_id"], tab=WorksPanel.PUBLISH
     )
     window.settle()
-    assert window.works_panel.versions_title.text() == "PUBLISH VERSIONS"
+    assert window.works_panel.versions_title.text() == "Publish versions"
     versions = _items(window.works_panel.versions)
     assert [v["number"] for v in versions] == [2, 1]
     assert versions[0]["is_live"] and versions[1]["is_promoted"]
@@ -137,10 +137,8 @@ def test_publish_mode_says_so_and_counts_hidden_works(window, project):
     panel.tab_buttons[WorksPanel.PUBLISH].click()
     window.settle()
     assert not panel.publish_bar.isHidden()
-    assert panel.works_title.text() == "PUBLISHED WORKS"
-    assert panel.publish_text.text() == (
-        "Showing only works that have a publish (1 of 2). 1 more work has no publish yet."
-    )
+    assert panel.works_title.text() == "Published works"
+    assert panel.publish_text.text() == "1 work without a publish is hidden."
     assert [w["label"] for w in _items(panel.works)] == ["model_Model_main"]
     panel.show_works_button.click()
     window.settle()
@@ -162,9 +160,7 @@ def test_publish_mode_with_nothing_published_points_to_the_works(window, project
     panel = window.works_panel
     assert panel.lists.isHidden()
     assert "1 work is here: switch to the Works tab" in panel.empty.text()
-    assert panel.publish_text.text() == (
-        "Nothing is published here yet. The work here is on the Works tab."
-    )
+    assert panel.publish_text.text() == "Nothing published here yet."
     assert panel.show_works_button.text() == "Show works"
 
 
@@ -777,4 +773,4 @@ def test_a_late_background_tree_read_does_not_undo_a_newer_reload(window, projec
     for _fetch, done, _failed in held:
         done({"nodes": []})
     assert window.nodes is nodes and window.tree_panel.nodes
-    assert window.status_text.text() == "" and window.refresh_button.isEnabled()
+    assert window.status_text.text() == "" and window.refresh_action.isEnabled()

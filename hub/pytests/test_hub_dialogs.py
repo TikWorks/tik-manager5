@@ -238,3 +238,21 @@ def test_new_task_ticks_the_shot_categories_for_a_capitalised_shot_type():
         "Comp": {"type": "shot"},
     }
     assert _presets("shot", mixed) == (["Edit", "Comp", "Groom"], ["Edit", "Comp"])
+
+
+def test_a_long_folder_wraps_at_folders_and_copies_clean(qtbot):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QGuiApplication
+
+    from tik_manager5_hub.actions import _breakable, _PlanLabel
+
+    folder = r"V:\tik_stress\m2024\Assets\Elf\Model\work\maya"
+    shown = _breakable({"abs_folder": folder})
+    assert shown.replace("\u200b", "") == folder
+    assert "V:\\\u200btik_stress" in shown  # a break after the drive's separator, not before
+    label = _PlanLabel("In: " + shown)
+    qtbot.addWidget(label)
+    label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    label.setSelection(0, len(label.text()))
+    label._copy()
+    assert QGuiApplication.clipboard().text() == "In: " + folder

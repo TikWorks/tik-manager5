@@ -167,7 +167,12 @@ class LayoutActions:
     def build_view_menu(self: MainWindow, menu: QMenu | None = None) -> QMenu:
         menu = menu or QMenu(self)
         menu.clear()
-        header = menu.addAction("Show the Header", lambda: self.set_header_visible(False))
+        menu.addAction(self.refresh_action)
+        menu.addSeparator()
+        menu.addAction(self.tree_panel.show_deleted)
+        menu.addAction(self.tree_panel.show_omitted)
+        menu.addSeparator()
+        header = menu.addAction("Show the Menu Bar", lambda: self.set_header_visible(False))
         header.setCheckable(True)
         header.setChecked(True)
         header.setToolTip("Ctrl+Shift+H shows it again")
@@ -181,6 +186,11 @@ class LayoutActions:
             action = menu.addAction(name.title(), lambda n=name: self.set_density(n))
             action.setCheckable(True)
             action.setChecked(self.density == name)
+        themes = menu.addMenu("Theme")
+        for name in ("system", "dark", "light"):
+            action = themes.addAction(name.title(), lambda n=name: self.set_theme(n))
+            action.setCheckable(True)
+            action.setChecked(self.settings.theme == name)
         menu.addSeparator()
         menu.addAction("Reset the Layout", self.reset_layout)
         return menu
@@ -189,7 +199,7 @@ class LayoutActions:
         self._header_on = bool(on)
         self.header_bar.setVisible(self._header_on)
         if not self._header_on:
-            self.set_status("The header is hidden: Ctrl+Shift+H shows it again.")
+            self.set_status("The menu bar is hidden: Ctrl+Shift+H shows it again.")
         if save:
             ui_state(self.settings)["header"] = self._header_on
             self.settings.save()
@@ -209,10 +219,13 @@ class LayoutActions:
         """Comfortable or compact: the panes' margins and the tree's rows."""
         self.density = name if name in DENSITIES else "comfortable"
         compact = self.density == "compact"
-        margin = 6 if compact else 12
-        self.body_widget.layout().setContentsMargins(margin, margin, margin, margin)
-        self.body_split.setHandleWidth(6 if compact else 10)
+        # Panes meet at hairlines in both densities; compact tightens margins, rows,
+        # indents and thumbnails, so it shows clearly more on screen.
         self.tree_panel.tree.setIndentation(12 if compact else 16)
+        self.tree_panel.tree.itemDelegate().compact = compact
+        self.tree_panel.layout().setContentsMargins(*((6, 6, 6, 4) if compact else (10, 10, 10, 8)))
+        self.tree_panel.tree.doItemsLayout()
+        self.works_panel.set_compact(compact)
         self.setProperty("density", self.density)
         if save:
             ui_state(self.settings)["density"] = self.density

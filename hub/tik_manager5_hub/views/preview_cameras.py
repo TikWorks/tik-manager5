@@ -22,7 +22,7 @@ class PreviewCameras(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 4, 0, 0)
         layout.setSpacing(4)
-        title = QLabel("CAMERAS")
+        title = QLabel("Cameras")
         set_role(title, "section")
         layout.addWidget(title)
         self.list = QListWidget()

@@ -192,8 +192,8 @@ def test_new_project_from_a_tracker_project(qtbot, window, kitsu, tmp_path):
     hero = next(n for n in window.nodes if n["label"] == "Hero")
     assert hero["locked_by"] == "Kitsu"
     panel.select(hero["id"])
-    assert not panel.add_task_button.isEnabled() and not panel.delete_button.isEnabled()
-    assert "Managed by Kitsu" in panel.delete_button.toolTip()
+    assert not panel.add_task_action.isEnabled() and not panel.add_button.isEnabled()
+    assert "Managed by Kitsu" in panel.add_button.toolTip()
     menu = {a.text(): a.isEnabled() for a in panel.build_menu(hero).actions()}
     assert menu["New category..."] is False and menu["Delete..."] is False
     assert menu["Edit..."] is True

@@ -156,7 +156,7 @@ class PeoplePage(_Page):
             set_role(note, "muted")
             self.add(note)
 
-        heading = QLabel("ACCESS MODE")
+        heading = QLabel("Access mode")
         set_role(heading, "section")
         self.add(heading)
         mode_row = QHBoxLayout()
@@ -192,7 +192,7 @@ class PeoplePage(_Page):
         holder.setLayout(newcomers)
         self.add(holder)
 
-        heading = QLabel("PEOPLE")
+        heading = QLabel("People")
         set_role(heading, "section")
         self.add(heading)
         self.table = _table(["Name", "Role", "Logins", "Email", "Status"])
@@ -325,7 +325,7 @@ class PeoplePage(_Page):
             return
         if not seen:
             return
-        heading = QLabel(f"SEEN IN THIS PROJECT, NOT IN {self.status.get('name', 'THE STUDIO')}")
+        heading = QLabel(f"Seen in this project, not in {self.status.get('name', 'the studio')}")
         set_role(heading, "section")
         self.add(heading)
         self.seen_table = _table(["Login", "Machines", "Asked", "Records"])

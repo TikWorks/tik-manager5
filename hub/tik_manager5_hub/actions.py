@@ -14,7 +14,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import QPoint, QStandardPaths, Qt, QUrl
-from PySide6.QtGui import QDesktopServices, QGuiApplication
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -137,6 +137,33 @@ def _resolution(text: str) -> tuple[int, int] | None:
     """``(1920, 1080)`` from ``1920x1080`` (or ``1920 1080``, ``1920*1080``); None if not."""
     found = re.fullmatch(r"\s*(\d{2,5})\s*[xX*, ]\s*(\d{2,5})\s*", str(text))
     return (int(found.group(1)), int(found.group(2))) if found else None
+
+
+def _breakable(plan: dict[str, Any]) -> str:
+    """The plan's folder with a zero-width break after each separator, so a long path
+    wraps at a folder instead of after the drive ("In: V:" and the rest below)."""
+    folder = str(plan.get("abs_folder") or "")
+    return folder.replace("\\", "\\\u200b").replace("/", "/\u200b")
+
+
+class _PlanLabel(QLabel):
+    """The plan card's text: selectable, and copied without the zero-width breaks."""
+
+    def _copy(self) -> None:
+        QGuiApplication.clipboard().setText(self.selectedText().replace("\u200b", ""))
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802 (Qt)
+        if event.matches(QKeySequence.StandardKey.Copy):
+            self._copy()
+            return
+        super().keyPressEvent(event)
+
+    def contextMenuEvent(self, event) -> None:  # noqa: N802 (Qt)
+        menu = QMenu(self)
+        copy = menu.addAction("Copy", self._copy)
+        copy.setEnabled(self.hasSelectedText())
+        menu.addAction("Select all", lambda: self.setSelection(0, len(self.text())))
+        menu.exec(event.globalPos())
 
 
 def _ok(result: Any) -> Any:
@@ -1934,10 +1961,10 @@ class DccActions:
         lay = QVBoxLayout(card)
         lay.setContentsMargins(10, 6, 10, 6)
         lay.setSpacing(2)
-        heading = QLabel("WRITES")
+        heading = QLabel("Writes")
         set_role(heading, "section")
         lay.addWidget(heading)
-        text = QLabel("")
+        text = _PlanLabel("")
         text.setObjectName("plan_text")
         text.setWordWrap(True)
         text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -1971,9 +1998,9 @@ class DccActions:
                 )
             else:
                 what = f"v{number:03d} of {plan.get('work_name')}"
-            lines = [what, f"File: {plan.get('file_name')}", f"In: {plan.get('abs_folder')}"]
+            lines = [what, f"File: {plan.get('file_name')}", f"In: {_breakable(plan)}"]
         else:
-            lines = [f"Publish version v{number:03d}", f"In: {plan.get('abs_folder')}"]
+            lines = [f"Publish version v{number:03d}", f"In: {_breakable(plan)}"]
         lines.append("The number is claimed when the files are written.")
         if text is not None:
             text.setText("\n".join(lines))
@@ -2220,7 +2247,7 @@ class DccActions:
             return
         if not run_preflight(self, "increment"):
             return
-        dialog = self._scene_dialog("Increment Version", str(ctx.get("label", "")), "Save")
+        dialog = self._scene_dialog("New Version", str(ctx.get("label", "")), "Save")
         _formats, default = self._formats()
         self._plan_next(dialog, ctx.get("work_id"), default)
         dialog.apply = lambda d: _ok(

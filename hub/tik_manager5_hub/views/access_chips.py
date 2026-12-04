@@ -30,6 +30,7 @@ def _show(chip: QPushButton, words: str, tone: str, tip: str) -> None:
     chip.setToolTip(tip)
     chip.setProperty("tone", tone)
     set_role(chip, f"status-{tone}")
+    chip.setVisible(not words.startswith("No "))  # "No studio" is not worth a place
 
 
 class StudioChip(QPushButton):

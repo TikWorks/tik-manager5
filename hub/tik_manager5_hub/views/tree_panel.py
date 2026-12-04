@@ -16,19 +16,19 @@ from collections.abc import Callable
 from typing import Any
 
 from PySide6.QtCore import QRect, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QAction, QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QFrame,
     QHBoxLayout,
-    QLabel,
     QLineEdit,
     QMenu,
     QPushButton,
     QStyle,
     QStyledItemDelegate,
     QStyleOptionViewItem,
+    QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -41,7 +41,7 @@ from tik_manager5_hub.locate import add_locate_items
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.conflict_dialog import CONFLICT_HINT, field_name
 from tik_manager5_hub.views.display import deleted_text, omitted_text, resized
-from tik_manager5_hub.views.icons import ICON_COLORS, subproject_pixmap
+from tik_manager5_hub.views.icons import subproject_pixmap
 from tik_manager5_hub.views.task_status import (
     STATUS_LABELS,
     STATUSES,
@@ -79,7 +79,10 @@ def _tooltip(node: dict[str, Any]) -> str:
         if node.get("created_under")
         else ""
     )
-    return "\n".join(line for line in (_state_text(node), moved, tracker_tooltip(node)) if line)
+    kind = str(node.get("type") or "").title() if node.get("kind") == "subproject" else ""
+    return "\n".join(
+        line for line in (_state_text(node), moved, tracker_tooltip(node), kind) if line
+    )
 
 
 def is_omitted(node: dict[str, Any] | None) -> bool:
@@ -110,12 +113,15 @@ def _task_tooltip(node: dict[str, Any]) -> str:
 
 
 class _NodeDelegate(QStyledItemDelegate):
-    """Draws a subproject's TM4 icon (or a task's or category's glyph), the label, and the
-    subproject type in muted text."""
+    """Draws a subproject's TM4 icon in its TM4 colour, or a category's glyph (a task has
+    none), the label, and a task's status glyph once it has one."""
+
+    #: The compact density: shorter rows.
+    compact = False
 
     def sizeHint(self, option, index) -> QSize:  # noqa: N802 - Qt's name
         size = super().sizeHint(option, index)
-        return QSize(size.width() + 60, max(size.height(), 28))
+        return QSize(size.width() + 60, max(size.height(), 20 if self.compact else 24))
 
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index) -> None:
         node: dict[str, Any] = index.data(NODE_ROLE) or {}
@@ -146,13 +152,11 @@ class _NodeDelegate(QStyledItemDelegate):
         kind = node.get("kind")
         if kind == "subproject":
             ratio = opt.widget.devicePixelRatioF() if opt.widget else 1.0
+            # TM4's colour per type (Arda: they tell things apart at a glance).
             icon = subproject_pixmap(node.get("type"), _ICON, dimmed, ratio)
             painter.drawPixmap(cx - _ICON // 2, cy - _ICON // 2, icon)
         elif kind == "task":
-            kind_colour = ICON_COLORS.get(str(node.get("task_kind") or ""))
-            painter.setBrush(accent if dimmed or not kind_colour else QColor(kind_colour))
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.drawEllipse(cx - 4, cy - 4, 8, 8)
+            pass  # a task needs no glyph: it is the row without an icon
         else:
             painter.setPen(QPen(accent, 1.4))
             painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -162,8 +166,10 @@ class _NodeDelegate(QStyledItemDelegate):
         right = rect.right() - 6
         if kind == "task" and not deleted:
             # Its status, then its people's initials (TM5-176).
-            paint_status(painter, right - 5, cy, status_of(node))
-            right -= 16
+            # Not started is the normal state and shows nothing; the rest show their glyph.
+            if status_of(node) != "not_started":
+                paint_status(painter, right - 5, cy, status_of(node))
+                right -= 16
             panel = getattr(opt.widget, "panel", None)
             me = getattr(panel, "me", "")
             people = node.get("assignees") or []
@@ -182,7 +188,8 @@ class _NodeDelegate(QStyledItemDelegate):
             Qt.AlignmentFlag.AlignVCenter,
             label,
         )
-        extra = node.get("type") if kind == "subproject" else ""
+        # A subproject's type is its icon (and its tooltip), not words beside it.
+        extra = ""
         if node.get("mine_path"):  # My tasks: where the task is
             extra = node["mine_path"]
         if deleted:
@@ -294,18 +301,15 @@ class TreePanel(QFrame):
         self._all_expanded: set[str] | None = None
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 14, 12, 12)
-        layout.setSpacing(8)
-        title = QLabel("SUB-PROJECTS AND TASKS")
-        set_role(title, "section")
-        layout.addWidget(title)
+        layout.setContentsMargins(10, 10, 10, 8)
+        layout.setSpacing(6)
 
         # All | My tasks (TM5-176).
         self.scope_bar = QFrame()
         set_role(self.scope_bar, "segmented")
         scope = QHBoxLayout(self.scope_bar)
-        scope.setContentsMargins(3, 3, 3, 3)
-        scope.setSpacing(2)
+        scope.setContentsMargins(0, 0, 0, 0)
+        scope.setSpacing(0)
         self.all_button = QPushButton("All")
         self.mine_button = QPushButton("My tasks")
         for button in (self.all_button, self.mine_button):
@@ -318,36 +322,34 @@ class TreePanel(QFrame):
         self.mine_button.clicked.connect(lambda: self.set_mine(True))
         layout.addWidget(self.scope_bar)
 
+        # The filter and one "+" for the structure; edit, delete and the rest are on the
+        # right-click menu, where TM4 kept them too.
         self.buttons_row = QWidget()
-        buttons = QHBoxLayout(self.buttons_row)
-        buttons.setContentsMargins(0, 0, 0, 0)
-        buttons.setSpacing(6)
-        self.add_subproject_button = QPushButton("+ Subproject")
-        self.add_task_button = QPushButton("+ Task")
-        self.edit_button = QPushButton("Edit")
-        self.delete_button = QPushButton("Delete")
-        for button in (
-            self.add_subproject_button,
-            self.add_task_button,
-            self.edit_button,
-            self.delete_button,
-        ):
-            set_role(button, "small")
-            buttons.addWidget(button)
-        buttons.addStretch(1)
-        layout.addWidget(self.buttons_row)
-        self.add_subproject_button.clicked.connect(
-            lambda: self.new_subproject.emit(self.selected_node() or self.root_node())
-        )
-        self.add_task_button.clicked.connect(lambda: self.new_task.emit(self.task_targets()))
-        self.edit_button.clicked.connect(lambda: self._emit_selected(self.edit_node))
-        self.delete_button.clicked.connect(self._delete_or_restore)
-
+        row = QHBoxLayout(self.buttons_row)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
         self.filter = QLineEdit()
-        self.filter.setPlaceholderText("Filter subprojects, tasks and categories")
+        self.filter.setPlaceholderText("Filter")
+        self.filter.setToolTip("Subprojects, tasks and categories whose name has these words")
         self.filter.setClearButtonEnabled(True)
         self.filter.textChanged.connect(lambda _t: self.apply_filter())
-        layout.addWidget(self.filter)
+        row.addWidget(self.filter, 1)
+        self.add_button = QToolButton()
+        self.add_button.setText("+")
+        self.add_button.setToolTip("New subproject or task")
+        self.add_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        set_role(self.add_button, "filter-menu")
+        add_menu = QMenu(self.add_button)
+        add_menu.setToolTipsVisible(True)
+        self.add_subproject_action = add_menu.addAction("New subproject...")
+        self.add_task_action = add_menu.addAction("New task...")
+        self.add_button.setMenu(add_menu)
+        row.addWidget(self.add_button)
+        layout.addWidget(self.buttons_row)
+        self.add_subproject_action.triggered.connect(
+            lambda: self.new_subproject.emit(self.selected_node() or self.root_node())
+        )
+        self.add_task_action.triggered.connect(lambda: self.new_task.emit(self.task_targets()))
 
         self.tree = _StructureTree(self)
         self.tree.setHeaderHidden(True)
@@ -361,24 +363,20 @@ class TreePanel(QFrame):
         self.tree.itemSelectionChanged.connect(self._on_selection)
         layout.addWidget(self.tree, 1)
 
-        filters = QHBoxLayout()
-        self.show_deleted = QCheckBox("Show deleted")
+        # Rarely wanted, so in the View menu (the window adds them there), not on screen.
+        self.show_deleted = QAction("Show Deleted", self, checkable=True)
         self.show_deleted.toggled.connect(self.show_deleted_changed.emit)
-        filters.addWidget(self.show_deleted)
-        self.show_omitted = QCheckBox("Show omitted")
+        self.show_omitted = QAction("Show Omitted", self, checkable=True)
         self.show_omitted.setToolTip(
             "Omitted tasks, works and publishes, struck through, with who omitted them and why."
         )
         self.show_omitted.toggled.connect(self.show_omitted_changed.emit)
-        filters.addWidget(self.show_omitted)
         self.everything_below = QCheckBox("Everything below")
         self.everything_below.setToolTip(
             "A selected subproject lists the works of every task under it, not only its own "
             "tasks (TM4's Get Tasks Recursively)."
         )
         self.everything_below.toggled.connect(self.everything_below_changed.emit)
-        filters.addStretch(1)
-        layout.addLayout(filters)
         layout.addWidget(self.everything_below)
         self.conflict_button = QPushButton("")
         set_role(self.conflict_button, "conflicts")
@@ -529,7 +527,7 @@ class TreePanel(QFrame):
             if not tasks:
                 continue
             heading = QTreeWidgetItem([STATUS_LABELS[status]])
-            heading.setData(0, NODE_ROLE, {"kind": "group", "label": STATUS_LABELS[status].upper()})
+            heading.setData(0, NODE_ROLE, {"kind": "group", "label": STATUS_LABELS[status]})
             heading.setFlags(Qt.ItemFlag.ItemIsEnabled)
             self.tree.addTopLevelItem(heading)
             for node in sorted(tasks, key=lambda n: self._where(n["id"]).lower()):
@@ -657,36 +655,22 @@ class TreePanel(QFrame):
         node = self.selected_node()
         has_project = self.root_node() is not None
         owner = self.structure_owner()
-        locked = str((node or {}).get("locked_by") or "")
         add_tip = f"Managed by {owner}: add it there, then sync." if owner else ""
-        self.add_subproject_button.setEnabled(
+        self.add_subproject_action.setEnabled(
             has_project and not owner and (node is None or node["kind"] == "subproject")
         )
         picked = self.selected_nodes()
-        self.add_task_button.setEnabled(
+        self.add_task_action.setEnabled(
             has_project
             and not owner
             and (node is None or all(n["kind"] in ("project", "subproject") for n in picked))
         )
-        self.add_subproject_button.setToolTip(add_tip)
-        self.add_task_button.setToolTip(add_tip)
-        self.edit_button.setEnabled(node is not None)
-        self.delete_button.setEnabled(node is not None and not locked)
-        self.delete_button.setToolTip(
-            f"Managed by {locked}: delete it there, then sync." if locked else ""
+        self.add_subproject_action.setToolTip(add_tip)
+        self.add_task_action.setToolTip(add_tip)
+        self.add_button.setEnabled(
+            self.add_subproject_action.isEnabled() or self.add_task_action.isEnabled()
         )
-        self.delete_button.setText("Restore" if node and node.get("deleted") else "Delete")
-
-    def _emit_selected(self, signal) -> None:
-        node = self.selected_node()
-        if node is not None:
-            signal.emit(node)
-
-    def _delete_or_restore(self) -> None:
-        node = self.selected_node()
-        if node is None:
-            return
-        (self.restore_node if node.get("deleted") else self.delete_node).emit(node)
+        self.add_button.setToolTip(add_tip or "New subproject or task")
 
     # -- moving and ordering (TM5-171) --------------------------------------------------
 

@@ -13,12 +13,11 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QFileDialog,
-    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -196,7 +195,7 @@ class MainWindow(
         layout = QVBoxLayout(root)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        layout.addWidget(self._build_header())
+        self._build_header()
         from tik_manager5_hub.views.access_chips import StudioLockBanner
 
         self.studio_banner = StudioLockBanner(api)
@@ -223,12 +222,12 @@ class MainWindow(
         self.opening_page = OpeningPage()
         self.stack.addWidget(self.opening_page)
 
-        self.status_dot = QLabel("●")
-        set_role(self.status_dot, "live")
         self.status_text = QLabel("")
-        self.statusBar().addWidget(self.status_dot)
         self.statusBar().addWidget(self.status_text, 1)
         self.statusBar().setSizeGripEnabled(False)
+        # Studio, tracker, relay and person (TM5-173) as quiet words at the bottom right,
+        # each only when it has something to say.
+        self.statusBar().addPermanentWidget(self.chips)
 
         self.start_page.open_folder_requested.connect(self.choose_project)
         self.start_page.open_recent_requested.connect(self.open_project)
@@ -248,46 +247,51 @@ class MainWindow(
     # -- layout --------------------------------------------------------------------------
 
     def _build_header(self) -> QWidget:
-        bar = QFrame()
-        set_role(bar, "bar")
+        """The menu bar, as every DCC has one (no logo, no web-style buttons): Project,
+        View, Settings and Help, with the project's name and the search at its right."""
+        bar = self.menuBar()
         self.header_bar = bar
         self._header_on = True
-        column = QVBoxLayout(bar)
-        column.setContentsMargins(16, 10, 16, 8)
-        column.setSpacing(8)
-        row = QHBoxLayout()
-        row.setSpacing(10)
-        column.addLayout(row)
-        # Project, studio, tracker, relay and person at a glance (TM5-173).
-        chips = QHBoxLayout()
-        chips.setContentsMargins(40, 0, 0, 0)
-        chips.addWidget(self.build_chip_row())
-        column.addLayout(chips)
-        logo = QLabel("T5")
-        logo.setFixedSize(30, 30)
-        logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        set_role(logo, "logo")
-        row.addWidget(logo)
-        names = QVBoxLayout()
-        names.setSpacing(0)
-        app_name = QLabel("Tik Manager")
-        set_role(app_name, "appname")
+        self.projects_menu = QMenu("Project", bar)
+        self.projects_menu.aboutToShow.connect(self._fill_projects_menu)
+        bar.addMenu(self.projects_menu)
+        self.view_menu = QMenu("View", bar)  # TM5-161
+        self.view_menu.aboutToShow.connect(lambda: self.build_view_menu(self.view_menu))
+        bar.addMenu(self.view_menu)
+        self.settings_action = bar.addAction("Settings")
+        self.settings_action.setToolTip("Your settings, the project's and the studio's")
+        self.settings_action.triggered.connect(lambda: self.open_settings())
+        self.help_menu = QMenu("Help", bar)  # TM5-162
+        self.help_menu.setObjectName("help_menu")
+        self.help_menu.aboutToShow.connect(lambda: self.build_help_menu(self.help_menu))
+        bar.addMenu(self.help_menu)
+        self.refresh_action = QAction("Refresh", self)
+        self.refresh_action.triggered.connect(self.refresh)
+
+        corner = QWidget(bar)
+        self.corner_layout = QHBoxLayout(corner)
+        self.corner_layout.setContentsMargins(0, 3, 6, 3)
+        self.corner_layout.setSpacing(8)
+        self.sync_button = QPushButton("Sync")
+        self.sync_button.setToolTip("Bring the linked tracker's changes into this project")
+        self.sync_button.clicked.connect(lambda: self.sync_tracker())
+        set_role(self.sync_button, "ghost")
+        self.sync_button.hide()
+        self.corner_layout.addWidget(self.sync_button)
         self.project_label = QLabel("")
         set_role(self.project_label, "muted")
-        names.addWidget(app_name)
-        names.addWidget(self.project_label)
-        row.addLayout(names)
-        row.addStretch(1)
-
+        self.corner_layout.addWidget(self.project_label)
         self.search = QLineEdit()
-        self.search.setPlaceholderText(
-            "Find a work by work, category, task or sub-project name, or paste a scene path"
+        self.search.setPlaceholderText("Search works, or paste a path")
+        self.search.setToolTip(
+            "Works by work, category, task or subproject name; a scene path opens its work"
         )
-        self.search.setMinimumWidth(520)
+        self.search.setMinimumWidth(340)
         self.search.setClearButtonEnabled(True)
         set_role(self.search, "search")
-        row.addWidget(self.search, 3)
-        row.addStretch(1)
+        self.corner_layout.addWidget(self.search)
+        bar.setCornerWidget(corner)
+        self._corner = corner  # PySide does not keep it alive for us
         self._search_timer = QTimer(self, singleShot=True, interval=200)
         self._search_timer.timeout.connect(self._run_search)
         self.search.textEdited.connect(lambda _t: self._search_timer.start())
@@ -297,57 +301,20 @@ class MainWindow(
         self.search_results.setMinimumWidth(520)
         self.search_results.itemClicked.connect(self._search_pick)
         self.search_results.hide()
-
-        self.sync_button = QPushButton("Sync")
-        self.sync_button.setToolTip("Bring the linked tracker's changes into this project")
-        self.sync_button.clicked.connect(lambda: self.sync_tracker())
-        self.sync_button.hide()
-        self.refresh_button = QPushButton("Refresh")
-        self.refresh_button.clicked.connect(self.refresh)
-        projects = QPushButton("Projects")
-        self.projects_menu = QMenu(projects)
-        self.projects_menu.aboutToShow.connect(self._fill_projects_menu)
-        projects.setMenu(self.projects_menu)
-        theme_button = QPushButton("Theme")
-        theme_menu = QMenu(theme_button)
-        for name in ("system", "dark", "light"):
-            theme_menu.addAction(name.title(), lambda n=name: self.set_theme(n))
-        theme_button.setMenu(theme_menu)
-        view_button = QPushButton("View")  # TM5-161
-        self.view_menu = QMenu(view_button)
-        self.view_menu.aboutToShow.connect(lambda: self.build_view_menu(self.view_menu))
-        view_button.setMenu(self.view_menu)
-        help_button = QPushButton("Help")  # TM5-162
-        help_button.setObjectName("help_button")
-        self.help_menu = QMenu(help_button)
-        self.help_menu.aboutToShow.connect(lambda: self.build_help_menu(self.help_menu))
-        help_button.setMenu(self.help_menu)
-        self.settings_button = QPushButton("Settings")
-        self.settings_button.setToolTip("Your settings, the project's and the studio's")
-        self.settings_button.clicked.connect(lambda: self.open_settings())
-        for button in (
-            self.sync_button,
-            self.refresh_button,
-            projects,
-            view_button,
-            theme_button,
-            self.settings_button,
-            help_button,
-        ):
-            set_role(button, "ghost")
-            row.addWidget(button)
+        self.build_chip_row()
         return bar
 
     def _build_body(self) -> QWidget:
         body = QWidget()
         self.body_widget = body
         layout = QHBoxLayout(body)
-        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setContentsMargins(0, 0, 0, 0)
         split = QSplitter(Qt.Orientation.Horizontal)
         self.body_split = split
+        split.setObjectName("body")  # its panes meet at hairlines
         self.density = "comfortable"
         self._dcc_bar_wanted = True
-        split.setHandleWidth(10)
+        split.setHandleWidth(1)
         split.setChildrenCollapsible(False)
         layout.addWidget(split)
 
@@ -435,7 +402,7 @@ class MainWindow(
     # -- status --------------------------------------------------------------------------
 
     def set_status(self, text: str, *, error: bool = False) -> None:
-        set_role(self.status_dot, "danger" if error else "live")
+        set_role(self.status_text, "danger" if error else "")
         self.status_text.setText(text)
 
     def fail(self, exc: BaseException, doing: str = "") -> None:
@@ -858,7 +825,7 @@ class MainWindow(
         else:
             self.stack.setCurrentWidget(self.opening_page if self._opening else self.start_page)
         self.project_label.setText(self._project_name if is_open else "")
-        self.refresh_button.setEnabled(is_open)
+        self.refresh_action.setEnabled(is_open)
         self.search.setEnabled(is_open)
         self.launch_button.setEnabled(is_open)
         self.sync_button.setVisible(is_open and bool(self.tracker_links()))
@@ -928,12 +895,12 @@ class MainWindow(
         token, root = self._tree_token, self.api.project_root
         include_deleted = self.tree_panel.show_deleted.isChecked()
         if not quiet:
-            self.refresh_button.setEnabled(False)
+            self.refresh_action.setEnabled(False)
             self.set_status("Refreshing...")
 
         def done(result):
             if not quiet:
-                self.refresh_button.setEnabled(self.api.is_open)
+                self.refresh_action.setEnabled(self.api.is_open)
             if token != self._tree_token or self.api.project_root != root:
                 # A newer read (a live update, an action's reload) does not say it is done.
                 if not quiet and self.status_text.text() == "Refreshing...":
@@ -949,7 +916,7 @@ class MainWindow(
 
         def failed(exc):
             if not quiet:
-                self.refresh_button.setEnabled(self.api.is_open)
+                self.refresh_action.setEnabled(self.api.is_open)
             if token == self._tree_token:
                 self.fail(exc, "Could not read the project")
             elif not quiet and self.status_text.text() == "Refreshing...":

@@ -142,7 +142,7 @@ def test_import_previews_problems_then_imports(qtbot, window, messy, monkeypatch
     assert dialog.tiles.count() >= 4
     preview = dialog.preview_result
     assert preview["errors"] and preview["warnings"]
-    assert "LEFT OUT" in dialog.problems_title.text()
+    assert "left out" in dialog.problems_title.text()
     assert dialog.ok_button.isEnabled()
 
     def run(d):

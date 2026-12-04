@@ -115,7 +115,7 @@ class StudioPage(_Page):
         others = [k for k in known if k.get("uid") != self.status.get("uid") and k.get("folder")]
         if not others:
             return
-        heading = QLabel("OTHER STUDIOS ON THIS MACHINE")
+        heading = QLabel("Other studios on this machine")
         set_role(heading, "section")
         self.add(heading)
         self.use_buttons: dict[str, QPushButton] = {}

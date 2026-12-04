@@ -62,7 +62,9 @@ class ChipRow(QWidget):
         chip.setToolTip(tip)
         chip.setProperty("tone", tone)
         set_role(chip, f"status-{tone}")
-        chip.setVisible(bool(words))
+        # "No tracker" and the like say nothing worth a place on screen (the tooltip and
+        # Help still explain them); the project's name is in the menu bar already.
+        chip.setVisible(bool(words) and not words.startswith("No ") and name != "project")
 
     def tone(self, name: str) -> str:
         return str(self.chips[name].property("tone") or "")

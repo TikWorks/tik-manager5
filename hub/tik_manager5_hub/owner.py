@@ -12,10 +12,11 @@ from __future__ import annotations
 
 import sys
 
-from PySide6.QtGui import QWindow
+from PySide6.QtCore import QRect
+from PySide6.QtGui import QGuiApplication, QWindow
 from PySide6.QtWidgets import QWidget
 
-__all__ = ["clear_owner", "set_owner"]
+__all__ = ["clear_owner", "owner_geometry", "place_over", "set_owner"]
 
 _GWLP_HWNDPARENT = -8
 _GA_ROOT = 2
@@ -42,6 +43,48 @@ def set_owner(widget: QWidget, owner: int | None) -> bool:
     # Keep the foreign window alive as long as the hub's window.
     widget._tik_owner_window = foreign
     handle.setTransientParent(foreign)
+    return True
+
+
+def owner_geometry(owner: int | None) -> QRect | None:
+    """Where the native window ``owner`` is on the desktop, in Qt's coordinates; None when
+    it can't be told (macOS, a closed window)."""
+    if not owner or sys.platform == "darwin":
+        return None
+    try:
+        foreign = QWindow.fromWinId(int(owner))
+    except Exception:
+        return None
+    if foreign is None:
+        return None
+    rect = foreign.geometry()
+    foreign.deleteLater()  # a foreign window is only wrapped: its native window stays
+    return rect if rect.isValid() and not rect.isEmpty() else None
+
+
+def place_over(widget: QWidget, owner: int | None) -> bool:
+    """Centre ``widget`` on the window ``owner`` and fit it to that monitor, instead of
+    where Qt puts a window that has no Qt parent on screen (the monitor under the mouse).
+    True when it was placed."""
+    rect = owner_geometry(owner)
+    if rect is None:
+        return False
+    screen = QGuiApplication.screenAt(rect.center()) or QGuiApplication.primaryScreen()
+    if screen is None:
+        return False
+    area = screen.availableGeometry()
+    frame = widget.frameGeometry()
+    extra_w = max(0, frame.width() - widget.width())
+    extra_h = max(0, frame.height() - widget.height())
+    width = min(widget.width(), area.width() - extra_w)
+    height = min(widget.height(), area.height() - extra_h)
+    if (width, height) != (widget.width(), widget.height()):
+        widget.resize(width, height)
+    x = rect.center().x() - (width + extra_w) // 2
+    y = rect.center().y() - (height + extra_h) // 2
+    x = max(area.left(), min(x, area.right() + 1 - width - extra_w))
+    y = max(area.top(), min(y, area.bottom() + 1 - height - extra_h))
+    widget.move(x, y)
     return True
 
 

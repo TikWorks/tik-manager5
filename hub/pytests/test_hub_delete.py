@@ -36,7 +36,7 @@ def test_deleting_published_work_asks_for_its_name(window, project, dialogs):
     window.tree_panel.show_deleted.setChecked(True)
     window.settle()
     tip = window.tree_panel._items[hero["id"]].toolTip(0)
-    assert tip.startswith("Deleted by ") and tip.endswith(": redesign")
+    assert tip.startswith("Deleted by ") and tip.splitlines()[0].endswith(": redesign")
 
     # Restoring a task under it offers to bring Hero back too.
     model = next(
