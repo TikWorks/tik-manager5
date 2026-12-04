@@ -121,6 +121,9 @@ def test_run_relay_serve_runs_a_relay(tmp_path):
     )
     try:
         first = proc.stdout.readline().strip()
+        if not first:  # it exited: say why instead of an empty assertion
+            proc.wait(10)
+            raise AssertionError(proc.stderr.read())
         assert first.startswith("Tik relay listening on http://127.0.0.1:"), first
         url = first.rsplit(" ", 1)[-1]
         from tik_relay.server import RelayDb

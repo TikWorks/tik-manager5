@@ -8,6 +8,7 @@ import os
 import pytest
 
 from tik_manager5.engine import Engine, actor_for
+from tik_manager5.engine.protect import unprotect
 from tik_manager5.store.memory import MemoryStore
 
 from .conftest import ANIL, ARDA, FakeSceneHandler
@@ -157,7 +158,9 @@ def test_make_available_reads_the_studio_file_once(world, monkeypatch):
     (result,) = anil.make_available([published.id])
     assert result.outcome == "already"
     assert str(origin) not in hashed
-    # Replaced at the studio since: hashed again and refused, the copy here kept.
+    # Replaced at the studio since: hashed again and refused, the copy here kept. The
+    # published file is read-only (publish.write_protect): only root writes it as it is.
+    unprotect(origin)
     origin.write_bytes(b"swapped")
     os.utime(origin, ns=(5, 5))
     (result,) = anil.make_available([published.id])

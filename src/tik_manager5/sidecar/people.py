@@ -257,7 +257,7 @@ def _deactivate(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 
 # Roles and grants (TM5-124) ----------------------------------------------------------------
 #: Hub actions that follow TM4's owner rules: the action depends on the record.
-_OWNER_ACTIONS = ("delete", "restore", "rename", "note")
+_OWNER_ACTIONS = ("delete", "restore", "rename", "note", "purge")
 
 
 def _action_for(engine, action: str, target_id: str | None) -> str:
@@ -269,6 +269,10 @@ def _action_for(engine, action: str, target_id: str | None) -> str:
     target = engine.index.find(target_id)
     if target is None:
         return "read"
+    if action == "purge":
+        from tik_manager5.engine.purge import purge_action
+
+        return purge_action(engine.index, engine.principal, target)
     if action in ("delete", "restore"):
         if target.kind in ("grant", "principal"):
             return "create_grant"
