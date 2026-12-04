@@ -358,7 +358,7 @@ Options:
 
 ## `tik purge`
 
-List what is deleted (on its own, not under something deleted) with its files and sizes, then remove those files and record what went. Purged records can no longer be restored. Needs configure on the project.
+List what is deleted (on its own, not under something deleted) with its files and sizes, then remove those files and record what went. Purged records can no longer be restored. An owner purges anything; anyone else only their own work with nothing published from it. Records other versions still use are left alone unless --allow-used.
 
 Arguments:
 
@@ -371,6 +371,7 @@ Options:
 - `--older-than DAYS`: only deletes older than DAYS days
 - `--dry-run`: list, remove nothing
 - `--yes`: do not ask before removing
+- `--allow-used`: purge records other work or publish versions still use (breaks their scenes)
 - `--user USER`: principal id to write as (default: $TIK_USER or login)
 
 ## `tik omit`

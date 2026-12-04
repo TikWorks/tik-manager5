@@ -1231,9 +1231,22 @@ Result: `Record | null`
 
 ## purge
 
+### `purge.delete_permanently`
+
+Delete (keeping the reason) and purge these records at once: their files leave the disk and they can no longer be restored. Refused while other versions use them unless allow_used.
+
+Params:
+
+- `handle` (string, required): A handle returned by project.open.
+- `record_ids` (array, required)
+- `reason` (string, optional, default `""`)
+- `allow_used` (boolean, optional, default `false`)
+
+Result: `PurgeResult`
+
 ### `purge.plan`
 
-What purging would remove from disk: each record deleted on its own, deleted more than older_than_days ago, with its files and sizes (a dry run). Needs configure.
+What purging would remove from disk: each record deleted on its own, deleted more than older_than_days ago, with its files, sizes, who still uses it and which is LIVE (a dry run). An owner sees everything; anyone else only their own unpublished work.
 
 Params:
 
@@ -1243,15 +1256,27 @@ Params:
 
 Result: `{items: PurgeItem[], size: number}`
 
+### `purge.preview`
+
+What Delete Permanently would remove for these works, work versions or publish versions, deleted or not: files and sizes, who still uses them (used_by) and which publish version is LIVE (live). Writes nothing. Refused when the person may not purge one of them (their own unpublished work, else an owner's).
+
+Params:
+
+- `handle` (string, required): A handle returned by project.open.
+- `record_ids` (array, required)
+
+Result: `{items: PurgeItem[], size: number}`
+
 ### `purge.run`
 
-Remove the files of these deleted records from disk and record what went (a purged annotation with each file's sha256 and size). They can no longer be restored. Needs configure.
+Remove the files of these deleted records from disk and record what went (a purged annotation with each file's sha256 and size). They can no longer be restored. Items other versions still use are left alone (blocked) unless allow_used.
 
 Params:
 
 - `handle` (string, required): A handle returned by project.open.
 - `record_ids` (array, required)
 - `older_than_days` (number, optional, default `null`, may be null)
+- `allow_used` (boolean, optional, default `false`): Purge items other versions still use (they are blocked otherwise).
 
 Result: `PurgeResult`
 

@@ -578,8 +578,10 @@ publishes, a work version something was published from, and other people's work 
 
 #### `purge.plan`
 `{handle, under_id?: Id | null, older_than_days?: number | null}` → `{items: PurgeItem[],
-size}`, a dry run. Needs `configure`. One item per record deleted on its own (nothing above
-it deleted, not purged yet), deleted more than `older_than_days` ago, oldest first:
+size}`, a dry run. One item per record deleted on its own (nothing above it deleted, not
+purged yet), deleted more than `older_than_days` ago, oldest first. An owner (`purge`:
+`delete_nonempty`) sees every item; anyone else sees only what they may purge themselves
+(`purge_own`: their own work version, or work, with nothing published from it):
 
 ```ts
 PurgeItem = {
@@ -587,17 +589,34 @@ PurgeItem = {
   deleted_by: string, deleted_at: string, reason: string,
   versions: number,                            // work and publish versions with files
   files: {path: string, size: number | null, sha256: string | null, folder: boolean}[],
-  size: number                                 // bytes, from the records' manifests
+  size: number,                                // bytes, from the records' manifests
+  action: "purge" | "purge_own",               // what purging it needs
+  // Work and publish versions outside the purge, not deleted, that still use its versions
+  // (their inputs, or an ingest recorded on a work version, TM5-175):
+  used_by: {id, kind, number, path, uses: string, current: boolean}[],
+  live: {number: string, others: number}[],    // its publish version that is LIVE now
+  deleted: boolean                             // false only in purge.preview
 }
 ```
 
 #### `purge.run`
-`{handle, record_ids: Id[], older_than_days?}` → `{purged: Id[], removed: PurgeFile[],
-missing: string[], freed: number}`. Removes the files `purge.plan` lists for these records
-(skipping any no longer deleted), prunes the emptied folders, and writes a `purged`
-annotation on each work and publish version (`{at, by, files: [{path, sha256, size}],
-missing}`) and on the deleted record at the top. A purged record can no longer be
-restored (-32602 saying when and by whom).
+`{handle, record_ids: Id[], older_than_days?, allow_used?: boolean = false}` →
+`{purged: Id[], removed: PurgeFile[], missing: string[], failed, freed: number, blocked:
+{record_id, path, used_by}[]}`. Removes the files `purge.plan` lists for these records
+(skipping any no longer deleted, or not the person's to purge), prunes the emptied folders,
+and writes a `purged` annotation on each work and publish version (`{at, by, files: [{path,
+sha256, size}], missing}`) and on the deleted record at the top. An item still used by
+other versions is left alone and listed in `blocked` unless `allow_used`. A purged record
+can no longer be restored (-32602 saying when and by whom).
+
+#### `purge.preview`, `purge.delete_permanently`
+Delete Permanently, for a big accidental save or publish. `purge.preview` `{handle,
+record_ids}` → `{items: PurgeItem[], size}` for works, work versions and publish versions
+deleted or not (a record under another one named is part of it), writing nothing; refused
+when the person may not purge one of them. `purge.delete_permanently` `{handle,
+record_ids, reason?, allow_used?}` → `PurgeResult`: deletes what is not deleted yet (the
+reason kept as with `*.delete`), then purges it. Refused before anything is written while
+other versions still use it, unless `allow_used`.
 
 #### `records.replace_thumbnail`, `records.thumbnails`
 `records.replace_thumbnail` `{handle, record_id, source_path, source?: "viewport" |

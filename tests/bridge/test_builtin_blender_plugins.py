@@ -446,7 +446,7 @@ def test_requests_from_the_hub_run_in_the_timer(bpy):
     assert errors == ["bpy said no"]
 
 
-def test_host_starts_the_timer_and_new_version_runs(bpy, monkeypatch, project):
+def test_host_starts_the_timer_and_new_version_runs(bpy, monkeypatch, project, tmp_path):
     session = Session(project["engine"], BlenderHandler())
     assert session.new_work(project["category"].id, "hero", "first").ok
     monkeypatch.setattr(launch.ATTACH, "started", None)
@@ -456,7 +456,7 @@ def test_host_starts_the_timer_and_new_version_runs(bpy, monkeypatch, project):
     monkeypatch.setattr(launch.HubAttach, "host", lambda self: started)
     assert launch.ATTACH.host() is started
     assert bpy.app.timers.is_registered(launch.pump)
-    BlenderHandler().save_as("/tmp/elsewhere.blend")
+    BlenderHandler().save_as(str(tmp_path / "elsewhere.blend"))  # a scene outside the project
     monkeypatch.setattr(launch.ATTACH, "show_hub", lambda: None)
     level, message = launch.report(lambda: launch.run_action("publish", "x"))
     assert level == "ERROR" and "not a Tik Manager work version" in message

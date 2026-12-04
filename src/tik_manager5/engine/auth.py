@@ -166,6 +166,9 @@ ACTIONS: dict[str, str] = {
     # Purging deleted files from disk (TM5-148): TM4's Purgatory, an admin's.
     "purge": "delete_nonempty",
     "annotate.purged": "delete_nonempty",
+    # Delete Permanently of your own work version or work while nothing was published
+    # from it (the same rule as ``delete_own``): a big accidental save is yours to clear.
+    "purge_own": "write_work_versions",
     # Omitting (a status annotation, TM5-147) a work or publish you made yourself; a lead
     # omits anyone's with ``review``.
     "omit_own": "write_work_versions",

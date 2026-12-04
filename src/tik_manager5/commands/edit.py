@@ -74,10 +74,12 @@ def register(subparsers) -> None:
 
     purge = subparsers.add_parser(
         "purge",
-        help="remove deleted records' files from disk (owners only; cannot be undone)",
+        help="remove deleted records' files from disk (cannot be undone)",
         description="List what is deleted (on its own, not under something deleted) with "
         "its files and sizes, then remove those files and record what went. Purged records "
-        "can no longer be restored. Needs configure on the project.",
+        "can no longer be restored. An owner purges anything; anyone else only their own "
+        "work with nothing published from it. Records other versions still use are left "
+        "alone unless --allow-used.",
     )
     add_project_arguments(purge)
     purge.add_argument("path", nargs="?", help="only under this subproject or task")
@@ -86,6 +88,11 @@ def register(subparsers) -> None:
     )
     purge.add_argument("--dry-run", action="store_true", help="list, remove nothing")
     purge.add_argument("--yes", action="store_true", help="do not ask before removing")
+    purge.add_argument(
+        "--allow-used",
+        action="store_true",
+        help="purge records other work or publish versions still use (breaks their scenes)",
+    )
     purge.add_argument("--user", help="principal id to write as (default: $TIK_USER or login)")
     purge.set_defaults(func=run_purge)
 
@@ -248,6 +255,8 @@ def run_purge(args: argparse.Namespace) -> int:
             f"{item.kind} {item.path}: {_count(len(item.files), 'file')}, {human(item.size)}, "
             f"deleted by {item.deleted_by} on {item.deleted_at[:10]}{why}"
         )
+        for user in item.used_by:
+            print(f"  still used by {user['path']} ({user['uses']})")
     total = sum(i.size for i in items)
     print(f"{_count(len(items), 'deleted record')}, {human(total)}")
     if args.dry_run:
@@ -260,11 +269,21 @@ def run_purge(args: argparse.Namespace) -> int:
             print("Nothing was removed.")
             return 1
     try:
-        result = purge(engine, [i.record_id for i in items], older_than_days=args.older_than)
+        result = purge(
+            engine,
+            [i.record_id for i in items],
+            older_than_days=args.older_than,
+            allow_used=args.allow_used,
+        )
     except (TikError, ValueError, OSError) as exc:
         raise CommandError(str(exc)) from None
     gone = f", {len(result.missing)} were already gone" if result.missing else ""
     print(f"Purged {_count(len(result.purged), 'record')}: {human(result.freed)} freed{gone}")
+    if result.blocked:
+        print(
+            f"{_count(len(result.blocked), 'record')} left alone: still used "
+            "(add --allow-used to purge anyway)"
+        )
     if result.failed:
         count = _count(len(result.failed), "file")
         print(f"{count} could not be removed; purge again, or remove by hand:")

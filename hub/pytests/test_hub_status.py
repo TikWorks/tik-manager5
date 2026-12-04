@@ -133,6 +133,10 @@ def test_the_chip_refresh_reads_the_studio_and_relay_but_not_settings(
     assert window.chips["studio"].text() == "No studio"
     # Another machine makes the studio: the next refresh shows it.
     made = window.api.raw("studio.init", folder=str(studio), name="AcmeStudio")
+    # The start-up update check (a 1.5 s timer) reads settings too: let it run first, or
+    # on a slow machine it lands inside the refresh recorded below.
+    qtbot.wait(1600)
+    window.settle()
     asked = []
     raw = window.api.raw
 

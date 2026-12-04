@@ -177,3 +177,83 @@ def test_purge_never_runs_a_plan_the_owner_has_not_seen(qtbot, window, project, 
     dialog.older_than.setValue(31)
     assert dialog.purge() is False
     assert runs == [] and plans[-1] == 31
+
+
+def _version_items(view):
+    return [view.item(i).data(ITEM_ROLE) for i in range(view.count())]
+
+
+def test_delete_permanently_a_work_version_frees_its_files(window, project, dialogs):
+    """A big accidental save: Delete Permanently from the version's menu shows the files
+    and sizes, wants the version typed, then the files leave the disk at once."""
+    root, info = project
+    window.open_project(str(root))
+    window.settle()
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    latest = _version_items(window.works_panel.versions)[0]
+    menu = _actions(window.build_version_menu(latest))
+    assert menu["Delete Permanently..."].isEnabled()
+    dialogs.answers = [{"reason": "saved a 40 GB cache"}]  # the name was not typed
+    menu["Delete Permanently..."].trigger()
+    window.settle()
+    asked = dialogs.seen[-1]
+    assert asked.windowTitle() == "Delete Permanently"
+    assert not asked.ok_button.isEnabled()
+    files = [f for item in asked.items for f in item["files"]]
+    assert files and all((root / f["path"]).exists() for f in files)
+    assert any("freed" in label.text() for label in asked.findChildren(QLabel))
+
+    dialogs.answers = [{"reason": "saved a 40 GB cache", "typed": latest["number_text"]}]
+    _actions(window.build_version_menu(latest))["Delete Permanently..."].trigger()
+    window.settle()
+    assert not any((root / f["path"]).exists() for f in files)
+    assert "permanently" in window.status_text.text()
+    assert latest["id"] not in [v["id"] for v in _version_items(window.works_panel.versions)]
+
+
+def test_delete_permanently_warns_about_live_and_downstream_use(window, project, dialogs):
+    """The hero model's LIVE publish version feeds the animation publish (TM5-175): the
+    dialog says so and only a ticked Delete anyway lets it go."""
+    from tik_manager5_hub.views.works_panel import WorksPanel
+
+    root, info = project
+    window.open_project(str(root))
+    window.settle()
+    window.reveal(
+        info["hero_model_category_id"], info["hero_model_work_id"], tab=WorksPanel.PUBLISH
+    )
+    window.settle()
+    live = next(v for v in _version_items(window.works_panel.versions) if v.get("is_live"))
+    dialogs.answers = [{"typed": live["number_text"]}]
+    _actions(window.build_version_menu(live))["Delete Permanently..."].trigger()
+    window.settle()
+    asked = dialogs.seen[-1]
+    texts = " ".join(label.text() for label in asked.findChildren(QLabel))
+    assert f"{live['number_text']} is the LIVE publish version" in texts
+    assert "Still used by 1 version" in texts and "anim" in texts
+    assert not asked.ok_button.isEnabled()  # Delete anyway is not ticked
+    (item,) = asked.items
+    files = [root / f["path"] for f in item["files"]]
+    assert all(f.exists() for f in files)
+
+    dialogs.answers = [{"typed": live["number_text"], "allow_used": True}]
+    _actions(window.build_version_menu(live))["Delete Permanently..."].trigger()
+    window.settle()
+    assert not any(f.exists() for f in files)
+
+
+def test_purge_deleted_files_leaves_used_items_unticked(window, project, dialogs, monkeypatch):
+    from tik_manager5_hub.views.purge_dialog import PurgeDialog
+
+    root, info = project
+    window.open_project(str(root))
+    window.settle()
+    hero = _node(window, "subproject", "Hero")
+    window.api.call("structure.delete", record_id=hero["id"])
+    monkeypatch.setattr(PurgeDialog, "exec", lambda self: 0)
+    dialog = window.purge_deleted()
+    (row,) = [e for e in dialog.items if e["record_id"] == hero["id"]]
+    assert row["used_by"]  # the shots' animation and layout use its model
+    top = dialog.list.topLevelItem(dialog.items.index(row))
+    assert top.checkState(0).name == "Unchecked" and top.text(4).endswith("versions")

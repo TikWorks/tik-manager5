@@ -211,6 +211,10 @@ class CacheIndex:
     def work_version_by_scene_path(self, rel_path: str) -> Record | None:
         return self.cache.work_version_by_scene_path(rel_path)
 
+    def annotation_targets(self, field: str) -> list[str]:
+        """The records that carry an annotation of ``field`` (an ``input.<id>`` ingest)."""
+        return sorted(self.cache.annotation_targets(field))
+
     def consumers_of(
         self, publish_version_id: str, *, include_deleted: bool = False
     ) -> list[Record]:
