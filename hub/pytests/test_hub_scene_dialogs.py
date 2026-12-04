@@ -46,7 +46,7 @@ def test_new_version_shows_only_the_increment_dialog(qtbot, maya_api, project, d
     dialogs.answers = [{"notes": "From the Maya menu"}]
     assert run_scene_dialog(maya_api, "increment", root) == 0
     shown = dialogs.seen[0]
-    assert shown.windowTitle() == "Increment Version"
+    assert shown.windowTitle() == "New Version"
     assert isinstance(shown.parentWidget(), SceneDialogs)
     assert _no_main_window()
     maya_api.open_project(root)

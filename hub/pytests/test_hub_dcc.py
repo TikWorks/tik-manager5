@@ -679,7 +679,8 @@ def test_save_new_work_picks_where_and_previews_the_path(maya_window, dialogs):
     assert "v001 of a new work, anim_Animation_pickers" in seen["start"]
     assert "File: anim_Animation_pickers_v001.ma" in seen["start"]
     # The path shows as the OS writes it: backslashes on Windows.
-    assert "In: " in seen["start"] and "/anim/Animation/maya/" in seen["start"].replace("\\", "/")
+    folder = seen["start"].replace("\u200b", "").replace("\\", "/")
+    assert "In: " in seen["start"] and "/anim/Animation/maya/" in folder
     assert f"{layout_task['name']}_{layout['name']}_pickers_v001.ma" in seen["moved"]
     work = window.works_panel.selected_work()
     assert work["parent_id"] == layout["id"]

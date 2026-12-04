@@ -136,10 +136,16 @@ def test_a_task_menu_and_dccs_without_a_profile(opened):
 
 
 def test_the_launch_menus_scan_for_dccs_once_per_setting(opened, monkeypatch):
-    from tik_manager5_hub import launching
+    from tik_manager5_hub import dccs, launching
 
     window, info = opened
     window.settle()
+    # Only the DCCs the test sets: a Nuke really installed here would stay in the menu.
+    monkeypatch.setattr(dccs.DccResolver, "installed", lambda self, dcc: [])
+    monkeypatch.setattr(dccs.DccResolver, "_on_path", lambda self, name: None)
+    for dcc in launching.KNOWN_DCCS:
+        monkeypatch.delenv(f"TIK_{dcc.upper()}_EXE", raising=False)
+    window._installed_dccs = None
     scans = []
     real = launching._scan_installed
     monkeypatch.setattr(launching, "_scan_installed", lambda c: scans.append(c) or real(c))
