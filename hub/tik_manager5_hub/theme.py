@@ -338,7 +338,6 @@ QTreeView::item:selected, QListView::item:selected {{ background: {accent_soft};
 
 QTableView {{ background: transparent; border: 1px solid {border}; border-radius: 2px;
              gridline-color: {border}; }}
-QTableView::item {{ padding: 0 6px; }}
 QHeaderView::section {{ background: {surface_alt}; color: {muted}; border: none;
                        border-bottom: 1px solid {border}; padding: 5px 8px;
                        font-size: 11px; font-weight: 600; }}

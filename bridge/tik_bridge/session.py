@@ -251,7 +251,17 @@ DCC_ONLY_ENV = (
     "QT_QPA_PLATFORM_PLUGIN_PATH",
     "QML2_IMPORT_PATH",
     "QML_IMPORT_PATH",
+    # Maya runs its Qt unscaled; the hub must follow the monitor's scale like any app.
+    "QT_ENABLE_HIGHDPI_SCALING",
 )
+
+
+def _platform_without_darkmode(value: str) -> str:
+    """``QT_QPA_PLATFORM`` without a ``darkmode`` option: Maya sets
+    ``windows:darkmode=0``, which keeps the hub's title bars white in the dark theme."""
+    name, _, options = value.partition(":")
+    kept = [opt for opt in options.split(",") if opt and not opt.startswith("darkmode")]
+    return name + (":" + ",".join(kept) if kept else "")
 
 
 def hub_environment(env: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
@@ -260,6 +270,13 @@ def hub_environment(env: Optional[Mapping[str, str]] = None) -> Dict[str, str]:
     clean = dict(os.environ if env is None else env)
     for name in DCC_ONLY_ENV:
         clean.pop(name, None)
+    platform = clean.get("QT_QPA_PLATFORM")
+    if platform and "darkmode" in platform:
+        stripped = _platform_without_darkmode(platform)
+        if stripped == "windows":
+            clean.pop("QT_QPA_PLATFORM")
+        else:
+            clean["QT_QPA_PLATFORM"] = stripped
     return clean
 
 
