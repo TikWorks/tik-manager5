@@ -401,7 +401,7 @@ def test_site_folder_for_nuke_path(tmp_path):
 # -- the launcher ----------------------------------------------------------------------------
 
 
-def test_new_version_from_the_menu(nuke, monkeypatch, project, hubs):
+def test_new_version_from_the_menu(nuke, monkeypatch, project, hubs, tmp_path):
     session = Session(project["engine"], NukeHandler())
     assert session.new_work(project["category"].id, "comp", "first").ok
     nuke.root_node.modified = True
@@ -418,7 +418,7 @@ def test_new_version_from_the_menu(nuke, monkeypatch, project, hubs):
     nuke.input_reply = None
     assert launch.run_action("publish") is None  # cancelled
     monkeypatch.setattr(launch.ATTACH, "show_hub", lambda: "hub")
-    NukeHandler().save_as("/tmp/elsewhere.nk")
+    NukeHandler().save_as(str(tmp_path / "elsewhere.nk"))  # a scene outside the project
     assert launch.run_action("publish") is None  # the warning only, no hub
     assert "not a Tik Manager work version" in nuke.messages[-1]
     assert launch._call_in_main(lambda: 7) == 7 and ("main",) in nuke.calls
