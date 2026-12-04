@@ -1788,13 +1788,15 @@ class Session:
 
     def validator_names(self, ctx=None) -> List[str]:
         """The scene validators a publish of the open work version runs, in order: the
-        category's ``validations`` when it lists them, else every validator enabled by
-        default here."""
+        category's ``validations`` when its definition lists validations or extracts (an
+        empty list means none run, as the publish's category workflow does), else every
+        validator enabled by default here (a category nobody defined, or one set to run
+        everything)."""
         ctx = ctx or self.context()
         if ctx is not None:
-            listed = self.engine.required_validations(ctx.work_version_id)
-            if listed:
-                return listed
+            definition = self.engine.category_definition(ctx.work_version_id)
+            if "validations" in definition or "extracts" in definition:
+                return [str(name) for name in definition.get("validations") or ()]
         runner = self._plugin_runner()
         registry = getattr(runner, "registry", None)
         if registry is None:
