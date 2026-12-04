@@ -450,11 +450,14 @@ def test_install_sh_is_posix_sh():
     assert subprocess.run(["sh", "-n", str(command)]).returncode == 0
 
 
-def sh_path(folder: Path) -> str:
-    """``folder`` as install.sh's sh spells it: itself on Linux and macOS, ``/c/...`` in
-    Git for Windows' sh."""
+def sh_path(folder: Path, env: dict[str, str]) -> str:
+    """``folder`` as install.sh's sh spells it under ``env``: itself on Linux and macOS,
+    ``/c/...`` in Git for Windows' sh (``/tmp/...`` there only when TMP is set)."""
     out = subprocess.run(
-        ["sh", "-c", 'cd "$1" && pwd', "sh", str(folder)], capture_output=True, text=True
+        ["sh", "-c", 'cd "$1" && pwd', "sh", str(folder)],
+        capture_output=True,
+        text=True,
+        env=env,
     )
     return out.stdout.strip()
 
@@ -479,12 +482,13 @@ def test_install_sh_writes_absolute_paths_for_a_relative_prefix(tmp_path):
         text=True,
     )
     assert result.returncode == 0, result.stderr
-    prefix = sh_path(tmp_path / "rel") + "/tik"
+    prefix = sh_path(tmp_path / "rel", env) + "/tik"
     wrapper = tmp_path / "rel" / "bin" / "tik"
     assert f'exec "{prefix}/bin/tik"' in wrapper.read_text()
     desktop = tmp_path / "home" / ".local/share/applications/tik-manager5-hub.desktop"
     assert f'Exec="{prefix}/bin/tik-hub"' in desktop.read_text()
-    elsewhere = subprocess.run([str(wrapper), "--version"], cwd=unpacked, env=env)
+    runner = ["sh"] if sys.platform == "win32" else []  # no #! on Windows
+    elsewhere = subprocess.run([*runner, str(wrapper), "--version"], cwd=unpacked, env=env)
     assert elsewhere.returncode == 0
 
     if sys.platform == "win32":

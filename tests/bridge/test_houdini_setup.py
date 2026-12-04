@@ -266,7 +266,7 @@ def test_new_version_from_the_shelf(hou, monkeypatch, project, hubs):
 def published(hou, project):
     """hero (Model) with v001 promoted, v002 live; each an Alembic and a USD."""
     engine = project["engine"]
-    hou.env["JOB"] = str(project["root"])
+    hou.env["JOB"] = Path(project["root"]).as_posix()  # as the startup sets it
     session = Session(engine, HoudiniHandler())
     made = session.new_work(project["category"].id, "hero", "model")
     assert made.ok, made.message
@@ -580,7 +580,7 @@ def test_element_menu_that_cannot_resolve_refreshes_at_most_once_per_window(
 def test_inventory_update_skips_versions_without_the_element(hou, project):
     # v001 has no USD; a USD loader on v002 still moves to v003 instead of being replaced.
     engine = project["engine"]
-    hou.env["JOB"] = str(project["root"])
+    hou.env["JOB"] = Path(project["root"]).as_posix()  # as the startup sets it
     session = Session(engine, HoudiniHandler())
     made = session.new_work(project["category"].id, "hero", "model")
     assert made.ok, made.message

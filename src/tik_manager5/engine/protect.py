@@ -57,8 +57,13 @@ def _entries(root: Path) -> list[tuple[Path, os.DirEntry | None]]:
 
 
 def _mode(path: Path, entry: os.DirEntry | None) -> int:
-    # Not a symlink (``_entries`` skips them), so lstat is stat.
-    return (entry.stat(follow_symlinks=False) if entry is not None else path.stat()).st_mode
+    # Not a symlink (``_entries`` skips them), so lstat is stat. On Windows the entry's
+    # attributes come from the folder listing, and NTFS updates a hard link's listing only
+    # when the change went through that link: a read-only attribute cleared through the
+    # LIVE link still reads read-only here, so the package stayed writable. Ask the file.
+    if entry is None or os.name == "nt":
+        return path.stat().st_mode
+    return entry.stat(follow_symlinks=False).st_mode
 
 
 def _protect_mode(target: Path, mode: int) -> bool:

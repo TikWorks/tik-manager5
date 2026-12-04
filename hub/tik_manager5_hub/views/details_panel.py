@@ -529,10 +529,14 @@ class DetailsPanel(QFrame):
             # Its own line: beside Reference and Import it would not fit a narrow panel.
             line = QHBoxLayout()
             count = len(element["pieces"])
-            pieces = QPushButton(f"Choose from its {count} piece{'s' if count != 1 else ''}...")
+            # Short: the panel can be 280 px wide, and Windows fonts run wider.
+            pieces = QPushButton(f"Pieces ({count})...")
             set_role(pieces, "small")
             pieces.setObjectName(f"pieces:{role}")
-            pieces.setToolTip("Bring in some of the bundle's pieces, each with its own ingestor")
+            pieces.setToolTip(
+                f"Choose from its {count} piece{'s' if count != 1 else ''}: bring in some of "
+                "the bundle's pieces, each with its own ingestor"
+            )
             pieces.setEnabled(not deleted)
             pieces.clicked.connect(lambda: self.bundle_requested.emit(version, element))
             line.addWidget(pieces)

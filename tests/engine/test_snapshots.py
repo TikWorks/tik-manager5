@@ -195,9 +195,14 @@ def test_copying_a_file_onto_itself_raises_and_keeps_its_bytes(tmp_path):
 
     source = tmp_path / "scene.ma"
     source.write_bytes(b"maya scene")
+    targets = [source]
     link = tmp_path / "linked.ma"
-    link.symlink_to(source)
-    for target in (source, link):
+    try:
+        link.symlink_to(source)
+        targets.append(link)
+    except OSError:  # Windows without the symlink privilege (Developer Mode off)
+        pass
+    for target in targets:
         with pytest.raises(shutil.SameFileError):
             copy_and_hash_file(source, target)
     assert source.read_bytes() == b"maya scene"
