@@ -62,7 +62,7 @@ KIND_WORDS = {
 
 
 def _section(text: str) -> QLabel:
-    label = QLabel(text.upper())
+    label = QLabel(text)
     set_role(label, "section")
     return label
 
@@ -199,7 +199,7 @@ class NewProjectDialog(_Dialog):
         inner = QVBoxLayout(card)
         inner.setContentsMargins(10, 6, 10, 6)
         inner.setSpacing(0)
-        inner.addWidget(_muted("PROJECT FOLDER"))
+        inner.addWidget(_muted("Project folder"))
         self.folder = QLabel("")
         self.folder.setWordWrap(True)
         self.folder.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -884,7 +884,8 @@ class ImportTM4Dialog(_Dialog):
                 words.append(f"{errors} problem{'s' if errors != 1 else ''} left out")
             if warnings:
                 words.append(f"{warnings} warning{'s' if warnings != 1 else ''}")
-            self.problems_title.setText(", ".join(words).upper())
+            text = ", ".join(words)
+            self.problems_title.setText(text[:1].upper() + text[1:])
             for problem in problems:
                 self.problem_rows.addLayout(self._problem_row(problem))
             self.problem_rows.addStretch(1)

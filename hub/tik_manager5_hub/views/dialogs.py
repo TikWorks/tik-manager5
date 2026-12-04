@@ -159,7 +159,7 @@ class FormDialog(QDialog):
     # -- fields --------------------------------------------------------------------------
 
     def _label(self, text: str) -> None:
-        label = QLabel(text.upper())
+        label = QLabel(text)
         set_role(label, "section")
         self.body.addSpacing(4)
         self.body.addWidget(label)

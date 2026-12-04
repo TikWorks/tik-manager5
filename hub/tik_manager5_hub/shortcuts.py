@@ -275,7 +275,7 @@ class ShortcutsDialog(QDialog):
         for command in COMMANDS:
             groups.setdefault(command.group, []).append(command)
         for group, commands in groups.items():
-            head = QTreeWidgetItem(self.tree, [group.upper(), ""])
+            head = QTreeWidgetItem(self.tree, [group, ""])
             head.setFirstColumnSpanned(True)
             font = head.font(0)
             font.setBold(True)

@@ -75,7 +75,7 @@ class StartPage(QWidget):
         more.addWidget(self.import_button, 1)
         layout.addLayout(more)
 
-        self.recent_title = QLabel("RECENT PROJECTS")
+        self.recent_title = QLabel("Recent projects")
         set_role(self.recent_title, "section")
         layout.addSpacing(8)
         layout.addWidget(self.recent_title)

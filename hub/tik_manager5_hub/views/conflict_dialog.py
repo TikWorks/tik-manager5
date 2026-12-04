@@ -67,7 +67,7 @@ class ConflictChoice(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
-        heading = QLabel(field_name(conflict["field"]).upper())
+        heading = QLabel(field_name(conflict["field"]))
         set_role(heading, "section")
         layout.addWidget(heading)
         if conflict.get("text"):

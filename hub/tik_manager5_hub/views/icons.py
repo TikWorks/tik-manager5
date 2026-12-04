@@ -37,7 +37,7 @@ _KINDS = {
     "shot": "shot",
 }
 
-_cache: dict[tuple[str, bool, int, float], QPixmap] = {}
+_cache: dict[tuple[str, bool, int, float, str], QPixmap] = {}
 
 
 def icon_kind(subproject_type: str | None) -> str:
@@ -46,12 +46,16 @@ def icon_kind(subproject_type: str | None) -> str:
 
 
 def subproject_pixmap(
-    subproject_type: str | None, size: int, deleted: bool = False, ratio: float = 1.0
+    subproject_type: str | None,
+    size: int,
+    deleted: bool = False,
+    ratio: float = 1.0,
+    color: str = "",
 ) -> QPixmap:
     """The icon for ``subproject_type`` at ``size`` logical pixels (``ratio`` is the screen's
-    device pixel ratio)."""
+    device pixel ratio), in ``color`` (the tree's one muted colour) or else TM4's colour."""
     kind = icon_kind(subproject_type)
-    key = (kind, deleted, size, ratio)
+    key = (kind, deleted, size, ratio, color)
     pixmap = _cache.get(key)
     if pixmap is None:
         pixels = max(1, round(size * ratio))
@@ -60,7 +64,7 @@ def subproject_pixmap(
         painter = QPainter(pixmap)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.scale(pixels / 32.0, pixels / 32.0)
-        color = QColor(ICON_COLORS[kind])
+        color = QColor(color or ICON_COLORS[kind])
         (_ghost if deleted else _DRAW[kind])(painter, color)
         painter.end()
         pixmap.setDevicePixelRatio(ratio)

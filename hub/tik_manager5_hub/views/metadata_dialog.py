@@ -227,7 +227,7 @@ class MetadataEditor(QWidget):
         set_role(self.empty, "muted")
         layout.addWidget(self.empty)
 
-        heading = QLabel("ADD A KEY")
+        heading = QLabel("Add a key")
         set_role(heading, "section")
         layout.addSpacing(4)
         layout.addWidget(heading)

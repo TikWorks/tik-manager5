@@ -92,11 +92,11 @@ class FirstRunCard(QFrame):
         )
 
         layout.addSpacing(4)
-        layout.addWidget(_heading("1. WHERE PROJECTS LIVE"))
+        layout.addWidget(_heading("Where projects live"))
         layout.addWidget(_muted("The folder Set Project lists, usually on the shared drive."))
         self.projects_root = self._folder_row(layout, projects_root, "projects_root")
 
-        layout.addWidget(_heading("2. STUDIO FOLDER (OPTIONAL)"))
+        layout.addWidget(_heading("Studio folder (optional)"))
         layout.addWidget(
             _muted(
                 "Settings, templates and plugins shared by every project: TM4's commons "
@@ -113,7 +113,7 @@ class FirstRunCard(QFrame):
         self.studio_folder.textChanged.connect(lambda _text: self._describe_timer.start())
         self._describe()
 
-        layout.addWidget(_heading("3. HOW PEOPLE ARE KNOWN"))
+        layout.addWidget(_heading("How people are known"))
         self.access = QButtonGroup(self)
         self.access_buttons: dict[str, QRadioButton] = {}
         for key, text, help_text in ACCESS_MODES:
@@ -124,7 +124,7 @@ class FirstRunCard(QFrame):
             layout.addWidget(button)
         self.access_buttons["shared"].setChecked(True)
 
-        layout.addWidget(_heading("APPLICATIONS FOUND"))
+        layout.addWidget(_heading("Applications found"))
         found = found_dccs or []
         text = (
             ", ".join(f"{name} ({os.path.basename(path)})" for name, path in found)

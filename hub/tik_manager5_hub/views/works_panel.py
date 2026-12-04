@@ -66,27 +66,42 @@ def _rounded(painter: QPainter, rect: QRect, radius: float, color: QColor) -> No
     painter.fillPath(path, color)
 
 
-def _badge(painter: QPainter, x: int, y: int, text: str, fg: str, bg: str, font: QFont) -> int:
-    """Draw a small pill at (x, y) (its vertical centre); return its right edge."""
-    painter.setFont(font)
-    width = painter.fontMetrics().horizontalAdvance(text) + 12
-    rect = QRect(x, y - 9, width, 18)
-    _rounded(painter, rect, 4, QColor(bg))
+#: Corners: square-ish, as a tool's, never a web card's.
+RADIUS = 2
+
+
+def _badge(painter: QPainter, x: int, y: int, text: str, fg: str, font: QFont) -> int:
+    """Draw ``text`` in its colour at (x, y) (its vertical centre), a word and not a pill;
+    return its right edge."""
+    painter.setFont(resized(font, 1))
+    width = painter.fontMetrics().horizontalAdvance(text)
     painter.setPen(QColor(fg))
-    painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
-    return rect.right()
+    painter.drawText(QRect(x, y - 9, width, 18), Qt.AlignmentFlag.AlignVCenter, text)
+    return x + width
 
 
 class _RowDelegate(QStyledItemDelegate):
+    #: The list shows publishes (the Publish tab): the selection is cyan, not orange.
+    publish = False
+
     def _background(self, painter: QPainter, option: QStyleOptionViewItem, index) -> None:
         palette = theme.current()
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
-        rect = option.rect.adjusted(0, 2, -2, -2)
         if selected:
-            _rounded(painter, rect, 8, QColor(palette.accent_soft))
+            # A flat fill and a 2px edge in the mode's colour: orange for works, cyan for
+            # publishes, so the mode shows in the selection itself.
+            soft, edge = (
+                (palette.contrast_soft, palette.contrast)
+                if self.publish
+                else (palette.accent_soft, palette.accent)
+            )
+            painter.fillRect(option.rect, QColor(soft))
+            painter.fillRect(
+                QRect(option.rect.left(), option.rect.top(), 2, option.rect.height()), QColor(edge)
+            )
         elif hovered:
-            _rounded(painter, rect, 8, QColor(palette.hover))
+            painter.fillRect(option.rect, QColor(palette.hover))
 
     def _font(self, option, delta: int = 0, bold: bool = False) -> QFont:
         return resized(option.font, delta, bold)
@@ -103,7 +118,7 @@ class _WorkDelegate(_RowDelegate):
     """
 
     def sizeHint(self, option, index) -> QSize:  # noqa: N802
-        return QSize(200, 38)
+        return QSize(200, 32)
 
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index) -> None:
         work: dict[str, Any] = index.data(ITEM_ROLE) or {}
@@ -116,16 +131,16 @@ class _WorkDelegate(_RowDelegate):
         omitted = work.get("status") == "omitted" or bool(work.get("publish_omitted"))
         deleted = bool(work.get("deleted")) or omitted
         published = work_published(work)
-        tile = QRect(rect.left() + 8, mid - 13, 28, 26)
+        tile = QRect(rect.left() + 8, mid - 11, 26, 22)
         if not published:
             path = QPainterPath()
-            path.addRoundedRect(tile.adjusted(1, 1, -1, -1), 6, 6)
+            path.addRoundedRect(tile.adjusted(1, 1, -1, -1), RADIUS, RADIUS)
             painter.setPen(QPen(QColor(palette.stale), 1.2))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawPath(path)
             painter.setPen(QColor(palette.muted))
         else:
-            _rounded(painter, tile, 6, QColor(palette.contrast_soft))
+            _rounded(painter, tile, RADIUS, QColor(palette.contrast_soft))
             painter.setPen(QColor(palette.contrast))
         painter.setFont(self._font(option, -2, bold=True))
         painter.drawText(tile, Qt.AlignmentFlag.AlignCenter, dcc_badge(work.get("dcc")))
@@ -140,8 +155,7 @@ class _WorkDelegate(_RowDelegate):
         if count:
             text = str(count)
             width = max(metrics.horizontalAdvance(text) + 12, 22)
-            pill = QRect(end - width, mid - 9, width, 18)
-            _rounded(painter, pill, 9, QColor(palette.hover))
+            pill = QRect(end - width + 6, mid - 9, width - 6, 18)
             painter.setPen(QColor(palette.muted))
             painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, text)
             end = pill.left() - 8
@@ -220,14 +234,14 @@ class _VersionDelegate(_RowDelegate):
                     Qt.AspectRatioMode.KeepAspectRatio,
                     Qt.TransformationMode.SmoothTransformation,
                 )
-        _rounded(painter, thumb_rect, 6, QColor(palette.thumb))
+        _rounded(painter, thumb_rect, RADIUS, QColor(palette.thumb))
         if pixmap is not None:
             # Letterboxed, never cropped (TM5-151): the whole image, in the middle.
             size = pixmap.deviceIndependentSize().toSize()
             target = QRect(0, 0, size.width(), size.height())
             target.moveCenter(thumb_rect.center())
             path = QPainterPath()
-            path.addRoundedRect(thumb_rect, 6, 6)
+            path.addRoundedRect(thumb_rect, RADIUS, RADIUS)
             painter.setClipPath(path)
             painter.drawPixmap(target, pixmap)
             painter.setClipping(False)
@@ -257,7 +271,7 @@ class _VersionDelegate(_RowDelegate):
         record = version.get("record") or {}
         body = record.get("body") or {}
         deleted = bool(version.get("deleted"))
-        title_font = self._font(option, 2, bold=True)
+        title_font = self._font(option, 0, bold=True)
         title_font.setStrikeOut(deleted)
         painter.setFont(title_font)
         painter.setPen(QColor(palette.muted if deleted else palette.text))
@@ -266,8 +280,8 @@ class _VersionDelegate(_RowDelegate):
         bx = x + painter.fontMetrics().horizontalAdvance(title) + 8
         small = self._font(option, -2, bold=True)
         cy = rect.top() + 18
-        for text, fg, bg in version.get("badges", []):
-            bx = _badge(painter, bx, cy, text, palette[fg], palette[bg], small) + 6
+        for text, fg, _bg in version.get("badges", []):
+            bx = _badge(painter, bx, cy, text, palette[fg], small) + 8
         for who in version.get("open_by_names", []):
             painter.setBrush(QColor(palette.live))
             painter.setPen(Qt.PenStyle.NoPen)
@@ -418,22 +432,20 @@ class WorksPanel(QFrame):
         self.tab_group.idClicked.connect(self._on_tab)
         layout.addLayout(tabs)
 
-        # Publish mode says so in a band (the Works tab has none): an artist who missed
-        # the tab must not read "no works here" from a list that only shows publishes.
+        # Publish mode says what it hides, in one cyan line (the Works tab has none): an
+        # artist who missed the tab must not read "no works here" from a list that only
+        # shows publishes. Nothing is said when nothing is hidden.
         self.publish_bar = QFrame()
         set_role(self.publish_bar, "publish-mode")
         bar = QHBoxLayout(self.publish_bar)
-        bar.setContentsMargins(10, 6, 6, 6)
+        bar.setContentsMargins(0, 2, 0, 2)
         bar.setSpacing(10)
-        tag = QLabel("PUBLISH MODE")
-        set_role(tag, "publish-mode-tag")
-        bar.addWidget(tag)
         self.publish_text = QLabel("")
         self.publish_text.setWordWrap(True)
         set_role(self.publish_text, "publish-mode")
         bar.addWidget(self.publish_text, 1)
         self.show_works_button = QPushButton("Show works")
-        set_role(self.show_works_button, "small")
+        set_role(self.show_works_button, "link")
         self.show_works_button.setToolTip("Back to the Works tab: every work and its versions")
         self.show_works_button.clicked.connect(lambda: self.set_tab(self.WORKS))
         bar.addWidget(self.show_works_button)
@@ -476,13 +488,13 @@ class WorksPanel(QFrame):
         columns.setContentsMargins(0, 4, 0, 0)
         columns.setSpacing(12)
         left = QVBoxLayout()
-        self.works_title = QLabel("WORKS")
+        self.works_title = QLabel("Works")
         set_role(self.works_title, "section")
         left.addWidget(self.works_title)
         self.works = _list(_WorkDelegate())
         left.addWidget(self.works, 1)
         right = QVBoxLayout()
-        self.versions_title = QLabel("VERSIONS")
+        self.versions_title = QLabel("Versions")
         set_role(self.versions_title, "section")
         right.addWidget(self.versions_title)
         self.version_filter = FilterBar("Filter versions", "Number (v012), notes or author.")
@@ -553,6 +565,8 @@ class WorksPanel(QFrame):
 
     def set_tab(self, tab: int, emit: bool = True) -> None:
         self.tab_buttons[tab].setChecked(True)
+        for view in (self.works, self.versions):
+            view.itemDelegate().publish = tab == self.PUBLISH
         self._show_titles()
         self._show_mode()
         if emit:
@@ -576,22 +590,15 @@ class WorksPanel(QFrame):
         works, published = self._counts or (0, 0)
         hidden = works - published
         if self._counts is None or not works:
-            text = "Showing publishes, not works."
+            text = ""
         elif not published:
-            text = "Nothing is published here yet. " + (
-                "The work here is on the Works tab."
-                if works == 1
-                else f"The {_works(works)} here are on the Works tab."
-            )
+            text = "Nothing published here yet."
         elif hidden:
-            text = (
-                f"Showing only works that have a publish ({published} of {works}). "
-                f"{_works(hidden, 'more')} {'has' if hidden == 1 else 'have'} no publish yet."
-            )
+            text = f"{_works(hidden)} without a publish {'is' if hidden == 1 else 'are'} hidden."
         else:
-            text = f"Showing the publishes of all {_works(works)}."
+            text = ""
         self.publish_text.setText(text)
-        self.show_works_button.setText("Show works" if works < 2 else f"Show all {_works(works)}")
+        self.publish_bar.setVisible(bool(text))
 
     def _on_tab(self, tab: int) -> None:
         self.set_tab(tab)
@@ -709,14 +716,14 @@ class WorksPanel(QFrame):
         for label, name, filtered, shown, total in (
             (
                 self.works_title,
-                "WORKS" if works else "PUBLISHED WORKS",
+                "Works" if works else "Published works",
                 self.works_filtered(),
                 self.works.count(),
                 len(self._all_works),
             ),
             (
                 self.versions_title,
-                "VERSIONS" if works else "PUBLISH VERSIONS",
+                "Versions" if works else "Publish versions",
                 self.version_filter.is_active(),
                 self.versions.count(),
                 len(self._all_versions),

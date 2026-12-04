@@ -1934,7 +1934,7 @@ class DccActions:
         lay = QVBoxLayout(card)
         lay.setContentsMargins(10, 6, 10, 6)
         lay.setSpacing(2)
-        heading = QLabel("WRITES")
+        heading = QLabel("Writes")
         set_role(heading, "section")
         lay.addWidget(heading)
         text = QLabel("")

@@ -149,7 +149,7 @@ def open_by_names(people: list[dict[str, Any]]) -> str:
 
 
 def version_meta(record: dict[str, Any], dcc: str | None = None) -> str:
-    """``anil · 21:49 · .ma 2025``."""
+    """``anil    21:49    .ma 2025``: spaced, no separators."""
     body = record.get("body") or {}
     author = str(body.get("author") or record.get("created_by") or "")
     parts = [author_name(author)]
@@ -160,4 +160,4 @@ def version_meta(record: dict[str, Any], dcc: str | None = None) -> str:
         fmt = display_name(dcc)
     tail = " ".join(p for p in (fmt, version) if p)
     parts.append(tail)
-    return "  ·  ".join(p for p in parts if p)
+    return "    ".join(p for p in parts if p)

@@ -151,7 +151,7 @@ def _message(exc: BaseException) -> str:
 
 
 def _section(text: str) -> QLabel:
-    label = QLabel(text.upper())
+    label = QLabel(text)
     set_role(label, "section")
     return label
 
@@ -360,8 +360,8 @@ class TrackerPage(_Page):
         label = self.label(name)
         link = self.links.get(name)
         self.help.setText(text["help"])
-        self.server_title.setText(f"{label} server".upper())
-        self.project_title.setText(f"{label} project".upper())
+        self.server_title.setText(f"{label} server")
+        self.project_title.setText(f"{label} project")
         self.server.setPlaceholderText(text["server"])
         self.server.setText(link["url"] if link else "")
         self.push.setText(text["post"])
@@ -1031,7 +1031,7 @@ class SyncDialog(QDialog):
         self.changes.addTopLevelItems(items)
 
     def _group(self, text: str) -> QTreeWidgetItem:
-        item = QTreeWidgetItem(["", text.upper(), ""])
+        item = QTreeWidgetItem(["", text, ""])
         item.setFlags(Qt.ItemFlag.ItemIsEnabled)
         font = item.font(1)
         font.setBold(True)

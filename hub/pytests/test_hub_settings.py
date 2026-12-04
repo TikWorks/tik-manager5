@@ -309,7 +309,7 @@ def test_viewers_open_published_files(qtbot, window, monkeypatch, tmp_path):
 def test_settings_button_opens_the_window(qtbot, window, monkeypatch):
     seen = []
     monkeypatch.setattr(SettingsDialog, "exec", lambda self: seen.append(self) or 0)
-    window.settings_button.click()
+    window.settings_action.trigger()
     assert seen and seen[0].current_page() == "user/general"
 
 

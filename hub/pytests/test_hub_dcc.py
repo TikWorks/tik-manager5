@@ -857,7 +857,7 @@ def test_live_updates_read_the_tree_and_the_dcc_off_the_window_thread(maya_windo
         window.api.call, window.api.raw = real_call, real_raw
     assert threads["project.tree"] is not threading.main_thread()
     assert threads["dcc.state"] is not threading.main_thread()
-    assert window.status_text.text() != "Refreshing..." and window.refresh_button.isEnabled()
+    assert window.status_text.text() != "Refreshing..." and window.refresh_action.isEnabled()
 
 
 def test_work_version_menu_puts_import_reference_under_for_testing(maya_window):

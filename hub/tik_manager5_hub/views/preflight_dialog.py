@@ -126,7 +126,7 @@ class PreflightDialog(QDialog):
         title = TITLES.get(key, key)
         if finding.get("blocking"):
             title += " · blocks"
-        heading = QLabel(title.upper())
+        heading = QLabel(title)
         set_role(heading, "section")
         text.addWidget(heading)
         message = QLabel(str(finding.get("message", "")))

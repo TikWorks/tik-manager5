@@ -190,8 +190,7 @@ class LocalWorkActions:
         )
         set_role(self.local_files_button, "ghost")
         self.local_files_button.clicked.connect(self.show_local_files)
-        header = self.settings_button.parentWidget().layout()
-        header.insertWidget(header.indexOf(self.settings_button), self.local_files_button)
+        self.corner_layout.insertWidget(0, self.local_files_button)
         self.local_files_button.hide()
         tree_menu = self.tree_panel.build_menu
 
