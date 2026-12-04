@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 
 from tik_bridge.handlers.maya import MayaHandler
 from tik_bridge.session import (
@@ -30,7 +31,7 @@ from tik_bridge.session import (
 
 __all__ = ["attach_on_start", "host", "show_hub", "show_panel", "run_action"]
 
-_STATE = {"host": None, "hub": None, "dialog": None, "callbacks": []}
+_STATE = {"host": None, "hub": None, "hub_started_at": None, "dialog": None, "callbacks": []}
 
 
 def _tell(message: str, title: str = "Tik Manager") -> None:
@@ -139,6 +140,7 @@ def _launch(args, env) -> None:
 
     # Never waits on Maya's main thread for the hub to start (it froze Maya ~0.8 s).
     _STATE["hub"] = spawn_hub(args, env, on_failure=_start_failed)
+    _STATE["hub_started_at"] = time.monotonic()
 
 
 def show_hub():
@@ -146,8 +148,11 @@ def show_hub():
     started = host()
     if started is None:
         return None
-    from tik_bridge.hub_attach import hub_heard, launch_focus
+    from tik_bridge.hub_attach import hub_heard, hub_starting, launch_focus
 
+    if hub_starting(_STATE["hub"], _STATE["hub_started_at"], started):  # a double click
+        _flash("Opening Tik Manager...")
+        return None
     gone = getattr(started, "hub_gone", lambda: False)()  # it said it closed: no wait
     if not gone and (_hub_running() or started.hub_attached()):  # one hub per Maya
         if hub_heard(started, started.request_raise()):

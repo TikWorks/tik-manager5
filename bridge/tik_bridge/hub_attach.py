@@ -66,6 +66,23 @@ def main_window_handle(handler) -> Optional[int]:
 CONFIRM_SECONDS = 0.5
 
 
+#: A hub started less than this long ago that has not attached yet is still starting: a
+#: second click meanwhile (a double click) only says so instead of starting another hub.
+STARTING_SECONDS = 15.0
+
+
+def hub_starting(process: Any, started_at: Optional[float], host: Any) -> bool:
+    """``process``, the hub this DCC started at ``started_at`` (``time.monotonic``), is
+    still coming up: running, recent, and neither attached nor said closed yet."""
+    if process is None or started_at is None or process.poll() is not None:
+        return False
+    if time.monotonic() - started_at >= STARTING_SECONDS:
+        return False
+    if getattr(host, "hub_gone", lambda: False)():
+        return False
+    return not host.hub_attached()
+
+
 def hub_heard(host: Any, seq: int, most: float = CONFIRM_SECONDS, step: float = 0.02) -> bool:
     """Whether a live hub took the raise ``seq``. A hub that has just closed still looks
     attached: its long poll stays held in the sidecar until it times out, and its process
@@ -129,6 +146,7 @@ class HubAttach:
         self.find_window_late = find_window_late
         self.started = None
         self.hub = None
+        self.hub_started_at: Optional[float] = None
         self.dialog = None
         # project root -> its Engine, opened (a full read of the project) once per DCC
         # session; each action's ``refresh`` catches it up with other machines' writes
@@ -208,6 +226,7 @@ class HubAttach:
 
     def _launch(self, args, env) -> None:
         self.hub = _session.spawn_hub(args, env, on_failure=self._start_failed)
+        self.hub_started_at = time.monotonic()
 
     def dialog_running(self) -> bool:
         return self.dialog is not None and self.dialog.poll() is None
@@ -224,6 +243,9 @@ class HubAttach:
         """The Tik Manager button: open the hub attached to this DCC, or raise it."""
         started = self.host()
         if started is None:
+            return None
+        if hub_starting(self.hub, self.hub_started_at, started):  # a double click
+            self.flash("Opening Tik Manager...")
             return None
         gone = getattr(started, "hub_gone", lambda: False)()  # it said it closed: no wait
         if not gone and (self.hub_running() or started.hub_attached()):  # one hub per DCC
