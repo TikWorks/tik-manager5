@@ -126,6 +126,24 @@ def test_the_category_decides_which_checks_run(session, project):
     assert [c["plugin"] for c in one.checks] == ["no_todo"]
 
 
+def test_a_category_with_no_validations_runs_no_checks(session, project):
+    # TM4's Temp: no validations, only the scene. An empty list is not "everything".
+    project["engine"].set_setting(
+        "categories", "Animation", {"type": "shot", "validations": [], "extracts": ["source"]}
+    )
+    assert session.validator_names() == []
+    result = session.validate()
+    assert result.ok and result.checks == []
+    assert session.publish_plan()["validations"] == []
+
+
+def test_a_category_with_only_extracts_runs_no_checks(session, project):
+    project["engine"].set_setting(
+        "categories", "Animation", {"type": "shot", "extracts": ["source"]}
+    )
+    assert session.validator_names() == []
+
+
 def test_a_check_that_crashes_reads_as_failed(session, project):
     _write(
         project["root"] / ".tik" / "plugins" / "maya" / "boom.py",
