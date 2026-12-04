@@ -227,6 +227,9 @@ class HubAttach:
     def _launch(self, args, env) -> None:
         self.hub = _session.spawn_hub(args, env, on_failure=self._start_failed)
         self.hub_started_at = time.monotonic()
+        spawned = getattr(self.started, "hub_spawned", None)
+        if spawned is not None:
+            spawned()
 
     def dialog_running(self) -> bool:
         return self.dialog is not None and self.dialog.poll() is None

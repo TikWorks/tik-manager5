@@ -634,8 +634,11 @@ def test_a_double_click_opens_one_hub(host, handler, monkeypatch):
     maya_launch.show_hub()
     assert len(launched) == 2
 
-    # Once that hub says it closed, the next click starts a new one at once.
+    # Once that hub says it closed, the next click starts a new one at once...
     _client(host).call("dcc.hub_closed")
+    maya_launch.show_hub()
+    assert len(launched) == 3
+    # ...and a double click right after that still opens only one.
     maya_launch.show_hub()
     assert len(launched) == 3
 

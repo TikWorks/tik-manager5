@@ -141,6 +141,9 @@ def _launch(args, env) -> None:
     # Never waits on Maya's main thread for the hub to start (it froze Maya ~0.8 s).
     _STATE["hub"] = spawn_hub(args, env, on_failure=_start_failed)
     _STATE["hub_started_at"] = time.monotonic()
+    spawned = getattr(host(), "hub_spawned", None)  # started: show_hub asked it first
+    if spawned is not None:
+        spawned()
 
 
 def show_hub():

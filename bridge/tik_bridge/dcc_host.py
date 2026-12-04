@@ -338,6 +338,12 @@ class DccHost:
             self._hub_gen += 1
             self._said_closed = True
 
+    def hub_spawned(self) -> None:
+        """This DCC just started a hub: a "closed" said before is the previous hub's, and
+        must not make the new one, still starting, look gone (a double click)."""
+        with self._changed:
+            self._said_closed = False
+
     def hub_gone(self) -> bool:
         """The last hub said it closed and none has waited since: the Tik Manager button
         starts a new one at once (its process may still be exiting)."""
