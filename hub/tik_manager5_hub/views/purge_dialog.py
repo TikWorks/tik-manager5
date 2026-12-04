@@ -97,35 +97,8 @@ class DeletePermanentlyDialog(FormDialog):
             self.refusal = exc.message
             return False
         self.items = found["items"]
-        size = sum(i.get("size") or 0 for i in self.items)
-        files = [f for i in self.items for f in i.get("files") or []]
-        listing = QTreeWidget()
-        listing.setColumnCount(2)
-        listing.setHeaderLabels(["Files", "Size"])
-        listing.setColumnWidth(0, 400)
-        listing.setMinimumHeight(140)
-        for entry in self.items:
-            top = QTreeWidgetItem(
-                [
-                    f"{entry['path']}  ({entry['kind'].replace('_', ' ')})",
-                    human_size(entry.get("size") or 0),
-                ]
-            )
-            for f in entry.get("files") or []:
-                name = f["path"] + ("/" if f.get("folder") else "")
-                top.addChild(QTreeWidgetItem([name, human_size(f.get("size") or 0)]))
-            listing.addTopLevelItem(top)
-            top.setExpanded(len(self.items) == 1)
-        self.add_widget(listing)
-        summary = QLabel(
-            f"{_count(len(files), 'file')}, {human_size(size)} freed. The record stays and "
-            "says what was removed, with each file's hash; it can no longer be restored."
-            if files
-            else "Its files are already gone from disk. It will be deleted and cannot be restored."
-        )
-        summary.setWordWrap(True)
-        set_role(summary, "muted")
-        self.add_widget(summary)
+        # The warnings first, where they cannot be missed; then the files (the list
+        # scrolls itself) and what goes.
         for entry in self.items:
             for live in entry.get("live") or []:
                 after = (
@@ -149,6 +122,42 @@ class DeletePermanentlyDialog(FormDialog):
                     used_text(used) + "\nTheir scenes will no longer find these files.",
                 )
             )
+        size = sum(i.get("size") or 0 for i in self.items)
+        files = [f for i in self.items for f in i.get("files") or []]
+        listing = QTreeWidget()
+        listing.setColumnCount(2)
+        listing.setHeaderLabels(["Files", "Size"])
+        listing.setColumnWidth(0, 400)
+        # Long paths keep their file names: the middle is elided, the path is the tooltip.
+        listing.setMinimumHeight(90)
+        listing.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        for entry in self.items:
+            top = QTreeWidgetItem(
+                [
+                    f"{entry['path']}  ({entry['kind'].replace('_', ' ')})",
+                    human_size(entry.get("size") or 0),
+                ]
+            )
+            top.setToolTip(0, entry["path"])
+            for f in entry.get("files") or []:
+                name = f["path"] + ("/" if f.get("folder") else "")
+                row = QTreeWidgetItem([name, human_size(f.get("size") or 0)])
+                row.setToolTip(0, name)
+                top.addChild(row)
+            listing.addTopLevelItem(top)
+            top.setExpanded(len(self.items) == 1)
+        self.add_widget(listing)
+        self.listing = listing
+        summary = QLabel(
+            f"{_count(len(files), 'file')}, {human_size(size)} freed. The record stays and "
+            "says what was removed, with each file's hash; it can no longer be restored."
+            if files
+            else "Its files are already gone from disk. It will be deleted and cannot be restored."
+        )
+        summary.setWordWrap(True)
+        set_role(summary, "muted")
+        self.add_widget(summary)
+        if used:
             self.add_check("allow_used", "Delete anyway: I know these versions lose these files")
         if any(not i.get("deleted") for i in self.items):
             self.add_text("reason", "Why", "", "Optional, kept with the delete")
@@ -156,6 +165,9 @@ class DeletePermanentlyDialog(FormDialog):
         self.validate = self._problem
         self.apply = self._run
         self.recheck()
+        # Only the file list gives way on a short screen: wrapped warnings never overlap.
+        natural = self.sizeHint().height()
+        self.setMinimumHeight(natural - max(0, listing.sizeHint().height() - 90))
         return True
 
     def _problem(self, _dialog=None) -> str:

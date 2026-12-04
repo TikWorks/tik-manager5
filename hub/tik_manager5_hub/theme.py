@@ -365,6 +365,9 @@ QMenu::separator {{ height: 1px; background: {border}; margin: 4px 6px; }}
 QCheckBox::indicator {{ width: 16px; height: 16px; border: 1px solid {border};
                        border-radius: 4px; background: {surface_alt}; }}
 QCheckBox::indicator:checked {{ background: {accent}; border-color: {accent}; }}
+QTreeView::indicator {{ width: 14px; height: 14px; border: 1px solid {muted};
+                     border-radius: 3px; background: {surface_alt}; }}
+QTreeView::indicator:checked {{ background: {accent}; border-color: {accent}; }}
 QListWidget[role="people"]::indicator {{ width: 16px; height: 16px; border: 1px solid {muted};
                                        border-radius: 4px; background: {surface_alt}; }}
 QListWidget[role="people"]::indicator:checked {{ background: {accent}; border-color: {accent}; }}
