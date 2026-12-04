@@ -661,6 +661,9 @@ class StructureActions:
             self.project_conflicts = []
             self.tree_panel.set_conflicts("", {})
             return
+        if not getattr(self, "_first_view_shown", True):
+            self.after_first_view(self.load_conflicts)  # the versions are read first
+            return
         root = self.api.project_root
 
         def done(result):
@@ -1827,6 +1830,17 @@ class DccActions:
         if getattr(self, "_dcc_poller", None) is not None:
             self._dcc_poller.stop()
             self._dcc_poller = None
+
+    def say_closed_to_dcc(self: MainWindow) -> None:
+        """Tell the DCC this hub is gone (after ``stop_dcc``), so its Tik Manager button
+        starts the next hub at once instead of first waiting for this one to answer a raise.
+        An older bridge does not know the call: it then waits as before."""
+        if not self.api.dcc:
+            return
+        try:
+            self.api.raw("dcc.hub_closed")
+        except Exception:  # noqa: BLE001 - an older bridge, or the DCC is gone
+            pass
 
     @property
     def dcc_state(self: MainWindow) -> dict[str, Any] | None:

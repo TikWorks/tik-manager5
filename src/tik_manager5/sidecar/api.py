@@ -2158,16 +2158,27 @@ def _project_file(
     machine reads it: its local copy when it holds one (decision 0014)."""
     if not isinstance(rel_path, str) or not rel_path.strip():
         return None
-    root = Path(os.path.abspath(engine.project_root))
-    target = Path(os.path.abspath(engine.ctx.abs_path(rel_path)))
-    if target != root and root not in target.parents:
+    # Plain strings, not Path objects: a list of hundreds of versions calls this twice a
+    # row, and pathlib's parents and comparisons cost more than the rest of the row.
+    target = os.path.abspath(engine.ctx.abs_path(rel_path))
+    if not _inside(os.path.abspath(engine.project_root), target):
         return None
     if record is not None and check:
-        target = Path(os.path.abspath(engine.ctx.file_path(record, rel_path)))
+        target = os.path.abspath(engine.ctx.file_path(record, rel_path))
     elif record is not None:  # unchecked: where the records say, no file system call
-        target = Path(os.path.abspath(engine.local.expected_path(record, rel_path)))
-    exists = (target.is_dir() if folder else target.is_file()) if check else None
-    return {"abs_path": str(target), "exists": exists}
+        target = os.path.abspath(engine.local.expected_path(record, rel_path))
+    exists = (os.path.isdir(target) if folder else os.path.isfile(target)) if check else None
+    return {"abs_path": target, "exists": exists}
+
+
+def _inside(root: str, target: str) -> bool:
+    """``target`` is ``root`` or under it (both absolute and normalised), compared as the
+    OS compares paths (case-insensitively on Windows)."""
+    root, target = os.path.normcase(root), os.path.normcase(target)
+    if target == root:
+        return True
+    prefix = root if root.endswith(os.sep) else root + os.sep
+    return target.startswith(prefix)
 
 
 def _existing(engine: Engine, rel_path: Any, check: bool = True) -> str | None:

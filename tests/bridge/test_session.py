@@ -1014,6 +1014,39 @@ def test_a_hub_that_fails_to_start_says_why(tmp_path, monkeypatch):
     assert not result.ok and "did not start" in result.message
 
 
+def test_a_dcc_menu_never_waits_for_the_hub_to_start(tmp_path, monkeypatch):
+    """With ``on_failure`` the start-up watch runs on a thread: the DCC's main thread gets
+    the process back at once, and a hub that fails still says why."""
+    import os
+    import sys
+    import threading
+    import time
+
+    from tik_bridge import session
+
+    monkeypatch.setattr(session.tempfile, "gettempdir", lambda: str(tmp_path))
+    said = []
+    heard = threading.Event()
+
+    def failed(message):
+        said.append(message)
+        heard.set()
+
+    slow = "import time, sys; time.sleep(0.3); print('No module named PySide6'); sys.exit(1)"
+    started = time.monotonic()
+    process = session.spawn_hub([sys.executable, "-c", slow], dict(os.environ), on_failure=failed)
+    assert time.monotonic() - started < session._START_GRACE_S / 2
+    assert heard.wait(30)
+    assert "No module named PySide6" in said[0] and process.poll() == 1
+
+    said.clear()
+    fine = "import time; time.sleep(1.5)"
+    process = session.spawn_hub([sys.executable, "-c", fine], dict(os.environ), on_failure=failed)
+    process.wait(30)
+    time.sleep(0.2)
+    assert said == []
+
+
 def test_the_hub_does_not_inherit_the_dccs_python(tmp_path, monkeypatch):
     """Houdini sets PYTHONHOME to its own Python: a hub started with it loads Houdini's
     standard library and dies ("SRE module mismatch"). The hub, and the check of a Python

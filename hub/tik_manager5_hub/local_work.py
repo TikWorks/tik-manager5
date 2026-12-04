@@ -302,6 +302,9 @@ class LocalWorkActions:
         """Read the overview off the UI thread, then draw it."""
         if not self.api.is_open:
             return
+        if not getattr(self, "_first_view_shown", True):
+            self.after_first_view(self.load_local_overview)  # the versions are read first
+            return
         if self._hub_said_open_for != self.api.project_root:
             self._hub_heartbeat()
         self._local_token += 1

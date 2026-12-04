@@ -3699,10 +3699,18 @@ def hub_log_path() -> str:
     return os.path.join(tempfile.gettempdir(), "tik_manager5_hub.log")
 
 
-def spawn_hub(args: List[str], env: dict) -> subprocess.Popen:
+def spawn_hub(
+    args: List[str], env: dict, on_failure: Optional[Callable[[str], None]] = None
+) -> subprocess.Popen:
     """Start the hub detached from the DCC: no console window on Windows (``mayapy`` and
     ``python`` are console programs), and its output goes to ``hub_log_path()`` so a
-    hub that fails to start still says why."""
+    hub that fails to start still says why.
+
+    A hub that cannot start (no PySide6, a broken install) exits at once. Without
+    ``on_failure`` this waits ``_START_GRACE_S`` for that and raises ``RuntimeError`` with
+    the reason. With it, it returns at once and a thread watches instead, calling
+    ``on_failure(message)`` (from that thread) if the hub failed: the DCC's menu click then
+    never freezes the DCC while the hub starts."""
     kwargs = {}
     if sys.platform.startswith("win"):
         kwargs["creationflags"] = _NO_WINDOW
@@ -3720,17 +3728,32 @@ def spawn_hub(args: List[str], env: dict) -> subprocess.Popen:
         )
     if sys.platform.startswith("win"):
         _let_come_to_front(getattr(process, "pid", 0))
-    # A hub that cannot start (no PySide6, a broken install) exits at once. Say why here,
-    # where the artist clicked, instead of failing silently.
+    if on_failure is not None:
+        import threading
+
+        def watch() -> None:
+            message = _start_failure(process, log_path, start)
+            if message:
+                on_failure(message)
+
+        threading.Thread(target=watch, name="tik-hub-start", daemon=True).start()
+        return process
+    message = _start_failure(process, log_path, start)
+    if message:
+        raise RuntimeError(message)
+    return process
+
+
+def _start_failure(process: subprocess.Popen, log_path: str, start: int) -> Optional[str]:
+    """Why ``process``, a hub just started, failed at once; None while it runs (or when it
+    finished cleanly)."""
     try:
         code = process.wait(timeout=_START_GRACE_S)
     except subprocess.TimeoutExpired:
-        return process
+        return None
     if code == 0:
-        return process
-    raise RuntimeError(
-        "The hub did not start (exit code %s). %s" % (code, _log_tail(log_path, start))
-    )
+        return None
+    return "The hub did not start (exit code %s). %s" % (code, _log_tail(log_path, start))
 
 
 def _let_come_to_front(pid: int) -> None:

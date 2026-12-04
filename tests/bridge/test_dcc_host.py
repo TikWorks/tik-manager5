@@ -196,6 +196,18 @@ def test_forgotten_hubs_no_longer_count_as_attached(host):
     assert host.hub_attached()
 
 
+def test_a_hub_that_says_it_closed_is_gone_at_once(host):
+    """``dcc.hub_closed``: the Tik Manager button starts the next hub without first asking
+    the closed one to come forward (that wait froze the DCC about half a second)."""
+    client = _client(host)
+    seq = client.call("dcc.wait", since=0, timeout_ms=0)["seq"]
+    assert host.hub_attached() and not host.hub_gone()
+    client.call("dcc.hub_closed")
+    assert not host.hub_attached() and host.hub_gone()
+    client.call("dcc.wait", since=seq, timeout_ms=0)  # the next hub follows the DCC
+    assert host.hub_attached() and not host.hub_gone()
+
+
 def test_a_live_hub_is_heard_waiting_again_after_a_raise(host):
     client = _client(host)
     seq = client.call("dcc.wait", since=0, timeout_ms=0)["seq"]
@@ -577,6 +589,58 @@ def test_tik_manager_after_closing_the_hub_opens_a_new_one(host, handler, monkey
     assert len(launched) == 2  # a live hub only comes forward
     stop.set()
     closed.join()
+
+
+def test_a_double_click_opens_one_hub(host, handler, monkeypatch):
+    """The second click of a double click comes before the first hub has attached: it
+    only says the hub is opening (the menu no longer blocks while a hub starts)."""
+    import types
+
+    from tik_bridge import hub_attach
+    from tik_bridge.maya_setup import launch as maya_launch
+
+    launched, flashed = [], []
+    running = types.SimpleNamespace(poll=lambda: None)
+
+    def fake_launch_hub(*args, **kwargs):
+        launched.append(kwargs)
+        kwargs["launcher"](["hub"], {})
+        return types.SimpleNamespace(ok=True, message="")
+
+    monkeypatch.setattr(hub_attach._session, "launch_hub", fake_launch_hub)
+    monkeypatch.setattr(hub_attach._session, "spawn_hub", lambda *a, **k: running)
+    attach = hub_attach.HubAttach(
+        lambda: handler,
+        "a test DCC",
+        call_in_main=lambda fn: fn(),
+        tell=lambda m: None,
+        flash=flashed.append,
+        ask_notes=lambda t, b: None,
+    )
+    attach.started = host
+    monkeypatch.setattr(attach, "project_root", lambda: None)
+    attach.show_hub()
+    attach.show_hub()
+    assert len(launched) == 1 and flashed[-1] == "Opening Tik Manager..."
+
+    monkeypatch.setattr(maya_launch, "host", lambda: host)
+    monkeypatch.setattr(maya_launch, "launch_hub", fake_launch_hub)
+    monkeypatch.setattr(maya_launch, "_flash", flashed.append)
+    monkeypatch.setattr(maya_launch, "MayaHandler", lambda: handler)
+    monkeypatch.setattr("tik_bridge.session.spawn_hub", lambda *a, **k: running)
+    monkeypatch.setitem(maya_launch._STATE, "hub", None)
+    monkeypatch.setitem(maya_launch._STATE, "hub_started_at", None)
+    maya_launch.show_hub()
+    maya_launch.show_hub()
+    assert len(launched) == 2
+
+    # Once that hub says it closed, the next click starts a new one at once...
+    _client(host).call("dcc.hub_closed")
+    maya_launch.show_hub()
+    assert len(launched) == 3
+    # ...and a double click right after that still opens only one.
+    maya_launch.show_hub()
+    assert len(launched) == 3
 
 
 def test_a_replaced_scene_reaches_every_session(tmp_path, handler):
