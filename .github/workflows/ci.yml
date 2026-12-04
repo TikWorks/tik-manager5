@@ -15,6 +15,14 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
         # 3.9 is the floor: Maya 2023 runs the engine in process (TM5-156).
         python: ["3.9", "3.10", "3.11", "3.13"]
+        # setup-python has no 3.9 build for Ubuntu 26.04 (ubuntu-latest since late 2026):
+        # the 3.9 floor runs on 24.04, the newest Ubuntu image that still has it.
+        exclude:
+          - os: ubuntu-latest
+            python: "3.9"
+        include:
+          - os: ubuntu-24.04
+            python: "3.9"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -27,7 +35,7 @@ jobs:
 
   bridge-py39:
     name: Engine and DCC bridge compile on Python 3.9
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # no 3.9 for ubuntu-latest (26.04), see above
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
