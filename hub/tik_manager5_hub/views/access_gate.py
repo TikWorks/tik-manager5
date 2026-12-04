@@ -27,6 +27,8 @@ MENU_ACTIONS = {
     "Project Metadata...": "annotate.metadata",
     "Delete...": "delete",
     "Restore": "restore",
+    # Delete Permanently: your own unpublished work, else an owner's (``purge_action``).
+    "Delete Permanently...": "purge",
     "Rename...": "rename",
     "Promote": "promote_publish_version",
     "Edit notes...": "note",

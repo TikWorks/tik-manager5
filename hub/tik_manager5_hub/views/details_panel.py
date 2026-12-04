@@ -529,13 +529,13 @@ class DetailsPanel(QFrame):
             # Its own line: beside Reference and Import it would not fit a narrow panel.
             line = QHBoxLayout()
             count = len(element["pieces"])
-            # Short: the panel can be 280 px wide, and Windows fonts run wider.
+            # Short: a long caption set the narrow panel's minimum width (Windows fonts).
             pieces = QPushButton(f"Pieces ({count})...")
             set_role(pieces, "small")
             pieces.setObjectName(f"pieces:{role}")
             pieces.setToolTip(
-                f"Choose from its {count} piece{'s' if count != 1 else ''}: bring in some of "
-                "the bundle's pieces, each with its own ingestor"
+                f"Choose from its {count} piece{'s' if count != 1 else ''}: bring in some of the "
+                "bundle's pieces, each with its own ingestor"
             )
             pieces.setEnabled(not deleted)
             pieces.clicked.connect(lambda: self.bundle_requested.emit(version, element))

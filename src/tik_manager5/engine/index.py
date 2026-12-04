@@ -344,6 +344,11 @@ class IndexPort(Protocol):
         them may be null: resolve each with ``value``."""
         ...
 
+    def annotation_targets(self, field: str) -> list[str]:
+        """Ids of the records with at least one annotation of ``field``, sorted (who
+        recorded an ingest of a publish version: ``input.<id>``, TM5-175)."""
+        ...
+
     def label(self, record_id: str) -> str: ...
 
     def status(self, record_id: str) -> str | None: ...
@@ -676,6 +681,10 @@ class ProjectIndex:
         with self._lock:
             fields = list(self._annotations.get(target_id, {}))
         return sorted(f for f in fields if f.startswith(prefix))
+
+    def annotation_targets(self, field: str) -> list[str]:
+        with self._lock:
+            return sorted(t for t, fields in self._annotations.items() if fields.get(field))
 
     # Work versions and publish versions --------------------------------
     def work_versions(self, work_id: str, *, include_deleted: bool = False) -> list[Record]:
