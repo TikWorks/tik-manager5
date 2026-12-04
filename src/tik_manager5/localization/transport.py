@@ -23,6 +23,8 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from tik_manager5.core.machine import same_host
+
 if TYPE_CHECKING:
     from tik_manager5.engine import Engine
 
@@ -99,7 +101,7 @@ class LocalCacheTransport:
                 record = self._version_at(rel)
                 if record is None or record.body.get("storage") != "local":
                     continue
-                if record.host == engine.ctx.host and record.id not in ids:
+                if same_host(record.host, engine.ctx.host) and record.id not in ids:
                     ids.append(record.id)
             if ids:
                 engine.queue_transfers("send", ids)

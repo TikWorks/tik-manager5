@@ -19,12 +19,12 @@ from __future__ import annotations
 
 import logging
 import os
-import socket
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from tik_manager5.core.errors import ClaimCollision, StoreBusy, TikError
+from tik_manager5.core.machine import host_name
 from tik_manager5.engine import streams
 from tik_manager5.relay.client import RelayClient
 from tik_manager5.relay.errors import (
@@ -151,7 +151,7 @@ class Numbering:
         client = self._client(url, project_id)
         info = {
             "user": user,
-            "host": host or socket.gethostname(),
+            "host": host or host_name(),
             "pid": os.getpid(),
             **(extra or {}),
             "relay": "issued",

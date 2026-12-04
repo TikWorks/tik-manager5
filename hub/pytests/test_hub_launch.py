@@ -136,8 +136,11 @@ def test_a_task_menu_and_dccs_without_a_profile(opened):
 
 
 def test_the_launch_menus_scan_for_dccs_once_per_setting(opened, monkeypatch):
-    from tik_manager5_hub import launching
+    from tik_manager5_hub import dccs, launching
 
+    # Only the DCCs set in Settings: never this machine's own installs (a Nuke here).
+    monkeypatch.setattr(dccs.DccResolver, "installed", lambda self, dcc: [])
+    monkeypatch.setattr(dccs.DccResolver, "_on_path", lambda self, name: None)
     window, info = opened
     window.settle()
     scans = []

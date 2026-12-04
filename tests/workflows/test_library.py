@@ -69,10 +69,11 @@ def test_read_reports_problems(library):
 
 def test_a_misnamed_file_is_listed_as_invalid_not_raised(library):
     library.write(MODEL)
-    (library.directory / "Model.json").write_text("{}")
+    # Misnamed (capital R). Never Model.json: on macOS and Windows that is model.json.
+    (library.directory / "Rig.json").write_text("{}")
     (library.directory / "backup.old.json").write_text("{}")
-    assert library.names() == ["Model", "backup.old", "model"]
-    for name in ("Model", "backup.old"):
+    assert library.names() == ["Rig", "backup.old", "model"]
+    for name in ("Rig", "backup.old"):
         workflow, problems = library.read(name)
         assert workflow is None and [p.code for p in problems] == ["invalid_name"]
         assert f"{name}.json is not a valid workflow file name" in problems[0].message

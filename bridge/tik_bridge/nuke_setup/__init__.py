@@ -76,13 +76,24 @@ def menu_block() -> List[str]:
 def _read_lines(path: str) -> List[str]:
     # UTF-8, as Python reads source files; surrogateescape keeps the bytes of a file in
     # another encoding as they were instead of failing on them (or mangling them).
-    with open(path, encoding="utf-8", errors="surrogateescape") as handle:
+    with open(path, encoding="utf-8", errors="surrogateescape", newline="") as handle:
         return handle.read().splitlines()
 
 
+def _line_ending(path: str) -> str:
+    """The line ending the artist's file already uses (``\r\n`` or ``\n``), so an
+    install or uninstall rewrites no line of theirs; ``\n`` for a new file."""
+    if not os.path.isfile(path):
+        return "\n"
+    with open(path, "rb") as handle:
+        head = handle.read(65536)
+    return "\r\n" if b"\r\n" in head else "\n"
+
+
 def _write_lines(path: str, lines: List[str]) -> None:
-    with open(path, "w", encoding="utf-8", errors="surrogateescape") as handle:
-        handle.write("\n".join(lines) + "\n")
+    eol = _line_ending(path)
+    with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as handle:
+        handle.write(eol.join(lines) + eol)
 
 
 def inject_block(path: str, block: List[str]) -> str:

@@ -343,8 +343,12 @@ def test_hub_starts_zbrush_with_the_plugin_folder(monkeypatch, tmp_path):
     zbrush_env, maya_env = started
     assert zbrush_env["ZBRUSH_PLUGIN_PATH"].split(os.pathsep)[1:] == ["/studio"]
     # normcase turns "/studio" into "\studio" on Windows: only the plugin folder goes through it
-    assert os.path.normcase(zbrush_env["ZBRUSH_PLUGIN_PATH"].split(os.pathsep)[0]).endswith(
-        os.path.normcase(os.path.join("tik", "zbrush"))
+    # The data folder is "Tik" on macOS (Application Support), "tik" elsewhere.
+    plugin_folder = zbrush_env["ZBRUSH_PLUGIN_PATH"].split(os.pathsep)[0]
+    assert (
+        os.path.normcase(plugin_folder)
+        .lower()
+        .endswith(os.path.normcase(os.path.join("tik", "zbrush")))
     )
     assert maya_env["ZBRUSH_PLUGIN_PATH"] == "/studio"
     # A ZBrush started from one the hub started does not get the folder twice.

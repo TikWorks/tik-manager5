@@ -20,12 +20,13 @@ import os
 import re
 import secrets
 import shutil
-import socket
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from tik_manager5.core.machine import host_name
 
 __all__ = [
     "LOCAL_FILES_ENV",
@@ -90,7 +91,7 @@ def machine_id(folder: str | os.PathLike[str]) -> str:
     try:
         state.mkdir(parents=True, exist_ok=True)
         tmp = state / f".machine.{secrets.token_hex(4)}.tmp"
-        tmp.write_text(json.dumps({"machine_id": value, "host": socket.gethostname()}))
+        tmp.write_text(json.dumps({"machine_id": value, "host": host_name()}))
         os.replace(tmp, path)
     except OSError:
         pass
@@ -142,7 +143,7 @@ class LocalArea:
         self.root.mkdir(parents=True, exist_ok=True)
         data = self.read_marker() or {}
         roots = dict(data.get("origin_roots") or {})
-        host = host or socket.gethostname()
+        host = host or host_name()
         changed = data.get("project_id") != self.project_id
         if origin_root is not None and roots.get(host) != str(origin_root):
             roots[host] = str(origin_root)

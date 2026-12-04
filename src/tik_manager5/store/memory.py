@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import logging
 import os
-import socket
 import threading
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field, replace
@@ -24,6 +23,7 @@ from tik_manager5.core.errors import (
     RecordNotFound,
     SchemaTooNew,
 )
+from tik_manager5.core.machine import host_name
 from tik_manager5.core.records import Record, utc_now
 from tik_manager5.store.port import (
     Capabilities,
@@ -125,7 +125,7 @@ class MemoryStore:
                 owner_token=owner_token,
                 state=ClaimState.CLAIMING,
                 user=str(info.get("user", "")),
-                host=str(info.get("host", socket.gethostname())),
+                host=str(info.get("host", host_name())),
                 pid=int(info.get("pid", os.getpid())),
                 claimed_at=utc_now(),
             )

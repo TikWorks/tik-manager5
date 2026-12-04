@@ -23,7 +23,6 @@ from __future__ import annotations
 import logging
 import os
 import re
-import socket
 import threading
 import time
 from collections.abc import Iterator, Mapping
@@ -47,6 +46,7 @@ from tik_manager5.core.errors import (
 )
 from tik_manager5.core.ids import id_timestamp_ms, is_id
 from tik_manager5.core.iters import zip_equal
+from tik_manager5.core.machine import host_name
 from tik_manager5.core.records import Record, utc_now
 from tik_manager5.store.fs import atomic
 from tik_manager5.store.fs.conflicts import claim_filename, parse_claim_filename
@@ -315,7 +315,7 @@ class FileStore:
             "state": ClaimState.CLAIMING.value,
             "owner_token": owner_token,
             "user": str(info.get("user", "")),
-            "host": str(info.get("host", socket.gethostname())),
+            "host": str(info.get("host", host_name())),
             "pid": int(info.get("pid", os.getpid())),
             "claimed_at": utc_now(),
             "record_id": None,

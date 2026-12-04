@@ -43,6 +43,7 @@ from tik_manager5.core import canonical
 from tik_manager5.core.errors import PointerConflict, RecordExists, RecordNotFound, TikError
 from tik_manager5.core.files import bundle_files
 from tik_manager5.core.ids import derived_id, new_id
+from tik_manager5.core.machine import same_host
 from tik_manager5.core.records import Record
 from tik_manager5.engine import naming, streams
 from tik_manager5.engine.auth import Principal
@@ -1183,7 +1184,7 @@ class Publishing:
         live = [
             r
             for r in self.ctx.index.publish_versions(publish_id)
-            if not (self.unsent(r) and r.host != self.ctx.host)
+            if not (self.unsent(r) and not same_host(r.host, self.ctx.host))
         ]
         return live[-1] if live else None
 

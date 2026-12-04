@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from tik_manager5.core.machine import same_host
 from tik_manager5.localization.area import LocalArea
 from tik_manager5.localization.db import LocalDB
 from tik_manager5.localization.policy import Effective, effective
@@ -358,7 +359,7 @@ class Localizer:
         alone (no file system call): its Local Cache Folder for a version saved here and
         not sent, else the project folder."""
         origin = self.engine.ctx.abs_path(rel_path)
-        if body_storage(record) != "local" or record.host != self.engine.ctx.host:
+        if body_storage(record) != "local" or not same_host(record.host, self.engine.ctx.host):
             return origin
         annotation = storage_annotation(self.engine.index, record.id)
         if annotation and annotation.get("state") == "origin":
@@ -469,7 +470,7 @@ class Localizer:
         for record in unsent_versions(engine, refresh=False):
             for ancestor in index.lineage(record.id)[1:]:
                 counts[ancestor] = counts.get(ancestor, 0) + 1
-            if record.host == engine.ctx.host and owner_of(record) == engine.principal.id:
+            if same_host(record.host, engine.ctx.host) and owner_of(record) == engine.principal.id:
                 mine_here.append(record.id)
         return {
             "counts": counts,

@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import logging
 import os
-import socket
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import timedelta
@@ -26,6 +25,7 @@ from typing import Any
 from tik_manager5.core.dcc import SceneHandler
 from tik_manager5.core.errors import IncrementVersionRequired, TikError
 from tik_manager5.core.ids import new_id
+from tik_manager5.core.machine import host_name
 from tik_manager5.core.paths import RootMap
 from tik_manager5.core.records import Record
 from tik_manager5.engine import naming, streams
@@ -243,7 +243,7 @@ class WorkVersions:
             "thumbnail": thumbnail,
             "notes": notes,
             "inputs": inputs,
-            "workstation": socket.gethostname(),
+            "workstation": host_name(),
         }
         if inputs:
             body["input_sources"] = sources

@@ -375,7 +375,10 @@ def test_leftover_houdini_versions_stat_only_matching_names(tmp_path, monkeypatc
     for name in ("houdini20.0", "houdini19.5", "houdini20", "Documents", "projects"):
         (home / name).mkdir(parents=True)
     (home / "houdini21.0").write_text("a file, not a folder")
-    (home / "houdini20.5").symlink_to(home / "projects", target_is_directory=True)
+    try:  # a linked prefs folder counts like a real one
+        (home / "houdini20.5").symlink_to(home / "projects", target_is_directory=True)
+    except OSError:  # Windows without the symlink privilege (Developer Mode off)
+        (home / "houdini20.5").mkdir()
     stat_ed: list[str] = []
     real_is_dir = Path.is_dir
 

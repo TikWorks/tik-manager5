@@ -10,13 +10,13 @@ from __future__ import annotations
 import logging
 import os
 import random
-import socket
 import time
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 from tik_manager5.core.errors import ClaimCollision, PointerConflict, StoreBusy, TikError
+from tik_manager5.core.machine import host_name
 from tik_manager5.store.port import Claim, ClaimState, StorePort
 
 __all__ = [
@@ -53,7 +53,7 @@ def claim_next(
     """
     info = {
         "user": user,
-        "host": host or socket.gethostname(),
+        "host": host or host_name(),
         "pid": os.getpid(),
         **(extra or {}),
     }

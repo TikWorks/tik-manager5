@@ -9,7 +9,6 @@ Hierarchy is ``parent_id`` pointers, never paths.
 
 from __future__ import annotations
 
-import socket
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -17,6 +16,7 @@ from typing import Any
 from tik_manager5.core import canonical
 from tik_manager5.core.errors import SchemaTooNew
 from tik_manager5.core.ids import is_id, new_id
+from tik_manager5.core.machine import host_name
 
 __all__ = ["SCHEMA_VERSION", "KINDS", "Record", "utc_now"]
 
@@ -90,7 +90,7 @@ class Record:
             parent_id=parent_id,
             created_by=created_by,
             created_at=utc_now(),
-            host=host or socket.gethostname(),
+            host=host or host_name(),
             body=dict(body or {}),
             meta=dict(meta or {}),
         )

@@ -88,7 +88,7 @@ From top to bottom:
    - Ingest row: "Ingest with" dropdown, the Follow dropdown (only when the publish
      has `follows`; today's options and default), then **Reference** (cyan, primary)
      and Import. Same behaviour, enable rules and `ingest_requested` as
-     `_ingest_row` today, including "Choose from its N pieces..." for bundles.
+     `_ingest_row` today, including "Pieces (N)..." for bundles.
    - An element no ingestor takes shows the header only. A preview element keeps its
      card like any other (some ingestors take previews); the thumbnail play button is
      an extra way to watch it, not a replacement.

@@ -450,6 +450,18 @@ def test_install_sh_is_posix_sh():
     assert subprocess.run(["sh", "-n", str(command)]).returncode == 0
 
 
+def sh_path(folder: Path, env: dict[str, str]) -> str:
+    """``folder`` as install.sh's sh spells it under ``env``: itself on Linux and macOS,
+    ``/c/...`` in Git for Windows' sh (``/tmp/...`` there only when TMP is set)."""
+    out = subprocess.run(
+        ["sh", "-c", 'cd "$1" && pwd', "sh", str(folder)],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    return out.stdout.strip()
+
+
 @pytest.mark.skipif(shutil.which("sh") is None, reason="no POSIX sh here")
 def test_install_sh_writes_absolute_paths_for_a_relative_prefix(tmp_path):
     unpacked = tmp_path / "unpacked"
@@ -470,14 +482,17 @@ def test_install_sh_writes_absolute_paths_for_a_relative_prefix(tmp_path):
         text=True,
     )
     assert result.returncode == 0, result.stderr
-    prefix = (tmp_path / "rel" / "tik").resolve()
+    prefix = sh_path(tmp_path / "rel", env) + "/tik"
     wrapper = tmp_path / "rel" / "bin" / "tik"
     assert f'exec "{prefix}/bin/tik"' in wrapper.read_text()
     desktop = tmp_path / "home" / ".local/share/applications/tik-manager5-hub.desktop"
     assert f'Exec="{prefix}/bin/tik-hub"' in desktop.read_text()
-    elsewhere = subprocess.run([str(wrapper), "--version"], cwd=unpacked, env=env)
+    runner = ["sh"] if sys.platform == "win32" else []  # no #! on Windows
+    elsewhere = subprocess.run([*runner, str(wrapper), "--version"], cwd=unpacked, env=env)
     assert elsewhere.returncode == 0
 
+    if sys.platform == "win32":
+        return  # the rest is a Linux layout (symlinked /home); Windows uses Inno Setup
     # HOME reached through a symlink (Silverblue: /home -> /var/home): the default
     # ~/.local/bin is on PATH as given, so no "Add ... to your PATH" hint.
     (tmp_path / "var" / "home").mkdir(parents=True)
@@ -503,6 +518,7 @@ def test_install_sh_never_deletes_a_prefix_that_is_not_an_install(tmp_path):
     (unpacked / "src" / "tik_manager5").mkdir(parents=True)
 
 
+@pytest.mark.skipif(shutil.which("sh") is None, reason="no POSIX sh here")
 def test_install_sh_keeps_the_shipped_bytecode_valid(tmp_path):
     # The launchers run -B: a .pyc whose recorded source mtime no longer matches is never
     # rewritten, so the install must keep the mtimes (cp -Rp, not cp -R).
@@ -542,6 +558,14 @@ def test_install_sh_keeps_the_shipped_bytecode_valid(tmp_path):
     for args in (("--no-dcc",), ("--uninstall",)):
         result = install("--prefix", str(home), *args)
         assert result.returncode == 1 and "refusing" in result.stderr
+        assert (home / "notes.txt").is_file()
+    # The home folder under another name (~/. or a link to it) is refused the same way.
+    names = [f"{home}/."] + ([] if sys.platform == "win32" else [str(tmp_path / "home-link")])
+    if sys.platform != "win32":
+        (tmp_path / "home-link").symlink_to(home)
+    for name in names:
+        result = install("--prefix", name, "--uninstall")
+        assert result.returncode == 1 and "refusing" in result.stderr, result.stderr
         assert (home / "notes.txt").is_file()
 
     # A real install is upgraded (keeping its defaults) and uninstalled as before.

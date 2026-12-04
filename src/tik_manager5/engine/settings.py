@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import json
 import os
-import socket
 import sys
 import threading
 import time
@@ -39,6 +38,7 @@ from tik_manager5.core import metadata as md
 from tik_manager5.core import settings as st
 from tik_manager5.core.errors import PermissionDenied, RecordExists, TikError
 from tik_manager5.core.ids import derived_id, new_id
+from tik_manager5.core.machine import host_name
 from tik_manager5.core.paths import RootMap, split_aliases
 from tik_manager5.core.records import Record
 from tik_manager5.engine.errors import StudioNotFound
@@ -296,7 +296,7 @@ class Studio:
         self.folder = Path(folder)
         self.principal = principal
         self.policy = policy
-        self.host = host or socket.gethostname()
+        self.host = host or host_name()
         self.max_age = max_age
         self._engine: Engine | None = None
         self._read_at = 0.0

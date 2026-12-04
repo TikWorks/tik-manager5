@@ -61,7 +61,6 @@ import logging
 import os
 import shlex
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
@@ -1073,13 +1072,15 @@ class Session:
         an untitled scene. Never raises."""
         import hashlib
 
+        from tik_manager5.core.machine import host_name
+
         try:
             scene = self.handler.get_scene_file()
         except Exception:
             scene = None
         if not scene:
             return None
-        out = {"path": str(scene), "host": socket.gethostname()}
+        out = {"path": str(scene), "host": host_name()}
         try:
             if os.path.isfile(scene):
                 digest = hashlib.sha256()

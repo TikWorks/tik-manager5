@@ -13,10 +13,10 @@ only. ``beat`` is what readers watch: it grows by one with every write.
 from __future__ import annotations
 
 import os
-import socket
 from collections.abc import Mapping
 from typing import Any
 
+from tik_manager5.core.machine import host_name
 from tik_manager5.core.records import utc_now
 from tik_manager5.store.port import PRESENCE_RESERVED_KEYS, Presence
 
@@ -40,7 +40,7 @@ def next_note(previous: Mapping[str, Any] | None, info: Mapping[str, Any]) -> di
         pid = 0
     return {
         "user": str(info.get("user", "")),
-        "host": str(info.get("host", socket.gethostname())),
+        "host": str(info.get("host", host_name())),
         "pid": pid,
         "since": since,
         "heartbeat_at": now,
