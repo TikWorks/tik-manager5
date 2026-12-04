@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from tik_manager5.core.errors import TikError
+from tik_manager5.core.machine import same_host
 from tik_manager5.localization.locate import version_rel_path
 from tik_manager5.localization.send import (
     SendRefused,
@@ -465,7 +466,7 @@ def _open_here(engine: Engine, record: Record, presence: dict[str, list] | None 
         if presence is not None:
             presence[work_id] = notes
     for note in notes:
-        if note.host != engine.ctx.host:
+        if not same_host(note.host, engine.ctx.host):
             continue
         opened = note.info.get("work_version_id")
         if opened is None or opened == record.id:

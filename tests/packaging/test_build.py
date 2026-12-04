@@ -450,7 +450,15 @@ def test_install_sh_is_posix_sh():
     assert subprocess.run(["sh", "-n", str(command)]).returncode == 0
 
 
-@pytest.mark.skipif(shutil.which("sh") is None, reason="no POSIX sh here")
+# install.sh installs on Linux and macOS; Windows installs through Inno Setup. Git for
+# Windows' sh runs it with MSYS paths (/c/Users/...), which no Windows user ever sees.
+LINUX_OR_MAC_SH = pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("sh") is None,
+    reason="install.sh is the Linux and macOS installer (Windows: Inno Setup)",
+)
+
+
+@LINUX_OR_MAC_SH
 def test_install_sh_writes_absolute_paths_for_a_relative_prefix(tmp_path):
     unpacked = tmp_path / "unpacked"
     (unpacked / "src" / "tik_manager5").mkdir(parents=True)
@@ -503,6 +511,7 @@ def test_install_sh_never_deletes_a_prefix_that_is_not_an_install(tmp_path):
     (unpacked / "src" / "tik_manager5").mkdir(parents=True)
 
 
+@LINUX_OR_MAC_SH
 def test_install_sh_keeps_the_shipped_bytecode_valid(tmp_path):
     # The launchers run -B: a .pyc whose recorded source mtime no longer matches is never
     # rewritten, so the install must keep the mtimes (cp -Rp, not cp -R).

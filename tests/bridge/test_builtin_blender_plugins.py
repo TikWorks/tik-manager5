@@ -4,6 +4,7 @@ requests run through, against the scripted fake ``bpy`` in ``fake_bpy``."""
 
 from __future__ import annotations
 
+import os
 import sys
 import threading
 import types
@@ -380,9 +381,10 @@ def test_inventory_methods(bpy, tmp_path):
 
     # Caches and libraries repath in place; an FBX import cannot.
     assert handler.replace_input(abc, str(tmp_path / "v2" / "anim.abc"))
-    assert bpy.data.cache_files[0].filepath == (tmp_path / "v2" / "anim.abc").as_posix()
+    # Blender gets native separators (a UNC path must never start with "//").
+    assert bpy.data.cache_files[0].filepath == os.path.normpath(tmp_path / "v2" / "anim.abc")
     assert handler.replace_input(library, str(tmp_path / "v2" / "rig.blend"))
-    assert library.reloads == 1 and library.filepath.endswith("v2/rig.blend")
+    assert library.reloads == 1 and library.filepath.endswith(os.path.join("v2", "rig.blend"))
     assert handler.replace_input(fbx, "/x.fbx") is False
 
     handler.select_nodes([library])

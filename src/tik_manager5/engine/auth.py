@@ -10,13 +10,13 @@ the grants ``assignment`` records derive. The gateway serves external seats thro
 
 from __future__ import annotations
 
-import socket
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.core.ids import is_id
+from tik_manager5.core.machine import host_name
 
 if TYPE_CHECKING:
     from tik_manager5.cache.local import LocalCache
@@ -258,7 +258,7 @@ def actor_for(principal: Principal | str, host: str | None = None) -> str:
     pid = principal.id if isinstance(principal, Principal) else str(principal)
     if not pid:
         raise ValueError("a principal needs an id")
-    return f"{pid}@{host or socket.gethostname()}"
+    return f"{pid}@{host or host_name()}"
 
 
 def expand(capabilities: Iterable[str]) -> frozenset[str]:

@@ -21,7 +21,6 @@ import argparse
 import ipaddress
 import json
 import logging
-import socket
 import sys
 from pathlib import Path
 
@@ -30,6 +29,7 @@ from tik_manager5.commands._common import CommandError, cli_principal
 from tik_manager5.core.errors import TikError
 from tik_manager5.core.ids import is_id
 from tik_manager5.core.iters import zip_equal
+from tik_manager5.core.machine import host_name
 from tik_manager5.core.records import Record
 from tik_manager5.engine import METADATA_DIR, Engine
 from tik_manager5.engine.auth import live_assignments
@@ -157,7 +157,7 @@ def _project_row(db: GatewayDb, value: str) -> ProjectRow:
 
 def _engine(row: ProjectRow, user: str | None) -> tuple[Engine, Record]:
     engine = Engine.open(
-        row.root, cli_principal(user), metadata_root=row.metadata_root, host=socket.gethostname()
+        row.root, cli_principal(user), metadata_root=row.metadata_root, host=host_name()
     )
     project = engine.index.find(row.project_id)
     if project is None or project.kind != "project":
@@ -235,7 +235,7 @@ def run_add_project(args: argparse.Namespace) -> int:
     meta = Path(args.metadata_root).resolve() if args.metadata_root else root / METADATA_DIR
     if not meta.is_dir():
         raise CommandError(f"{meta} does not exist; is {root} a tik project?")
-    engine = Engine.open(root, cli_principal(), metadata_root=meta, host=socket.gethostname())
+    engine = Engine.open(root, cli_principal(), metadata_root=meta, host=host_name())
     projects = engine.index.records("project")
     if not projects:
         raise CommandError(f"{root} holds no project")

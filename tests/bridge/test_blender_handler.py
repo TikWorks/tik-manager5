@@ -194,9 +194,11 @@ def test_unc_paths_never_reach_blender_as_blend_relative(bpy, monkeypatch):
     """Blender reads ``//...`` as relative to the open file: a UNC path handed to it as
     ``//server/share/...`` pointed into the work file's folder."""
     import ntpath
+    import posixpath
 
     from tik_bridge.handlers import blender as blender_handler
 
+    monkeypatch.setattr(blender_handler, "os", types.SimpleNamespace(name="posix", path=posixpath))
     assert blender_handler._native("//nas/x/rig.blend") == "/nas/x/rig.blend"
     assert blender_handler._native("/a/b.blend") == "/a/b.blend"
 

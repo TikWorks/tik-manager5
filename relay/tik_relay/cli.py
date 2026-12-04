@@ -14,11 +14,11 @@ from __future__ import annotations
 import argparse
 import ipaddress
 import logging
-import socket
 import sys
 from pathlib import Path
 
 from tik_manager5.commands._common import CommandError, cli_principal
+from tik_manager5.core.machine import host_name
 from tik_manager5.engine import METADATA_DIR, Engine
 from tik_manager5.relay import protocol
 
@@ -114,7 +114,7 @@ def _project_id(value: str) -> str:
     """A project id, read from a project folder when ``value`` is one."""
     folder = Path(value)
     if (folder / METADATA_DIR).is_dir():
-        engine = Engine.open(folder, cli_principal(), host=socket.gethostname())
+        engine = Engine.open(folder, cli_principal(), host=host_name())
         projects = engine.index.records("project")
         if not projects:
             raise CommandError(f"{folder} holds no project")

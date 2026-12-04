@@ -23,12 +23,12 @@ prevent mistakes, not malice.
 from __future__ import annotations
 
 import os
-import socket
 import sys
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from tik_manager5.core.errors import PermissionDenied
+from tik_manager5.core.machine import host_name
 from tik_manager5.core.records import Record
 from tik_manager5.engine.auth import Principal
 
@@ -92,11 +92,6 @@ def _windows_login() -> str:  # pragma: no cover - Windows only
     if advapi32.GetUserNameW(buffer, ctypes.byref(length)):
         return buffer.value.casefold()
     return "unknown"
-
-
-def host_name() -> str:
-    """This machine's name, one rule everywhere: without its domain."""
-    return socket.gethostname().split(".")[0] or "localhost"
 
 
 @dataclass(frozen=True)

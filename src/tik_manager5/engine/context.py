@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import os
-import socket
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from tik_manager5.core.machine import host_name, same_host
 from tik_manager5.core.records import Record
 from tik_manager5.engine.auth import (
     READ_CAPABILITIES,
@@ -32,7 +32,7 @@ class EngineContext:
     policy: Policy
     index: IndexPort
     #: Stamped on every record written, so ``created_by@host`` is the store actor.
-    host: str = field(default_factory=socket.gethostname)
+    host: str = field(default_factory=host_name)
     #: Claims numbers: with claim files alone, or through the project's relay.
     numbering: Numbering = field(default_factory=Numbering)
     #: The studio whose settings the project inherits (``tik_manager5.engine.settings.Studio``),
@@ -108,7 +108,7 @@ class EngineContext:
 
         The record is stamped with this engine's ``host``; use the returned record.
         """
-        if record.host != self.host:
+        if not same_host(record.host, self.host):
             record = replace(record, host=self.host)
         self.store.put_record(record)
         event = self.store.append_event(

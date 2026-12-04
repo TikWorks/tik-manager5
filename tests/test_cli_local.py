@@ -186,3 +186,28 @@ def test_an_unknown_id_is_an_error_not_a_traceback(root, capsys):
     unknown = "01a16b4a-0000-7000-8000-000000000000"
     assert main(["local", "lost", str(root), unknown]) == 1
     assert capsys.readouterr().err.startswith("tik: error:")
+
+
+def test_a_mac_host_name_is_one_machine_for_the_engine_and_the_command_line(
+    root, capsys, monkeypatch, tmp_path
+):
+    """macOS names itself ``ws01.local``: a version an engine saved there (a DCC) is still
+    "saved on this machine" for ``tik local send --all``, which strips the domain."""
+    import socket
+
+    from tests.engine.conftest import FakeSceneHandler
+    from tik_manager5.core.machine import same_host
+
+    monkeypatch.setenv("TIK_LOCAL_FILES", str(tmp_path / "local-files"))
+    monkeypatch.setattr(socket, "gethostname", lambda: "ws01.local")
+    engine = Engine.open(root, ARDA, studio=None)  # no host given: the machine's name
+    engine.set_setting("localization", "policy", "required")
+    engine.local.forget_settings()
+    (work,) = engine.index.records("work")
+    version = engine.new_work_version(work.id, FakeSceneHandler(content="v1"))
+    assert version.host == "ws01" and engine.ctx.host == "ws01"
+    assert main(["local", "send", str(root), "--all"]) == 0
+    assert capsys.readouterr().out.strip() == "ok    Sent v001 to the studio."
+    # Records written before every writer stripped the domain still match.
+    assert same_host("ws01.local", "ws01") and same_host("WS01", "ws01.studio.lan")
+    assert not same_host("ws01", "ws02")

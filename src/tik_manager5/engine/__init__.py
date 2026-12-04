@@ -14,7 +14,6 @@ import contextlib
 import dataclasses
 import logging
 import os
-import socket
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
@@ -23,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from tik_manager5.cache.local import LocalCache
+from tik_manager5.core.machine import host_name, same_host
 from tik_manager5.core.paths import RootMap
 from tik_manager5.core.records import Record
 from tik_manager5.engine.auth import (
@@ -159,7 +159,7 @@ class Engine:
         if host is None:
             prefix = f"{principal.id}@"
             actor = store.actor
-            host = actor[len(prefix) :] if actor.startswith(prefix) else socket.gethostname()
+            host = actor[len(prefix) :] if actor.startswith(prefix) else host_name()
         self.principal = principal
         #: How ``principal`` was found (``tik_manager5.engine.identity``), when it was.
         self.identity = None
@@ -238,7 +238,7 @@ class Engine:
 
         root = Path(project_root)
         meta = Path(metadata_root) if metadata_root is not None else root / METADATA_DIR
-        host = host or socket.gethostname()
+        host = host or host_name()
         store = FileStore(meta, actor_for(principal, host), **store_options)
         index = LocalCache(cache_path, store) if cache_path is not None else None
         return cls(
@@ -1557,7 +1557,7 @@ class Engine:
                 return
             from tik_manager5.localization.send import is_local_unsent
 
-            if not is_local_unsent(self, source) or source.host != self.ctx.host:
+            if not is_local_unsent(self, source) or not same_host(source.host, self.ctx.host):
                 return
             (result,) = self.send([source.id])
         except Exception as exc:  # noqa: BLE001 - the publish is committed; say so, go on

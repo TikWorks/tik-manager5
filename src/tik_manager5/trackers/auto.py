@@ -24,13 +24,13 @@ from __future__ import annotations
 import contextlib
 import os
 import secrets
-import socket
 import threading
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from tik_manager5.core.errors import ClaimCollision, TikError
+from tik_manager5.core.machine import host_name
 from tik_manager5.core.records import utc_now
 from tik_manager5.store.port import Claim, ClaimState
 from tik_manager5.trackers import linked_tracker, open_tracker, require_link, tracker_info
@@ -195,7 +195,7 @@ def auto_sync(
     token = secrets.token_hex(16)
     info = {
         "user": engine.principal.id,
-        "host": getattr(engine.ctx, "host", None) or socket.gethostname(),
+        "host": getattr(engine.ctx, "host", None) or host_name(),
         "pid": os.getpid(),
         "tracker": name,
         "cursor": cursor,  # None stays None: "cannot say" is not "no event yet"

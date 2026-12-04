@@ -149,7 +149,8 @@ def test_blender_remaps_file_paths_now_and_after_each_load(monkeypatch):
     monkeypatch.setitem(sys.modules, "bpy", bpy)
     done = blender_handler.BlenderHandler().set_project_context("/mnt/projects/show", REMAP)
     assert done == ["Remapped 1 file path to this machine"]
-    assert image.filepath == "/mnt/projects/show/tex.png"
+    # Blender gets native separators (here: those of the OS the tests run on).
+    assert image.filepath == blender_handler._native("/mnt/projects/show/tex.png")
     (after_load,) = bpy.app.handlers.load_post
     bpy.data.images.append(types.SimpleNamespace(filepath="//server/projects/b.png"))
     assert after_load(None) == 1
@@ -174,8 +175,9 @@ def test_blender_remap_reloads_libraries(monkeypatch):
     done = blender_handler.BlenderHandler().set_project_context("/mnt/projects/show", REMAP)
     # The linked data is read again from the new path; one unreadable library stops nothing.
     assert done == ["Remapped 3 file paths to this machine"]
-    assert rig.filepath == "/mnt/projects/show/rig.blend" and rig.reloads == 1
-    assert image.filepath == "/mnt/projects/show/tex.png"
+    assert rig.filepath == blender_handler._native("/mnt/projects/show/rig.blend")
+    assert rig.reloads == 1
+    assert image.filepath == blender_handler._native("/mnt/projects/show/tex.png")
 
 
 def test_max_sets_the_project_folder(monkeypatch):

@@ -366,8 +366,8 @@ def test_context_for_path_through_path_roots(engine, shot, tmp_path):
     if current_system() == "windows":
         engine.set_setting("paths", "windows", f"{tmp_path.parent};P:/Projects")
         engine.set_setting("paths", "linux", "/mnt/elsewhere")
-    else:
-        engine.set_setting("paths", "linux", f"{tmp_path.parent};/mnt/elsewhere")
+    else:  # linux or darwin (macOS keeps its own roots)
+        engine.set_setting("paths", current_system(), f"{tmp_path.parent};/mnt/elsewhere")
         engine.set_setting("paths", "windows", "P:/Projects")
     assert engine.root_map().local == str(tmp_path.parent).replace("\\", "/")
     assert engine.context_for_path(elsewhere).work_version_id == v1.id
@@ -443,7 +443,7 @@ def test_context_for_path_through_path_roots_sees_other_machines(
         engine.set_setting("paths", "windows", str(tmp_path.parent))
         engine.set_setting("paths", "linux", "/mnt/elsewhere")
     else:
-        engine.set_setting("paths", "linux", f"{tmp_path.parent};/mnt/elsewhere")
+        engine.set_setting("paths", current_system(), f"{tmp_path.parent};/mnt/elsewhere")
     engine.context_for_path(tmp_path / "warm.ma")  # build the index before Anil saves
     v1 = make_engine(ANIL).new_work_version(shot["work"].id, FakeSceneHandler())
     found = engine.context_for_path(f"/mnt/elsewhere/{tmp_path.name}/{v1.body['scene_path']}")

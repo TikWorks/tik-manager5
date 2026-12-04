@@ -462,7 +462,8 @@ def test_loader_reads_this_machines_local_copy(hou, published, tmp_path):
     v2_rel = v2.body["elements"][0]["path"]
     assert loaders.resolve(node)[2] == str(local / v2_rel)
     assert loaders.update(node) == ""
-    assert node.parm("tik_abc_file").eval() == str(local / v2_rel)
+    # Houdini parms get forward slashes on every OS.
+    assert node.parm("tik_abc_file").eval() == (local / v2_rel).as_posix()
 
     # The inventory passes the local copy's path (session._element): it pins v001.
     v1_rel = v1.body["elements"][0]["path"]

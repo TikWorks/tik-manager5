@@ -47,7 +47,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import socket
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -58,6 +57,7 @@ from tik_manager5.core import metadata as md
 from tik_manager5.core.annotations import AnnotationRef, resolve_annotations, supersedes_of
 from tik_manager5.core.errors import ClaimCollision, PointerConflict, RecordExists, RecordNotFound
 from tik_manager5.core.ids import new_id
+from tik_manager5.core.machine import host_name
 from tik_manager5.core.records import Record
 from tik_manager5.engine.publishing import live_pointer, promoted_pointer, publish_id_for
 from tik_manager5.engine.work_versions import latest_pointer
@@ -367,7 +367,7 @@ class TM4Importer:
         annotations = _Annotations(store, found)
         ops = ops + _metadata_clears(self._metadata_targets, index, annotations)
         total = len(ops)
-        host = socket.gethostname()
+        host = host_name()
         claims_cache: dict[str, dict[int, Any]] = {}
 
         def claims_of(stream: str) -> dict[int, Any]:

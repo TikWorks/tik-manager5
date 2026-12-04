@@ -5,6 +5,7 @@ person id from the hub's sidecar, ``tik`` and a DCC."""
 from __future__ import annotations
 
 import os
+import socket
 
 import pytest
 
@@ -52,7 +53,7 @@ def test_the_login_comes_from_the_process_token_not_the_environment(monkeypatch)
         monkeypatch.setenv(name, "mallory")
     real = pwd.getpwuid(os.geteuid()).pw_name.casefold()
     assert os_login() == real and real != "mallory"
-    monkeypatch.setattr(identity_module.socket, "gethostname", lambda: "WS1.studio.local")
+    monkeypatch.setattr(socket, "gethostname", lambda: "WS1.studio.local")
     assert host_name() == "WS1"
 
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from tik_manager5.core.machine import same_host
 from tik_manager5.core.records import Record
 from tik_manager5.localization.storage import (
     STORAGE,
@@ -85,7 +86,9 @@ def unsent_versions(
         for record in engine.index.records(kind):
             # The in-memory checks first: most versions are at the studio, and is_deleted
             # is a query per version on the cache index.
-            if not unsent(engine, record) or (host is not None and record.host != host):
+            if not unsent(engine, record) or (
+                host is not None and not same_host(record.host, host)
+            ):
                 continue
             if not engine.index.is_deleted(record.id):
                 out.append(record)

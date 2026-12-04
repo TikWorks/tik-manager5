@@ -16,8 +16,13 @@ from tik_manager5.plugins import ValidationResult, Validator
 
 
 def _absolute(raw: str) -> bool:
+    """A path that names one place on disk: ``/x``, ``\\\\server\\x``, ``C:/x``. Rooted
+    paths count on every OS (Python 3.13 on Windows no longer calls ``/x`` absolute,
+    yet Houdini reads it from the current drive's root)."""
     raw = raw.strip()
-    return not raw.startswith("$") and (os.path.isabs(raw) or raw[1:3] in (":/", ":\\"))
+    if raw.startswith("$"):
+        return False
+    return os.path.isabs(raw) or raw[:1] in ("/", "\\") or raw[1:3] in (":/", ":\\")
 
 
 def _offenders():
