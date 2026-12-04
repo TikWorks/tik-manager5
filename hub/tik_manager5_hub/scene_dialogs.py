@@ -20,7 +20,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QWidget
 
 from tik_manager5_hub.actions import DccActions
 from tik_manager5_hub.api import HubApi, HubError
-from tik_manager5_hub.owner import set_owner
+from tik_manager5_hub.owner import place_over, set_owner
 from tik_manager5_hub.workers import Background
 
 __all__ = ["DIALOGS", "SceneDialogs", "run_scene_dialog"]
@@ -49,6 +49,8 @@ class _OwnDialogs(QObject):
             and id(watched) not in self.owned
         ):
             self.owned.add(id(watched))
+            # Over the DCC and on its monitor, not on the one under the mouse.
+            place_over(watched, self.handle)
             QTimer.singleShot(0, lambda dialog=watched: self._own(dialog))
         return False
 

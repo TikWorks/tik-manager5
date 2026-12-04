@@ -88,6 +88,8 @@ def test_dialogs_come_up_owned_by_the_dcc(qtbot, maya_api, monkeypatch):
 
     owned = []
     monkeypatch.setattr(scene_dialogs, "set_owner", lambda w, h: owned.append((w, h)) or True)
+    placed = []
+    monkeypatch.setattr(scene_dialogs, "place_over", lambda w, h: placed.append((w, h)) or True)
     host = SceneDialogs(maya_api)
     qtbot.addWidget(host)
     maya_api.dcc = dict(maya_api.dcc or {}, window_handle=4242)
@@ -100,11 +102,35 @@ def test_dialogs_come_up_owned_by_the_dcc(qtbot, maya_api, monkeypatch):
     qtbot.waitUntil(lambda: owned == [(dialog, 4242)])
     QApplication.processEvents()
     assert owned == [(dialog, 4242)]
+    assert placed == [(dialog, 4242)]  # over the DCC, not under the mouse
     dialog.close()
     other.close()
     host.background.shutdown()
     maya_api.dcc = dict(maya_api.dcc, window_handle=None)
     assert not host.own_dialogs()
+
+
+def test_a_dialog_opens_over_the_dcc_and_fits_its_monitor(qtbot, monkeypatch):
+    from PySide6.QtCore import QRect
+    from PySide6.QtGui import QGuiApplication
+
+    from tik_manager5_hub import owner
+
+    area = QGuiApplication.primaryScreen().availableGeometry()
+    dcc = QRect(area.left() + 100, area.top() + 50, 400, 300)
+    monkeypatch.setattr(owner, "owner_geometry", lambda handle: dcc)
+    dialog = QDialog()
+    qtbot.addWidget(dialog)
+    dialog.resize(200, 100)
+    assert owner.place_over(dialog, 4242)
+    assert abs(dialog.frameGeometry().center().x() - dcc.center().x()) <= 1
+    assert abs(dialog.frameGeometry().center().y() - dcc.center().y()) <= 1
+    dialog.resize(area.width() + 500, 100)  # wider than the monitor
+    assert owner.place_over(dialog, 4242)
+    assert dialog.frameGeometry().width() <= area.width()
+    assert area.contains(dialog.frameGeometry().topLeft())
+    monkeypatch.setattr(owner, "owner_geometry", lambda handle: None)
+    assert not owner.place_over(dialog, 4242)
 
 
 class _FakeDcc:
