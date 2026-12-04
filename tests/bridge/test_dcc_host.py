@@ -196,6 +196,18 @@ def test_forgotten_hubs_no_longer_count_as_attached(host):
     assert host.hub_attached()
 
 
+def test_a_hub_that_says_it_closed_is_gone_at_once(host):
+    """``dcc.hub_closed``: the Tik Manager button starts the next hub without first asking
+    the closed one to come forward (that wait froze the DCC about half a second)."""
+    client = _client(host)
+    seq = client.call("dcc.wait", since=0, timeout_ms=0)["seq"]
+    assert host.hub_attached() and not host.hub_gone()
+    client.call("dcc.hub_closed")
+    assert not host.hub_attached() and host.hub_gone()
+    client.call("dcc.wait", since=seq, timeout_ms=0)  # the next hub follows the DCC
+    assert host.hub_attached() and not host.hub_gone()
+
+
 def test_a_live_hub_is_heard_waiting_again_after_a_raise(host):
     client = _client(host)
     seq = client.call("dcc.wait", since=0, timeout_ms=0)["seq"]

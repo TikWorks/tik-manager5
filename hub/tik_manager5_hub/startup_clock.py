@@ -40,6 +40,9 @@ def process_age() -> float | None:
             from ctypes import wintypes
 
             kernel = ctypes.windll.kernel32
+            # The pseudo-handle is -1: without a HANDLE restype it is cut to 32 bits and
+            # GetProcessTimes refuses it.
+            kernel.GetCurrentProcess.restype = wintypes.HANDLE
             created, exited, kernel_t, user_t = (wintypes.FILETIME() for _ in range(4))
             if not kernel.GetProcessTimes(
                 kernel.GetCurrentProcess(),

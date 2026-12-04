@@ -164,6 +164,8 @@ class DccHost:
         #: Waits that began before :meth:`forget_hubs` are a gone hub's: the generation
         #: of each held wait, and of the last one that returned.
         self._hub_gen = 0
+        #: The last hub said it closed (``dcc.hub_closed``) and none has waited since.
+        self._said_closed = False
         self._held_gens: List[int] = []
         self._last_wait_gen = 0
         #: Hub ``events.poll`` long polls held now: not work either (:meth:`busy`).
@@ -295,6 +297,7 @@ class DccHost:
     def wait(self, since: int, timeout_ms: int) -> Dict[str, Any]:
         timeout = max(0, min(int(timeout_ms), MAX_WAIT_MS)) / 1000.0
         with self._changed:
+            self._said_closed = False  # a hub is following again
             self._waiting += 1
             gen = self._hub_gen
             self._held_gens.append(gen)
@@ -328,6 +331,18 @@ class DccHost:
                 return True
             last = self._last_wait if self._last_wait_gen == self._hub_gen else None
         return last is not None and time.monotonic() - last < HUB_GONE_AFTER_S
+
+    def hub_closed(self) -> None:
+        """The hub following this DCC said it is closing (``dcc.hub_closed``)."""
+        with self._changed:
+            self._hub_gen += 1
+            self._said_closed = True
+
+    def hub_gone(self) -> bool:
+        """The last hub said it closed and none has waited since: the Tik Manager button
+        starts a new one at once (its process may still be exiting)."""
+        with self._changed:
+            return self._said_closed
 
     def forget_hubs(self) -> None:
         """The hubs waiting so far are gone (a raise went unheard): their waits, held or
@@ -623,6 +638,15 @@ class DccHost:
                 Param("timeout_ms", "integer", required=False, default=25000),
             ),
             "{seq, raise}",
+        )
+        add(
+            "dcc.hub_closed",
+            "The hub following this DCC is closing: it stops counting as attached at once, so "
+            "the next Tik Manager click starts a hub without first asking the closed one to "
+            "come to the front.",
+            lambda api, p: host.hub_closed() or {"ok": True},
+            (),
+            "{ok}",
         )
         add(
             "dcc.raise_hub",

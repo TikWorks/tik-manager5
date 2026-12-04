@@ -35,7 +35,6 @@ import types
 from collections.abc import Iterable
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
-from importlib import metadata
 from pathlib import Path
 from typing import Any
 
@@ -379,6 +378,10 @@ def _classes_from(target: Any) -> list[type]:
 
 
 def _entry_points(group: str) -> list[Any]:
+    # Imported here: importlib.metadata pulls in email, zipfile and more, a cost every
+    # hub start paid (~70 ms on Windows) though entry points are read only when loading.
+    from importlib import metadata
+
     eps = metadata.entry_points()
     if hasattr(eps, "select"):
         return list(eps.select(group=group))

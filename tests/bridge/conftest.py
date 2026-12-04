@@ -116,7 +116,7 @@ class FakeHubs:
         self.started: list[tuple[list, dict]] = []
         self.running = True
 
-    def spawn(self, args, env):
+    def spawn(self, args, env, on_failure=None):
         self.started.append((list(args), dict(env)))
         return SimpleNamespace(poll=lambda: None if self.running else 0)
 

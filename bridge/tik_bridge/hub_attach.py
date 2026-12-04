@@ -198,14 +198,22 @@ class HubAttach:
     def hub_running(self) -> bool:
         return self.hub is not None and self.hub.poll() is None
 
+    def _start_failed(self, message: str) -> None:
+        """A hub this DCC started exited at once (``spawn_hub``'s watch thread): say why,
+        on the DCC's main thread."""
+        try:
+            self.call_in_main(lambda: self.tell(message))
+        except Exception:  # noqa: BLE001 - the DCC is closing: the log still says why
+            print("Tik Manager: " + message)
+
     def _launch(self, args, env) -> None:
-        self.hub = _session.spawn_hub(args, env)
+        self.hub = _session.spawn_hub(args, env, on_failure=self._start_failed)
 
     def dialog_running(self) -> bool:
         return self.dialog is not None and self.dialog.poll() is None
 
     def _launch_dialog(self, args, env) -> None:
-        self.dialog = _session.spawn_hub(args, env)
+        self.dialog = _session.spawn_hub(args, env, on_failure=self._start_failed)
 
     def project_root(self) -> Optional[str]:
         return os.environ.get("TIK_PROJECT_ROOT") or find_project_root(
@@ -217,7 +225,8 @@ class HubAttach:
         started = self.host()
         if started is None:
             return None
-        if self.hub_running() or started.hub_attached():  # one hub per DCC
+        gone = getattr(started, "hub_gone", lambda: False)()  # it said it closed: no wait
+        if not gone and (self.hub_running() or started.hub_attached()):  # one hub per DCC
             seq = started.request_raise()
             if self.confirm_raise(started, seq):
                 return None

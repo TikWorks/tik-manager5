@@ -95,7 +95,10 @@ def pick(project: str | None, kind: str, extensions: str, settings=None) -> int:
 
     from PySide6.QtWidgets import QApplication
 
-    from tik_manager5_hub import theme
+    from tik_manager5_hub import (
+        qt_boot,  # noqa: F401 - first: Qt without the source scan
+        theme,
+    )
     from tik_manager5_hub.api import HubError, local_api
     from tik_manager5_hub.settings import HubSettings
     from tik_manager5_hub.views.picker_dialog import PickerDialog
@@ -144,7 +147,10 @@ def main(argv: list[str] | None = None) -> int:
     from PySide6.QtGui import QFont, QIcon
     from PySide6.QtWidgets import QApplication, QMessageBox
 
-    from tik_manager5_hub import theme
+    from tik_manager5_hub import (
+        qt_boot,  # noqa: F401 - first: Qt without the source scan
+        theme,
+    )
     from tik_manager5_hub.api import HubError, connect_dcc, local_api
     from tik_manager5_hub.main_window import MainWindow
     from tik_manager5_hub.settings import HubSettings

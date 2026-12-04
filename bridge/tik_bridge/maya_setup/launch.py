@@ -124,10 +124,21 @@ def _hub_running() -> bool:
     return process is not None and process.poll() is None
 
 
+def _start_failed(message: str) -> None:
+    """A hub this Maya started exited at once: say why, on Maya's main thread."""
+    try:
+        import maya.utils
+
+        maya.utils.executeDeferred(_tell, message)
+    except Exception:  # noqa: BLE001 - Maya is closing: the hub's log still says why
+        print("Tik Manager: " + message)
+
+
 def _launch(args, env) -> None:
     from tik_bridge.session import spawn_hub
 
-    _STATE["hub"] = spawn_hub(args, env)
+    # Never waits on Maya's main thread for the hub to start (it froze Maya ~0.8 s).
+    _STATE["hub"] = spawn_hub(args, env, on_failure=_start_failed)
 
 
 def show_hub():
@@ -137,7 +148,8 @@ def show_hub():
         return None
     from tik_bridge.hub_attach import hub_heard, launch_focus
 
-    if _hub_running() or started.hub_attached():  # one hub per Maya
+    gone = getattr(started, "hub_gone", lambda: False)()  # it said it closed: no wait
+    if not gone and (_hub_running() or started.hub_attached()):  # one hub per Maya
         if hub_heard(started, started.request_raise()):
             return None
         # nobody heard it: the hub that seemed attached has closed (its long poll is still
@@ -160,7 +172,7 @@ def show_hub():
 def _launch_dialog(args, env) -> None:
     from tik_bridge.session import spawn_hub
 
-    _STATE["dialog"] = spawn_hub(args, env)
+    _STATE["dialog"] = spawn_hub(args, env, on_failure=_start_failed)
 
 
 def show_dialog(action: str):

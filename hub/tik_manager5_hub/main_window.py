@@ -1734,6 +1734,7 @@ class MainWindow(
         self._tracker_token += 1
         self._tracker_timer.stop()
         self.stop_dcc()
+        self.say_closed_to_dcc()
         self.search_results.hide()
         super().closeEvent(event)
 
