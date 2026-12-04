@@ -262,13 +262,17 @@ class _VersionDelegate(_RowDelegate):
             # No image at all: a card naming the file type, as TM4's file works had.
             painter.setPen(QColor(palette.accent))
             painter.setFont(self._font(option, 3, bold=True))
+            # The type in the upper part, the number under it: never on top of each other.
+            half = thumb_rect.height() // 2
             painter.drawText(
-                thumb_rect.adjusted(0, -8, 0, -8), Qt.AlignmentFlag.AlignCenter, version["card"]
+                thumb_rect.adjusted(0, 0, 0, -half + 6),
+                Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom,
+                version["card"],
             )
             painter.setPen(QColor(palette.muted))
             painter.setFont(self._font(option, -2))
             painter.drawText(
-                thumb_rect.adjusted(0, 26, 0, 0),
+                thumb_rect.adjusted(0, half + 6, 0, 0),
                 Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
                 version.get("number_text", ""),
             )

@@ -16,6 +16,8 @@ hard-codes a colour.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QGuiApplication, QPalette
 from PySide6.QtWidgets import QApplication, QWidget
@@ -58,7 +60,7 @@ DARK = Palette(
     live="#6DBE77",
     live_soft="#24342A",
     assumed="#D9A441",
-    stale="#5C5C5C",
+    stale="#6E6E6E",
     danger="#E5645F",
     danger_soft="#3A2423",
     thumb="#2F2F2F",
@@ -114,6 +116,9 @@ LIGHT = Palette(
     task_done="#1F9D57",
 )
 
+#: The style sheet's images (a tick, a chevron), as a path Qt reads on every OS.
+RESOURCES = (Path(__file__).resolve().parent / "resources").as_posix()
+
 _current = {"palette": DARK, "name": "dark"}
 
 
@@ -126,6 +131,8 @@ def resolve_theme(name: str) -> str:
     if name in ("dark", "light"):
         return name
     hints = QGuiApplication.styleHints()
+    if hints is not None and hasattr(hints, "unsetColorScheme"):
+        hints.unsetColorScheme()  # the system's, not the one apply_theme set
     scheme = hints.colorScheme() if hints is not None else Qt.ColorScheme.Unknown
     return "light" if scheme == Qt.ColorScheme.Light else "dark"
 
@@ -316,6 +323,8 @@ QToolButton[role="filter-menu"]::menu-indicator,
 QToolButton[role="filter-menu-active"]::menu-indicator {{ image: none; width: 0; }}
 QLabel[role="section-filtered"] {{ color: {filtered_text}; font-size: 11px; font-weight: 700;
                                   letter-spacing: 1px; }}
+QComboBox::drop-down {{ border: none; width: 18px; }}
+QComboBox::down-arrow {{ image: url({res}/chevron.svg); width: 10px; height: 10px; }}
 QComboBox QAbstractItemView {{ background: {surface}; border: 1px solid {border};
                               selection-background-color: {accent_soft};
                               selection-color: {text}; }}
@@ -329,6 +338,7 @@ QTreeView::item:selected, QListView::item:selected {{ background: {accent_soft};
 
 QTableView {{ background: transparent; border: 1px solid {border}; border-radius: 2px;
              gridline-color: {border}; }}
+QTableView::item {{ padding: 0 6px; }}
 QHeaderView::section {{ background: {surface_alt}; color: {muted}; border: none;
                        border-bottom: 1px solid {border}; padding: 5px 8px;
                        font-size: 11px; font-weight: 600; }}
@@ -345,7 +355,8 @@ QMenu::separator {{ height: 1px; background: {border}; margin: 4px 6px; }}
 
 QCheckBox::indicator {{ width: 16px; height: 16px; border: 1px solid {border};
                        border-radius: 2px; background: {surface_alt}; }}
-QCheckBox::indicator:checked {{ background: {accent}; border-color: {accent}; }}
+QCheckBox::indicator:checked {{ background: {accent}; border-color: {accent};
+                               image: url({res}/check.svg); }}
 QTreeView::indicator {{ width: 14px; height: 14px; border: 1px solid {muted};
                      border-radius: 2px; background: {surface_alt}; }}
 QTreeView::indicator:checked {{ background: {accent}; border-color: {accent}; }}
@@ -400,5 +411,10 @@ def apply_theme(app: QApplication, setting: str) -> str:
         QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText, QColor(palette.stale)
     )
     app.setPalette(qt_palette)
-    app.setStyleSheet(STYLE.format(**palette))
+    hints = QGuiApplication.styleHints()
+    if hints is not None and hasattr(hints, "setColorScheme"):
+        # Qt 6.8+: windows' own title bars (Windows) follow the hub's theme, also when a
+        # DCC that runs light owns the window.
+        hints.setColorScheme(Qt.ColorScheme.Dark if name == "dark" else Qt.ColorScheme.Light)
+    app.setStyleSheet(STYLE.format(res=RESOURCES, **palette))
     return name
