@@ -37,6 +37,7 @@ from tik_manager5_hub.dccs import (
     launch_dcc,
     normalise_dcc,
 )
+from tik_manager5_hub.views.dcc_icons import dcc_icon
 
 if TYPE_CHECKING:
     from tik_manager5_hub.main_window import MainWindow
@@ -47,6 +48,13 @@ __all__ = ["LAUNCH_WAIT_S", "LaunchActions"]
 LAUNCH_WAIT_S = 600.0
 #: How often it looks.
 WATCH_MS = 500
+
+
+def _set_logo(action: Any, dcc: str | None) -> None:
+    """Put the DCC's own logo on a launch menu ``action``, where it has one."""
+    icon = dcc_icon(dcc)
+    if icon is not None:
+        action.setIcon(icon)
 
 
 def _installed_key(configured: dict[str, str]) -> tuple:
@@ -162,6 +170,7 @@ class LaunchActions:
             action = menu.addAction(
                 text, lambda p=profile: self.launch(target["id"], profile=p, target=target)
             )
+            _set_logo(action, profile.dcc)
             action.setToolTip(f"Launch profile {profile.name}")
         with_profile = {p.dcc for p in profiles}
         others = [d for d in self.installed_dccs() if d not in with_profile]
@@ -169,10 +178,11 @@ class LaunchActions:
             if profiles:
                 menu.addSeparator()
             for dcc in others:
-                menu.addAction(
+                action = menu.addAction(
                     display_name(dcc),
                     lambda d=dcc: self.launch(target["id"], dcc=d, target=target),
                 )
+                _set_logo(action, dcc)
         if not profiles and not others:
             menu.addAction("No DCC found on this machine").setEnabled(False)
         menu.addSeparator()

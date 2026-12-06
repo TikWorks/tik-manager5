@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QPushButton
 
 from tik_manager5_hub.dccs import display_name
 from tik_manager5_hub.theme import set_role
+from tik_manager5_hub.views.dcc_icons import dcc_icon
 
 __all__ = ["DccBar", "fill_tools_menu", "scene_text"]
 
@@ -100,6 +101,8 @@ class DccBar(QFrame):
         layout.setSpacing(10)
         self.dot = QLabel("●")
         set_role(self.dot, "live")
+        self.logo = QLabel()  # the DCC's own logo, hidden for a DCC without one
+        self.logo.hide()
         self.name = QLabel("")
         set_role(self.name, "appname")
         self.scene = QPushButton("")
@@ -109,6 +112,7 @@ class DccBar(QFrame):
         self.detail = QLabel("")
         set_role(self.detail, "muted")
         layout.addWidget(self.dot)
+        layout.addWidget(self.logo)
         layout.addWidget(self.name)
         layout.addWidget(self.scene)
         layout.addWidget(self.detail, 1)
@@ -148,6 +152,10 @@ class DccBar(QFrame):
 
     def set_dcc(self, dcc: dict[str, Any]) -> None:
         self.name.setText(f"{display_name(dcc.get('name'))} {dcc.get('version') or ''}".strip())
+        icon = dcc_icon(dcc.get("name"))
+        if icon is not None:
+            self.logo.setPixmap(icon.pixmap(18, 18))
+        self.logo.setVisible(icon is not None)
         self.preview.setVisible(bool(dcc.get("can_preview")))
 
     def set_state(self, state: dict[str, Any] | None, *, busy: bool = False) -> None:

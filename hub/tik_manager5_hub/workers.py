@@ -44,6 +44,7 @@ class Background:
         self._bridge = _Bridge()
         self._pending = 0
         self._lock = threading.Lock()
+        self._closed = False
 
     def busy(self) -> bool:
         """True while a job runs or its result has not reached the UI thread yet."""
@@ -84,10 +85,14 @@ class Background:
             self.on_ui(self._finish(None if done is None else (lambda r=result: done(r))))
 
         with self._lock:
+            if self._closed:  # the window closed: a late job (a timer's) has no one to answer
+                return
             self._pending += 1
         self._pool.submit(work)
 
     def shutdown(self) -> None:
+        with self._lock:
+            self._closed = True
         self._pool.shutdown(wait=False, cancel_futures=True)
 
 

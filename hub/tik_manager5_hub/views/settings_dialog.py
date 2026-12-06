@@ -71,6 +71,7 @@ from tik_manager5_hub.views.category_publish import (
     _SettingsForm,
     summary,
 )
+from tik_manager5_hub.views.dcc_icons import add_dcc_item
 from tik_manager5_hub.views.form_fields import DictEditor, ListEditor, is_visible, number_box
 from tik_manager5_hub.views.launch_profile import LaunchProfileDialog, profile_summary
 
@@ -720,7 +721,7 @@ class _DefinitionsPage(_Page):
         elif self.launch:
             dcc = QComboBox()
             for dcc_id in KNOWN_DCCS:
-                dcc.addItem(display_name(dcc_id), dcc_id)
+                add_dcc_item(dcc, dcc_id)
             dcc.setCurrentIndex(max(dcc.findData(value.get("dcc", "")), 0))
             version = QLineEdit(str(value.get("version") or ""))
             version.setPlaceholderText("any; 2025, 2025.* or >=20.5,<21")
@@ -955,7 +956,7 @@ class _DccPage(_Page):
         combo = QComboBox()
         combo.setEditable(True)
         for name in KNOWN_DCCS:
-            combo.addItem(display_name(name), name)
+            add_dcc_item(combo, name)
         index = combo.findData(dcc)
         if index >= 0:
             combo.setCurrentIndex(index)
