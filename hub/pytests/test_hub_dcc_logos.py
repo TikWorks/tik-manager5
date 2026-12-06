@@ -1,5 +1,6 @@
-"""The DCCs' own logos (TM4's set): one per DCC TM4 had, found by any spelling of the DCC,
-muted for works never published, and on the launch menu, the DCC bar and Settings."""
+"""The DCCs' own logos (TM4's set plus Cinema 4D, ZBrush, Affinity): one per DCC, found
+by any spelling of the DCC, muted for works never published, and on the launch menu, the
+DCC bar and Settings."""
 
 from __future__ import annotations
 
@@ -27,10 +28,12 @@ TM4_LOGOS = (
     "gaffer",
     "trigger3",
 )
+#: Taken from the applications' own installed icons (TM4 had none for them).
+NEW_LOGOS = ("cinema4d", "zbrush", "affinity")
 
 
-def test_every_dcc_tm4_had_a_logo_for_has_one(qapp):
-    for dcc in TM4_LOGOS:
+def test_every_shipped_dcc_has_a_logo(qapp):
+    for dcc in TM4_LOGOS + NEW_LOGOS:
         assert logo_path(dcc), dcc
         pixmap = dcc_logo(dcc)
         assert pixmap is not None and pixmap.width() >= 32, dcc

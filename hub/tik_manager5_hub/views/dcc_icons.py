@@ -2,7 +2,8 @@
 launch menu and the DCC pickers in Settings.
 
 The images are in ``resources/dcc/<id>.png``, one per DCC id of ``tik_manager5.core.dccs``
-(TM4's set, ``tik_manager4/ui/theme/rc``). A DCC without a logo gets ``None`` here, and
+(TM4's set, ``tik_manager4/ui/theme/rc``; Cinema 4D, ZBrush and Affinity from
+the applications' own installed icons). A DCC without a logo gets ``None`` here, and
 its caller shows the short text badge instead. Each image is read once and kept.
 """
 
