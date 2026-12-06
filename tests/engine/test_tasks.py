@@ -11,7 +11,7 @@ from tik_manager5.engine import GrantPolicy
 from tik_manager5.engine.errors import BatchRefused, WrongKind
 from tik_manager5.engine.tasks import assignable_people, assignees, initials_of, task_status
 
-from .conftest import ANIL
+from .conftest import ADAM
 
 
 def test_assigning_is_one_record_per_person_and_task_and_repeats_are_kept_out(engine, shot):
@@ -36,13 +36,13 @@ def test_assigning_is_one_record_per_person_and_task_and_repeats_are_kept_out(en
 
 
 def test_a_project_with_no_studio_assigns_logins_but_not_odd_ids(engine, shot):
-    engine.assign([shot["task"].id], ["anil"])
-    assert [p["id"] for p in assignees(engine)[shot["task"].id]] == ["anil"]
+    engine.assign([shot["task"].id], ["adam"])
+    assert [p["id"] for p in assignees(engine)[shot["task"].id]] == ["adam"]
     with pytest.raises(WrongKind):
-        engine.assign([shot["task"].id], ["anil@ws1"])  # an actor, never a person
+        engine.assign([shot["task"].id], ["adam@ws1"])  # an actor, never a person
     with pytest.raises(WrongKind):
-        engine.assign([shot["task"].id], ["mia", "anil@ws1"])  # checked before any write
-    assert [p["id"] for p in assignees(engine)[shot["task"].id]] == ["anil"]
+        engine.assign([shot["task"].id], ["mia", "adam@ws1"])  # checked before any write
+    assert [p["id"] for p in assignees(engine)[shot["task"].id]] == ["adam"]
 
 
 def test_a_windows_login_with_its_machine_is_assigned_and_named_without_it(engine, shot):
@@ -74,29 +74,29 @@ def test_status_reads_not_started_until_set_and_null_clears_it(engine, shot):
 def test_the_people_on_a_task_move_it_along_but_only_the_lead_marks_it_done(make_engine, shot):
     admin = make_engine()
     project, task = shot["project"], shot["task"]
-    admin.create_principal(project.id, ANIL.id, "user", "anil@studio.test")
-    grant(admin, project.id, ANIL.id, project.id, ["write_work_versions", "publish"])
-    anil = make_engine(ANIL, policy=GrantPolicy(admin.store))
+    admin.create_principal(project.id, ADAM.id, "user", "adam@studio.test")
+    grant(admin, project.id, ADAM.id, project.id, ["write_work_versions", "publish"])
+    adam = make_engine(ADAM, policy=GrantPolicy(admin.store))
     with pytest.raises(PermissionDenied, match="assign"):
-        anil.set_task_status([task.id], "in_progress")  # not on the task
+        adam.set_task_status([task.id], "in_progress")  # not on the task
     with pytest.raises(PermissionDenied, match="assign"):
-        anil.assign([task.id], [ANIL.id])
-    admin.assign([task.id], [ANIL.id])
-    anil.refresh()
-    anil.set_task_status([task.id], "in_progress")
-    anil.set_task_status([task.id], "review")
+        adam.assign([task.id], [ADAM.id])
+    admin.assign([task.id], [ADAM.id])
+    adam.refresh()
+    adam.set_task_status([task.id], "in_progress")
+    adam.set_task_status([task.id], "review")
     with pytest.raises(PermissionDenied, match="assign"):
-        anil.set_task_status([task.id], "done")
+        adam.set_task_status([task.id], "done")
     admin.refresh()
     admin.set_task_status([task.id], "done")
-    anil.refresh()
+    adam.refresh()
     with pytest.raises(PermissionDenied, match="assign"):
-        anil.set_task_status([task.id], "in_progress")  # reopening is the lead's
-    admin.unassign([task.id], [ANIL.id])
+        adam.set_task_status([task.id], "in_progress")  # reopening is the lead's
+    admin.unassign([task.id], [ADAM.id])
     admin.set_task_status([task.id], "review")
-    anil.refresh()
+    adam.refresh()
     with pytest.raises(PermissionDenied, match="assign"):
-        anil.set_task_status([task.id], "in_progress")  # no longer on it
+        adam.set_task_status([task.id], "in_progress")  # no longer on it
 
 
 def test_a_status_batch_with_one_refused_task_changes_none_of_them(make_engine, shot):
@@ -104,31 +104,31 @@ def test_a_status_batch_with_one_refused_task_changes_none_of_them(make_engine, 
     project, task = shot["project"], shot["task"]
     other = admin.create_task(shot["shot"].id, "comp", ["Comp"])
     third = admin.create_task(shot["shot"].id, "light", ["Light"])
-    admin.create_principal(project.id, ANIL.id, "user", "anil@studio.test")
-    grant(admin, project.id, ANIL.id, project.id, ["write_work_versions", "publish"])
-    admin.assign([task.id], [ANIL.id])
-    anil = make_engine(ANIL, policy=GrantPolicy(admin.store))
+    admin.create_principal(project.id, ADAM.id, "user", "adam@studio.test")
+    grant(admin, project.id, ADAM.id, project.id, ["write_work_versions", "publish"])
+    admin.assign([task.id], [ADAM.id])
+    adam = make_engine(ADAM, policy=GrantPolicy(admin.store))
     with pytest.raises(PermissionDenied, match="assign"):
-        anil.set_task_status([task.id, other.id], "in_progress")  # not on the other
-    assert task_status(anil.index, task.id) == "not_started"
+        adam.set_task_status([task.id, other.id], "in_progress")  # not on the other
+    assert task_status(adam.index, task.id) == "not_started"
     with pytest.raises(BatchRefused) as caught:
-        anil.set_task_status([task.id, other.id, third.id], "in_progress")
+        adam.set_task_status([task.id, other.id, third.id], "in_progress")
     assert [i for i, _why in caught.value.problems] == [other.id, third.id]
-    admin.assign([other.id], [ANIL.id])
+    admin.assign([other.id], [ADAM.id])
     admin.set_task_status([other.id], "done")
-    anil.refresh()
+    adam.refresh()
     with pytest.raises(PermissionDenied, match="assign"):
-        anil.set_task_status([task.id, other.id], "review")  # reopening is the lead's
-    assert task_status(anil.index, task.id) == "not_started"
+        adam.set_task_status([task.id, other.id], "review")  # reopening is the lead's
+    assert task_status(adam.index, task.id) == "not_started"
 
 
 def test_the_picker_offers_the_acting_person_first_and_the_logins_seen(make_engine, shot):
     arda = make_engine()
-    anil = make_engine(ANIL)
-    anil.create_work(shot["category"].id, "mine", "maya")
+    adam = make_engine(ADAM)
+    adam.create_work(shot["category"].id, "mine", "maya")
     arda.refresh()
     people = assignable_people(arda)
-    assert [(p["id"], p["me"]) for p in people] == [("arda", True), ("anil", False)]
+    assert [(p["id"], p["me"]) for p in people] == [("arda", True), ("adam", False)]
     assert people[0]["initials"] == "AR"
 
 
@@ -144,8 +144,8 @@ def test_assigning_many_tasks_reads_the_assignments_once(engine, shot, monkeypat
     task = shot["task"]
     others = [engine.create_task(shot["shot"].id, name, ["Comp"]) for name in ("comp", "fx")]
     tasks = [task.id] + [t.id for t in others]
-    engine.assign([task.id], ["anil"])
-    engine.unassign([task.id], ["anil"])  # ended: not on the task any more
+    engine.assign([task.id], ["adam"])
+    engine.unassign([task.id], ["adam"])  # ended: not on the task any more
     engine.assign([others[0].id], ["arda"])
     reads = []
     real_records = engine.index.records
@@ -156,13 +156,13 @@ def test_assigning_many_tasks_reads_the_assignments_once(engine, shot, monkeypat
         return real_records(kind, *args, **kwargs)
 
     monkeypatch.setattr(engine.index, "records", records)
-    written = engine.assign(tasks, ["anil", "arda"])
+    written = engine.assign(tasks, ["adam", "arda"])
     assert len(reads) == 1
     assert len(written) == 5  # arda was already on comp
-    ended = engine.unassign(tasks[:2], ["anil"])
+    ended = engine.unassign(tasks[:2], ["adam"])
     assert len(reads) == 2 and len(ended) == 2
     monkeypatch.undo()
     on = assignees(engine)
     assert [p["id"] for p in on[task.id]] == ["arda"]
     assert [p["id"] for p in on[others[0].id]] == ["arda"]
-    assert [p["id"] for p in on[others[1].id]] == ["anil", "arda"]
+    assert [p["id"] for p in on[others[1].id]] == ["adam", "arda"]

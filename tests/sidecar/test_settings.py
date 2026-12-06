@@ -126,20 +126,20 @@ def test_project_settings_need_configure(api, backend, tmp_path, opened):
 
     engine = api.project(opened["handle"]).engine
     project = opened["project"]["id"]
-    engine.create_principal(project, "Anil")
-    grant(engine, project, "anil", project, ["read_meta"])
-    anil_api = SidecarApi(
-        Principal("anil", "Anil"),
+    engine.create_principal(project, "Adam")
+    grant(engine, project, "adam", project, ["read_meta"])
+    adam_api = SidecarApi(
+        Principal("adam", "Adam"),
         store_factory=lambda root, actor: MemoryStore(actor, backend),
         host="ws2",
     )
-    anil = Dispatcher(anil_api)
-    handle = anil.call("project.open", {"project_root": str(tmp_path), "policy": "grants"})[
+    adam = Dispatcher(adam_api)
+    handle = adam.call("project.open", {"project_root": str(tmp_path), "policy": "grants"})[
         "handle"
     ]
-    assert _items(anil.call("settings.get", {"handle": handle}))
+    assert _items(adam.call("settings.get", {"handle": handle}))
     with pytest.raises(PermissionDenied):
-        anil.call(
+        adam.call(
             "settings.set",
             {
                 "handle": handle,

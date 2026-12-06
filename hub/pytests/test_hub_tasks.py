@@ -67,14 +67,14 @@ def test_the_task_bar_shows_status_and_people_and_takes_people_off(window, proje
     bar = window.works_panel.task_bar
     assert bar.isVisible() and bar.status_button.text().startswith("Not started")
     assert bar.chips == {}
-    assert window.assign_people([model], [me, "anil"])
+    assert window.assign_people([model], [me, "adam"])
     window.settle()
-    assert set(bar.chips) == {me, "anil"}
+    assert set(bar.chips) == {me, "adam"}
     _actions(bar.status_menu)["In progress"].trigger()
     window.settle()
     assert _node(window, "task", "model", "Assets / Hero")["task_status"] == "in_progress"
     assert bar.status_button.text().startswith("In progress")
-    bar.unassign.emit("anil")
+    bar.unassign.emit("adam")
     window.settle()
     assert set(bar.chips) == {me}
 
@@ -88,7 +88,7 @@ def test_the_picker_assigns_several_tasks_and_shows_who_is_on_some(window, proje
     me = _open(window, project)
     model = _node(window, "task", "model", "Assets / Hero")
     rig = _node(window, "task", "rig", "Assets / Hero")
-    window.assign_people([model], ["anil"])
+    window.assign_people([model], ["adam"])
     window.settle()
     tasks = [_node(window, "task", "model", "Assets / Hero"), rig]
     picker = window.open_people_picker(tasks)
@@ -99,16 +99,16 @@ def test_the_picker_assigns_several_tasks_and_shows_who_is_on_some(window, proje
         picker.list.item(i).data(Qt.ItemDataRole.UserRole + 7) for i in range(picker.list.count())
     ]
     assert ids[0] == me  # the person acting comes first
-    anil = picker.item_for("anil")
-    assert anil.checkState() == Qt.CheckState.PartiallyChecked and "on 1 of 2" in anil.text()
-    anil.setCheckState(Qt.CheckState.Checked)  # a click goes all the way
+    adam = picker.item_for("adam")
+    assert adam.checkState() == Qt.CheckState.PartiallyChecked and "on 1 of 2" in adam.text()
+    adam.setCheckState(Qt.CheckState.Checked)  # a click goes all the way
     window.settle()
     for label in ("model", "rig"):
-        assert "anil" in [
+        assert "adam" in [
             p["id"] for p in _node(window, "task", label, "Assets / Hero")["assignees"]
         ]
-    assert picker.item_for("anil").checkState() == Qt.CheckState.Checked
-    picker.item_for("anil").setCheckState(Qt.CheckState.Unchecked)
+    assert picker.item_for("adam").checkState() == Qt.CheckState.Checked
+    picker.item_for("adam").setCheckState(Qt.CheckState.Unchecked)
     window.settle()
     assert _node(window, "task", "rig", "Assets / Hero")["assignees"] == []
     picker.search.setText("zz-nobody")
@@ -203,5 +203,5 @@ def test_pickers_and_menus_opened_again_and_again_do_not_pile_up(window, project
     assert window.findChildren(PeoplePicker) == [last]
     assert len(window.findChildren(QMenu)) == menus
     # The picker still follows the tasks after the old one went.
-    assert window.assign_people(tasks, ["anil"]) and window.people_picker is last
+    assert window.assign_people(tasks, ["adam"]) and window.people_picker is last
     last.close()

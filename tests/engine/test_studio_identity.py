@@ -23,7 +23,7 @@ from tik_manager5.engine.settings import (
 )
 from tik_manager5.store.fs import store as store_mod
 
-from .conftest import ANIL, ARDA
+from .conftest import ADAM, ARDA
 
 
 def snapshot(folder: Path) -> dict[str, tuple[int, int]]:
@@ -48,7 +48,7 @@ def test_racing_inits_agree_on_one_uid(tmp_path):
     uids, errors = [], []
 
     def init(i):
-        studio = Studio(tmp_path, ARDA if i % 2 else ANIL, host=f"ws{i}", max_age=0)
+        studio = Studio(tmp_path, ARDA if i % 2 else ADAM, host=f"ws{i}", max_age=0)
         barrier.wait()
         try:
             studio.create(f"Studio {i}")
@@ -94,7 +94,7 @@ def test_an_old_studio_gets_its_uid_once(tmp_path):
     engine = old.engine()
     engine.ctx.write(Record.new("studio", None, "arda", {"name": "Old"}, id=STUDIO_RECORD_ID))
     assert old.uid is None and old.name == "Old"
-    first, second = Studio(tmp_path, ARDA, host="a"), Studio(tmp_path, ANIL, host="b")
+    first, second = Studio(tmp_path, ARDA, host="a"), Studio(tmp_path, ADAM, host="b")
     first.set("preview", "codec", "h264")
     second.set("preview", "crf_value", 20)
     assert first.uid == second.uid and is_id(first.uid)
@@ -125,7 +125,7 @@ def test_reading_a_studio_never_writes(tmp_path, monkeypatch):
     os.chmod(studio_dir / ".tik-studio", 0o555)
     try:
         UserSettings.load().set("general", "studio_folder", str(studio_dir))
-        reader = Studio(studio_dir, ANIL, host="ci")
+        reader = Studio(studio_dir, ADAM, host="ci")
         resolved = resolve(studio=reader)
         assert resolved.get("preview", "codec") == "h264"
         assert "Groom" in resolved.categories()

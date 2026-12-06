@@ -15,7 +15,7 @@ from tik_manager5.localization.send import SendRefused
 from tik_manager5.store.memory import MemoryStore
 from tik_manager5.store.port import ClaimState
 
-from .conftest import ANIL, ARDA, FakeSceneHandler
+from .conftest import ADAM, ARDA, FakeSceneHandler
 from .test_publishing import _extract
 
 
@@ -170,9 +170,9 @@ def test_a_cached_publish_waits_on_this_machine(world):
         arda.promote_publish_version(second.id)
     # This machine resolves it; another machine does not see it as live.
     assert arda.resolve(second.parent_id).id == second.id
-    anil = world["make"](ANIL, "ANIL-PC")
-    assert anil.resolve(second.parent_id) is None
-    assert anil.locate(second.id).where == "elsewhere"
+    adam = world["make"](ADAM, "ADAM-PC")
+    assert adam.resolve(second.parent_id) is None
+    assert adam.locate(second.id).where == "elsewhere"
     assert arda.locate(second.id).where == "local"
 
     # Send: the whole package, verified; then live moves forward and the hooks run.
@@ -188,9 +188,9 @@ def test_a_cached_publish_waits_on_this_machine(world):
     (older,) = arda.send([first.id])
     assert older.ok
     assert arda.store.read_pointer(live_pointer(second.parent_id)).value == second.id
-    anil.refresh()
-    assert anil.resolve(second.parent_id).id == second.id
-    assert anil.locate(second.id).where == "origin"
+    adam.refresh()
+    assert adam.resolve(second.parent_id).id == second.id
+    assert adam.locate(second.id).where == "origin"
     assert arda.verify_publish_version(second.id) == []
     (again,) = arda.send([second.id])
     assert again.ok and again.outcome == "already"

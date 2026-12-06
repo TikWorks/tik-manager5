@@ -279,10 +279,10 @@ def test_local_notice_goes_in_the_notices_and_disables_open(attached):
     card = QFrame()
     card.setObjectName("local_state")
     attached.notices.addWidget(card)
-    attached.disable_unreachable("Only on ws-anil")
+    attached.disable_unreachable("Only on ws-adam")
     for name in ("reference:cache", "import:cache"):
         button = attached.findChild(QPushButton, name)
-        assert not button.isEnabled() and button.toolTip() == "Only on ws-anil"
+        assert not button.isEnabled() and button.toolTip() == "Only on ws-adam"
     menu = attached.findChild(QPushButton, "open_publish").menu()
     assert not any(a.isEnabled() for a in menu.actions())
 

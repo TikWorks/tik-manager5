@@ -6,7 +6,7 @@ Status: accepted on 2026-10-09.
 
 Annotations (label, status, tag, deleted, subproject_type) used to resolve to
 the value written by the target's creator, then the greatest record id. So if
-Arda created a subproject and deleted it, Anil could never restore it: Arda's
+Arda created a subproject and deleted it, Adam could never restore it: Arda's
 delete kept winning. A later rename by anyone but the creator could be ignored
 for good. The owner chose "latest change wins".
 

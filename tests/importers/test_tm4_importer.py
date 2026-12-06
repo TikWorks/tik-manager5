@@ -347,7 +347,7 @@ def test_events_one_per_record(clean_import):
 def test_principals_never_carry_passwords(clean_import):
     store, _ = clean_import
     principals = {r.body["name"]: r for r in records(store, "principal")}
-    assert set(principals) == {"Admin", "Arda Kutlu", "Anil"}
+    assert set(principals) == {"Admin", "Arda Kutlu", "Adam"}
     arda = principals["Arda Kutlu"]
     assert arda.body == {
         "name": "Arda Kutlu",
@@ -436,7 +436,7 @@ def test_tm5_numbers_win_over_late_tm4_versions(tmp_path):
     TM4Importer(root, commons=COMMONS).apply(MemoryStore("importer", backend), "arda")
     tm5 = MemoryStore("artist", backend)
     work_id = by_key(tm5)[BOB_MODEL].id
-    tm5.claim(work_id, 4, "artist-token", {"user": "anil"})
+    tm5.claim(work_id, 4, "artist-token", {"user": "adam"})
 
     work_json = root / BOB_MODEL.removeprefix("work:")
     data = json.loads(work_json.read_text())
@@ -446,7 +446,7 @@ def test_tm5_numbers_win_over_late_tm4_versions(tmp_path):
     result = TM4Importer(root, commons=COMMONS).apply(MemoryStore("importer", backend), "arda")
     assert result.created == {}
     collision = result.by_code(Code.CLAIM_COLLISION)
-    assert len(collision) == 1 and "anil" in collision[0].message
+    assert len(collision) == 1 and "adam" in collision[0].message
     assert tm5.list_claims(work_id)[-1].owner_token == "artist-token"
 
 

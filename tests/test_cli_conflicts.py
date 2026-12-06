@@ -15,15 +15,15 @@ def _run(capsys, *argv):
 
 
 def _concurrent_renames(root, monkeypatch, path_label="SH0010"):
-    """Arda and Anil rename the same shot on two machines that had not synced yet."""
+    """Arda and Adam rename the same shot on two machines that had not synced yet."""
     arda = Engine.open(root, Principal("arda"), host="ws1")
-    anil = Engine.open(root, Principal("anil"), host="ws2")
+    adam = Engine.open(root, Principal("adam"), host="ws2")
     (shot,) = [r for r in arda.index.records("subproject") if arda.label(r.id) == path_label]
     with monkeypatch.context() as m:
-        for eng in (arda, anil):
+        for eng in (arda, adam):
             m.setattr(eng.ctx.index, "refresh", lambda: None)
         a = arda.rename(shot.id, "Hero")
-        b = anil.rename(shot.id, "Villain")
+        b = adam.rename(shot.id, "Villain")
     return shot, max([a, b], key=lambda r: r.id).body["value"]
 
 
@@ -43,7 +43,7 @@ def test_lists_conflicts_in_plain_words(tmp_path, capsys, monkeypatch):
     assert lines[0] == "1 conflict in Show:"
     assert lines[1] == f"  Show / Shots / SQ010 / {shown} (subproject)"
     assert lines[2] == (
-        "    Renamed to “Villain” by anil and to “Hero” by arda at the same time; "
+        "    Renamed to “Villain” by adam and to “Hero” by arda at the same time; "
         f"showing “{shown}”."
     )
     assert "Resolve…" in lines[3]

@@ -17,7 +17,7 @@ from tik_manager5.engine.publishing import (
 )
 from tik_manager5.store.port import ClaimState
 
-from .conftest import ANIL, FakeSceneHandler
+from .conftest import ADAM, FakeSceneHandler
 
 PUBLISH_DIR = "SEQ01/SH010/anim/Animation/maya/publish/anim_Animation_main"
 
@@ -209,7 +209,7 @@ def test_one_publish_per_work(engine, shot, work_version):
 def test_concurrent_first_publishes_create_one_publish(make_engine, shot):
     arda = make_engine()
     v1 = arda.new_work_version(shot["work"].id, FakeSceneHandler())
-    engines = {"arda": arda, "anil": make_engine(ANIL), "arda2": make_engine(actor="arda@ws2")}
+    engines = {"arda": arda, "adam": make_engine(ADAM), "arda2": make_engine(actor="arda@ws2")}
     barrier = threading.Barrier(len(engines))
     results, errors = {}, []
 
@@ -263,7 +263,7 @@ def test_resolve_without_refresh_uses_the_index_as_it_is(
     p1 = engine.publish(work_version.id, _extract({"m": ("a", b"1")}), "m")
     publish = p1.parent_id
     engine.promote_publish_version(p1.id)
-    other = make_engine(ANIL)
+    other = make_engine(ADAM)
     other.refresh()
     p2 = engine.publish(work_version.id, _extract({"m": ("a", b"2")}), "m")
     calls = []
@@ -288,7 +288,7 @@ def test_promote_and_resolve_via_promoted(engine, make_engine, work_version):
     assert engine.store.read_pointer(promoted_pointer(publish)).value == p2.id
     assert engine.resolve(publish, via="promoted").id == p2.id
     # Promote may go back; live stays on the highest.
-    other = make_engine(ANIL)
+    other = make_engine(ADAM)
     other.promote_publish_version(p1.id)
     assert engine.resolve(publish, via="promoted").id == p1.id
     assert engine.resolve(publish).id == p2.id
@@ -320,7 +320,7 @@ def test_published_work_version_is_frozen(engine, shot, work_version):
 
 def test_is_frozen(engine, make_engine, work_version):
     assert not engine.is_frozen(work_version.id)
-    other = make_engine(ANIL)
+    other = make_engine(ADAM)
     pub = other.publish(work_version.id, _extract({"m": ("a", b"1")}), "m")
     engine.refresh()
     assert engine.is_frozen(work_version.id)

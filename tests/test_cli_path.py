@@ -45,7 +45,7 @@ def test_path_of_a_work_version_file(tmp_path, capsys):
     root = tmp_path / "show"
     _run(capsys, "init", root, "--name", "Show")
     _run(capsys, "create", "task", root, "model", "--categories", "Model")
-    engine = Engine.open(root, Principal("anil"), host="ws")
+    engine = Engine.open(root, Principal("adam"), host="ws")
     project = engine.index.records("project")[0]
     (task,) = engine.children(project.id, "task")
     (category,) = engine.children(task.id, "category")

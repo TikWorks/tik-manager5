@@ -10,7 +10,7 @@ from conftest import sample
 
 @pytest.fixture
 def conflicted(window, project):
-    """SH0010 renamed by Arda and Anil at once, and the project's fps set by both."""
+    """SH0010 renamed by Arda and Adam at once, and the project's fps set by both."""
     root = project[0]
     window.open_project(str(root))
     window.settle()
@@ -42,7 +42,7 @@ def test_keep_the_other_name(window, conflicted, dialogs):
     shot = _node(window, conflicted["shot"])
     shown = shot["label"]
     other = "SH0010A" if shown == "SH0011" else "SH0011"
-    other_id = conflicted["name"]["arda"] if other == "SH0010A" else conflicted["name"]["anil"]
+    other_id = conflicted["name"]["arda"] if other == "SH0010A" else conflicted["name"]["adam"]
 
     def pick(d):
         (choice,) = d.choices
@@ -114,7 +114,7 @@ def test_conflicting_notes_on_a_work_version(window, project, dialogs):
     def keep_wip(d):
         (choice,) = d.choices
         assert choice.conflict["field"] == "note"
-        choice.pick(notes["anil"])
+        choice.pick(notes["adam"])
 
     dialogs.answers = [{"_before": keep_wip}]
     window.resolve_conflict({**version, "kind": "work_version", "number_text": "v001"})

@@ -6,7 +6,7 @@ comes from records (``storage_state``) and, for the one selected version, ``loca
 
 - a badge on version rows, in the details and a count in the tree and on work rows
   ("2 not sent"), each with a sentence as its tooltip, a legend, and a "Not sent" filter;
-- "Anil's hub is open now" when the owner of an unsent version can be reached;
+- "Adam's hub is open now" when the owner of an unsent version can be reached;
 - Send to Studio, Send All, Ask to Send (the owner sees "Bob asked for v009 [Send]") and
   Mark as Lost, per version or for every version of a dead machine;
 - the newest version this machine can open is picked by default, with a warning naming

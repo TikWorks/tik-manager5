@@ -81,7 +81,7 @@ def local_time(iso: str | None, *, now: datetime | None = None) -> str:
 
 
 def omitted_text(info: dict[str, Any] | None, verb: str = "Omitted") -> str:
-    """Who omitted it, when and why ("Omitted by anil on 12 Oct 21:49: cut from the
+    """Who omitted it, when and why ("Omitted by adam on 12 Oct 21:49: cut from the
     edit"), or "" when not omitted."""
     if not info:
         return ""
@@ -123,7 +123,7 @@ def initials(name: str) -> str:
 
 
 def open_by_text(people: list[dict[str, Any]]) -> str:
-    """``Open by Anil Demir +1`` for a work's presence notes, or ""."""
+    """``Open by Adam Davis +1`` for a work's presence notes, or ""."""
     if not people:
         return ""
     first = author_name(str(people[0].get("name") or people[0].get("user") or "")) or "someone"
@@ -141,7 +141,7 @@ def open_by_initials(people: list[dict[str, Any]]) -> str:
 
 
 def open_by_names(people: list[dict[str, Any]]) -> str:
-    """``Open by Anil Demir, Leo`` (every name, for a tooltip), or ""."""
+    """``Open by Adam Davis, Leo`` (every name, for a tooltip), or ""."""
     names = [
         author_name(str(p.get("name") or p.get("user") or "")) or "someone" for p in people or []
     ]
@@ -149,7 +149,7 @@ def open_by_names(people: list[dict[str, Any]]) -> str:
 
 
 def version_meta(record: dict[str, Any], dcc: str | None = None) -> str:
-    """``anil    21:49    .ma 2025``: spaced, no separators."""
+    """``adam    21:49    .ma 2025``: spaced, no separators."""
     body = record.get("body") or {}
     author = str(body.get("author") or record.get("created_by") or "")
     parts = [author_name(author)]

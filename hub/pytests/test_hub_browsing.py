@@ -218,11 +218,11 @@ def test_browse_functions_without_a_window():
     assert tree_matches(nodes, "anim") == {"p", "s", "s1", "t", "c"}
     works = [
         {"id": "1", "label": "a", "created_by": "arda", "dcc": "maya", "task_assignees": []},
-        {"id": "2", "label": "b", "created_by": "anil", "dcc": "Nuke", "task_assignees": ["arda"]},
+        {"id": "2", "label": "b", "created_by": "adam", "dcc": "Nuke", "task_assignees": ["arda"]},
     ]
     assert [w["id"] for w in filter_works(works, mine=True, me="arda")] == ["1"]
     # Saving a version of someone else's work makes it yours too.
-    works[1]["version_authors"] = ["anil", "arda"]
+    works[1]["version_authors"] = ["adam", "arda"]
     assert [w["id"] for w in filter_works(works, mine=True, me="arda")] == ["1", "2"]
     assert filter_works(works, mine=True, me="") == []
     del works[1]["version_authors"]

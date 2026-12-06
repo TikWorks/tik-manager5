@@ -101,7 +101,7 @@ def test_categories_are_edited_the_same_way(opened):
 
 def test_other_clients_see_edits_through_events(api, rpc, opened, tmp_path):
     c = opened["call"]
-    other = rpc.call("project.open", {"project_root": str(tmp_path), "principal": "anil"})
+    other = rpc.call("project.open", {"project_root": str(tmp_path), "principal": "adam"})
     h2 = other["handle"]
     cursor = rpc.call("events.cursor", {"handle": h2})["cursor"]
     c("structure.rename", record_id=opened["shot"]["id"], label="Hero")
@@ -129,8 +129,8 @@ def test_annotations_set_obeys_the_same_rules(rpc, opened):
     assert err["data"]["type"] == "NameCollision"
 
 
-def _anil(rpc, tmp_path):
-    opened = rpc.call("project.open", {"project_root": str(tmp_path), "principal": "anil"})
+def _adam(rpc, tmp_path):
+    opened = rpc.call("project.open", {"project_root": str(tmp_path), "principal": "adam"})
     handle = opened["handle"]
 
     def c(method, **params):
@@ -141,31 +141,31 @@ def _anil(rpc, tmp_path):
 
 def test_latest_change_wins_across_clients(rpc, opened, tmp_path):
     arda = opened["call"]
-    _h, anil = _anil(rpc, tmp_path)
+    _h, adam = _adam(rpc, tmp_path)
     shot, task = opened["shot"]["id"], opened["task"]["id"]
     deleted = arda("structure.delete", record_id=task)
-    restored = anil("structure.restore", record_id=task)
+    restored = adam("structure.restore", record_id=task)
     assert restored["body"]["supersedes"] == [deleted["id"]]
     arda("structure.rename", record_id=shot, label="Hero")
-    anil("structure.rename", record_id=shot, label="Villain")
-    for c in (arda, anil):
+    adam("structure.rename", record_id=shot, label="Villain")
+    for c in (arda, adam):
         nodes = _tree(c)
-        assert task in nodes  # anil's restore beat arda's earlier delete
-        assert nodes[shot]["label"] == "Villain"  # anil's later rename beat arda's
+        assert task in nodes  # adam's restore beat arda's earlier delete
+        assert nodes[shot]["label"] == "Villain"  # adam's later rename beat arda's
 
 
 def test_concurrent_renames_through_the_sidecar(api, rpc, opened, tmp_path, monkeypatch):
     arda = opened["call"]
-    h2, anil = _anil(rpc, tmp_path)
+    h2, adam = _adam(rpc, tmp_path)
     shot = opened["shot"]["id"]
     for handle in (opened["handle"], h2):
         monkeypatch.setattr(api.project(handle).engine.index, "refresh", lambda: None)
     a = arda("structure.rename", record_id=shot, label="Hero")
-    b = anil("structure.rename", record_id=shot, label="Villain")
+    b = adam("structure.rename", record_id=shot, label="Villain")
     assert a["body"]["supersedes"] == [] and b["body"]["supersedes"] == []
     monkeypatch.undo()
     winner, loser = sorted([a, b], key=lambda r: r["id"], reverse=True)
-    for handle, c in ((opened["handle"], arda), (h2, anil)):
+    for handle, c in ((opened["handle"], arda), (h2, adam)):
         index = api.project(handle).engine.index
         index.refresh()
         assert _tree(c)[shot]["label"] == winner["body"]["value"]

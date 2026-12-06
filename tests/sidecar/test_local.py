@@ -13,11 +13,11 @@ def _local_version(api, opened, host="ws2"):
     engine = api.project(opened["handle"]).engine
     body = {
         "number": 7,
-        "author": "anil",
+        "author": "adam",
         "scene_path": "SEQ01/SH010/anim/Animation/maya/main/main_v007.ma",
         "storage": "local",
     }
-    record = Record.new("work_version", opened["work"]["id"], "anil", body, host=host)
+    record = Record.new("work_version", opened["work"]["id"], "adam", body, host=host)
     engine.store.put_record(record)
     engine.store.append_event("record.created", record.id, {"kind": record.kind})
     engine.refresh()
@@ -209,8 +209,8 @@ def test_the_transfer_worker_indexes_in_the_local_cache(backend, monkeypatch, tm
     engine.local.forget_settings()
     version = engine.new_work_version(work["id"], FakeSceneHandler(content="one"))
     # Written by someone else after the project opened: the worker must still see it.
-    other = MemoryStore("anil@ws2", backend)
-    note = Record.new("work_version", work["id"], "anil", {"number": 9}, host="ws2")
+    other = MemoryStore("adam@ws2", backend)
+    note = Record.new("work_version", work["id"], "adam", {"number": 9}, host="ws2")
     other.put_record(note)
     other.append_event("record.created", note.id, {"kind": note.kind})
 
@@ -225,7 +225,7 @@ def test_the_transfer_worker_indexes_in_the_local_cache(backend, monkeypatch, tm
     # Asked of the cache itself: CacheIndex.find would fetch a missed record from the store.
     assert worker._cache.get(note.id) is not None
     assert worker._cache.get(version.id) is not None
-    assert worker._cache.marks().get("anil@ws2", 0) >= 1
+    assert worker._cache.marks().get("adam@ws2", 0) >= 1
     worker._cache.close()
     assert rpc.call("project.close", {"handle": handle})
     assert handle not in api.local_transfers
@@ -298,7 +298,7 @@ def test_the_transfer_worker_writes_as_the_resolved_identity(backend, monkeypatc
     monkeypatch.setattr(identity_module, "os_login", lambda: "arda")
     monkeypatch.setenv("TIK_LOCAL_FILES", str(tmp_path.parent / (tmp_path.name + "-local")))
     api = SidecarApi(
-        store_factory=lambda root, actor: MemoryStore(actor, backend), host="ws1", requested="anil"
+        store_factory=lambda root, actor: MemoryStore(actor, backend), host="ws1", requested="adam"
     )
     rpc = Dispatcher(api)
     handle = rpc.call("project.open", {"project_root": str(tmp_path)})["handle"]

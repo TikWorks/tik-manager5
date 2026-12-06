@@ -860,7 +860,7 @@ add a person
 
 Arguments:
 
-- `name`: their name, such as 'Anil Yilmaz'
+- `name`: their name, such as 'Adam Young'
 
 Options:
 
@@ -877,7 +877,7 @@ bind an OS login to a person
 Arguments:
 
 - `person`: an id, name or login
-- `login`: the OS login, such as anil or STUDIOX\anil
+- `login`: the OS login, such as adam or STUDIOX\adam
 
 Options:
 
@@ -890,7 +890,7 @@ take an OS login away from a person
 Arguments:
 
 - `person`: an id, name or login
-- `login`: the OS login, such as anil or STUDIOX\anil
+- `login`: the OS login, such as adam or STUDIOX\adam
 
 Options:
 

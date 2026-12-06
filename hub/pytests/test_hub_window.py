@@ -79,11 +79,11 @@ def test_category_lists_works_and_versions_newest_first(window, project):
     works = _items(window.works_panel.works)
     assert [w["label"] for w in works] == ["anim_Animation_blocking", "anim_Animation_main"]
     main = works[1]
-    assert main["open_by"], "Anil's and Mia's Mayas have the work open"
+    assert main["open_by"], "Adam's and Mia's Mayas have the work open"
     versions = _items(window.works_panel.versions)
     assert [v["number"] for v in versions] == [6, 5, 4, 3, 2, 1]
     assert window.works_panel.selected_version()["number"] == 6
-    assert versions[0]["open_by_names"] == ["Anil Demir"]
+    assert versions[0]["open_by_names"] == ["Adam Davis"]
     assert ("published", "contrast", "contrast_soft") in versions[0]["badges"]
 
 

@@ -1,13 +1,13 @@
 {
     "name": "Bob_Rig_main",
-    "creator": "Anil",
+    "creator": "Adam",
     "category": "Rig",
     "dcc": "maya",
     "dcc_version": "2024",
     "versions": [
         {
             "version_number": 1,
-            "user": "Anil",
+            "user": "Adam",
             "scene_path": "Bob_Rig_main/Bob_Rig_main_v001.ma",
             "file_format": ".ma",
             "notes": "",

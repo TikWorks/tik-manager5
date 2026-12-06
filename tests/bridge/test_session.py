@@ -146,19 +146,19 @@ def test_save_on_published_work_version_becomes_increment_version(session, proje
 
 def test_save_on_someone_elses_work_version_becomes_increment_version(session, project, handler):
     start(session, project)
-    anil_engine = open_engine(str(project["root"]), user="anil")
-    anil = Session(anil_engine, FakeHandler(content="anil"))
-    anil.handler.open(handler.scene)
-    ctx = anil.context()
-    # Arda's new_work left a presence note: Anil sees who else has it open.
+    adam_engine = open_engine(str(project["root"]), user="adam")
+    adam = Session(adam_engine, FakeHandler(content="adam"))
+    adam.handler.open(handler.scene)
+    ctx = adam.context()
+    # Arda's new_work left a presence note: Adam sees who else has it open.
     assert ctx.label.startswith("anim / Animation / v001, by arda, also open by arda since ")
     assert [o.user for o in ctx.open_by] == ["arda"]
     assert not ctx.mine
 
-    result = anil.save()
+    result = adam.save()
     assert result.fell_back
     assert "arda" in result.increment_reason
-    assert result.work_version.body["author"] == "anil"
+    assert result.work_version.body["author"] == "adam"
     assert result.work_version.body["derived_from"] == ctx.work_version_id
 
 
@@ -560,10 +560,10 @@ def test_standalone_handler_session(project, tmp_path):
 # Presence ------------------------------------------------------------------------------
 
 
-def _anil(project, handler):
-    anil = Session(open_engine(str(project["root"]), user="anil"), FakeHandler(content="anil"))
-    anil.handler.open(handler.scene)
-    return anil
+def _adam(project, handler):
+    adam = Session(open_engine(str(project["root"]), user="adam"), FakeHandler(content="adam"))
+    adam.handler.open(handler.scene)
+    return adam
 
 
 def test_presence_written_on_new_work_and_shown_to_others(session, project, handler):
@@ -572,29 +572,29 @@ def test_presence_written_on_new_work_and_shown_to_others(session, project, hand
     assert session.presence_work == ctx.work_id
     assert ctx.open_by == ()  # one's own note is not "also open"
 
-    anil = _anil(project, handler)
-    anil_ctx = anil.context()
-    (arda,) = anil_ctx.open_by
+    adam = _adam(project, handler)
+    adam_ctx = adam.context()
+    (arda,) = adam_ctx.open_by
     assert (arda.user, arda.name, arda.state) == ("arda", "arda", "assumed")
     assert re.fullmatch(r"\d\d:\d\d", arda.since)
-    assert anil_ctx.label.endswith(f", by arda, also open by arda since {arda.since}")
-    assert "work_version_id" in anil.engine.who_has_open(ctx.work_id)[0].presence.info
+    assert adam_ctx.label.endswith(f", by arda, also open by arda since {arda.since}")
+    assert "work_version_id" in adam.engine.who_has_open(ctx.work_id)[0].presence.info
 
-    # Anil opens it through the DCC menu: his heartbeat notices and says so.
-    assert anil.presence_work is None
-    anil.heartbeat()
-    assert anil.presence_work == ctx.work_id
-    assert [o.user for o in session.context().open_by] == ["anil"]
+    # Adam opens it through the DCC menu: his heartbeat notices and says so.
+    assert adam.presence_work is None
+    adam.heartbeat()
+    assert adam.presence_work == ctx.work_id
+    assert [o.user for o in session.context().open_by] == ["adam"]
 
-    # Arda's heartbeat moves the beat: Anil now sees her as live, not merely assumed.
+    # Arda's heartbeat moves the beat: Adam now sees her as live, not merely assumed.
     session.heartbeat()
-    assert [o.state for o in anil.context().open_by] == ["live"]
+    assert [o.state for o in adam.context().open_by] == ["live"]
 
     # Closing clears the note; the label drops the "also open".
     session.close()
     session.close()  # harmless twice
-    assert anil.context().open_by == ()
-    assert anil.context().label == "anim / Animation / v001, by arda"
+    assert adam.context().open_by == ()
+    assert adam.context().label == "anim / Animation / v001, by arda"
 
 
 def test_presence_follows_the_open_scene(session, project, handler):

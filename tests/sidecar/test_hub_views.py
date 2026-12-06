@@ -194,35 +194,35 @@ def test_presence_who_has_open(api, rpc, opened, tmp_path):
     work_id = opened["work"]["id"]
     assert c("presence.who_has_open", work_ids=[work_id]) == {"works": {work_id: []}}
 
-    # Anil opens the work from his own engine (same backend, another actor).
-    anil = rpc.call("project.open", {"project_root": str(tmp_path), "principal": "anil"})
-    anil_engine = api.project(anil["handle"]).engine
-    v1 = anil_engine.new_work_version(work_id, FakeSceneHandler())
-    anil_engine.open_presence(work_id, v1.id, dcc="maya")
+    # Adam opens the work from his own engine (same backend, another actor).
+    adam = rpc.call("project.open", {"project_root": str(tmp_path), "principal": "adam"})
+    adam_engine = api.project(adam["handle"]).engine
+    v1 = adam_engine.new_work_version(work_id, FakeSceneHandler())
+    adam_engine.open_presence(work_id, v1.id, dcc="maya")
     # The hub's own actor (the artist's DCC on this machine) is shown too, by default.
     mine = api.project(opened["handle"]).engine
     mine.open_presence(work_id, dcc="houdini")
 
     seen = c("presence.who_has_open", work_ids=[work_id])["works"][work_id]
-    assert {s["user"] for s in seen} == {"anil", "arda"}
-    anil_note = next(s for s in seen if s["user"] == "anil")
-    assert anil_note["state"] == "assumed"  # first sight: not watched a full window yet
-    assert anil_note["dcc"] == "maya"
-    assert anil_note["actor"] == "anil@ws1"
-    assert anil_note["beat"] == 1
-    assert anil_note["work_version_id"] == v1.id and anil_note["work_version_number"] == 1
+    assert {s["user"] for s in seen} == {"adam", "arda"}
+    adam_note = next(s for s in seen if s["user"] == "adam")
+    assert adam_note["state"] == "assumed"  # first sight: not watched a full window yet
+    assert adam_note["dcc"] == "maya"
+    assert adam_note["actor"] == "adam@ws1"
+    assert adam_note["beat"] == 1
+    assert adam_note["work_version_id"] == v1.id and adam_note["work_version_number"] == 1
     arda_note = next(s for s in seen if s["user"] == "arda")
     assert arda_note["work_version_id"] is None and arda_note["work_version_number"] is None
-    assert anil_note["since"]
+    assert adam_note["since"]
 
-    anil_engine.heartbeat(work_id)
+    adam_engine.heartbeat(work_id)
     again = c("presence.who_has_open", work_ids=[work_id])["works"][work_id]
-    assert next(s for s in again if s["user"] == "anil")["state"] == "live"
+    assert next(s for s in again if s["user"] == "adam")["state"] == "live"
 
     others = c("presence.who_has_open", work_ids=[work_id], include_self=False)["works"]
-    assert [s["user"] for s in others[work_id]] == ["anil"]
+    assert [s["user"] for s in others[work_id]] == ["adam"]
 
-    anil_engine.close_presence(work_id)
+    adam_engine.close_presence(work_id)
     after = c("presence.who_has_open", work_ids=[work_id], include_self=False)["works"]
     assert after[work_id] == []
 
@@ -491,7 +491,7 @@ def test_cache_files_differ_per_project_and_actor(tmp_path):
     a = cache_file(tmp_path, "/mnt/a/show", "arda@ws1")
     assert a == cache_file(tmp_path, "/mnt/a/show/", "arda@ws1")
     assert a != cache_file(tmp_path, "/mnt/b/show", "arda@ws1")
-    assert a != cache_file(tmp_path, "/mnt/a/show", "anil@ws1")
+    assert a != cache_file(tmp_path, "/mnt/a/show", "adam@ws1")
     assert a.name.startswith("show-") and a.suffix == ".sqlite"
 
 
@@ -795,11 +795,11 @@ def test_details_report_conflicts_of_their_own_versions_only(api, rpc, opened, t
     (category,) = c("records.children", parent_id=task["id"], kind="category")["records"]
     other_work = c("create.work", category_id=category["id"], name="blk", dcc="maya")
     theirs = engine.new_work_version(other_work["id"], FakeSceneHandler())
-    anil = api.project(
-        rpc.call("project.open", {"project_root": str(tmp_path), "principal": "anil"})["handle"]
+    adam = api.project(
+        rpc.call("project.open", {"project_root": str(tmp_path), "principal": "adam"})["handle"]
     ).engine
     for target in (mine, theirs):
-        for eng, status in ((engine, "wip"), (anil, "review")):
+        for eng, status in ((engine, "wip"), (adam, "review")):
             body = {"field": "status", "value": status, "supersedes": []}
             eng.ctx.write(Record.new("annotation", target.id, eng.principal.id, body))
     details = c("work_versions.details", work_id=work_id)["work_versions"]

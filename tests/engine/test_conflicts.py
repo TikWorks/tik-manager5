@@ -12,7 +12,7 @@ from tik_manager5.engine import NotConflicted
 from tik_manager5.engine.conflicts import describe
 from tik_manager5.engine.publishing import live_pointer, promoted_pointer
 
-from .conftest import ANIL, FakeSceneHandler
+from .conftest import ADAM, FakeSceneHandler
 
 
 def _offline(monkeypatch, *engines):
@@ -21,44 +21,44 @@ def _offline(monkeypatch, *engines):
         monkeypatch.setattr(eng.ctx.index, "refresh", lambda: None)
 
 
-def _concurrently(monkeypatch, write_arda, write_anil, arda, anil):
-    _offline(monkeypatch, arda, anil)
+def _concurrently(monkeypatch, write_arda, write_adam, arda, adam):
+    _offline(monkeypatch, arda, adam)
     a = write_arda(arda)
-    b = write_anil(anil)
+    b = write_adam(adam)
     monkeypatch.undo()
-    for eng in (arda, anil):
+    for eng in (arda, adam):
         eng.refresh()
     return a, b
 
 
 def test_no_conflicts_when_edits_saw_each_other(make_engine, shot):
     arda = make_engine()
-    anil = make_engine(ANIL)
+    adam = make_engine(ADAM)
     arda.rename(shot["shot"].id, "Hero")
-    anil.rename(shot["shot"].id, "Villain")
+    adam.rename(shot["shot"].id, "Villain")
     assert arda.conflicts() == []
-    assert anil.conflicts(shot["project"].id, subtree=True) == []
+    assert adam.conflicts(shot["project"].id, subtree=True) == []
 
 
 def test_concurrent_renames_are_listed_with_every_value_and_writer(make_engine, shot, monkeypatch):
     arda = make_engine()
-    anil = make_engine(ANIL)
+    adam = make_engine(ADAM)
     sh = shot["shot"].id
     a, b = _concurrently(
-        monkeypatch, lambda e: e.rename(sh, "Hero"), lambda e: e.rename(sh, "Villain"), arda, anil
+        monkeypatch, lambda e: e.rename(sh, "Hero"), lambda e: e.rename(sh, "Villain"), arda, adam
     )
     winner, loser = sorted([a, b], key=lambda r: r.id, reverse=True)
-    for eng in (arda, anil):
+    for eng in (arda, adam):
         (conflict,) = eng.conflicts(sh)
         assert (conflict.target_id, conflict.kind, conflict.field) == (sh, "subproject", "label")
         assert conflict.label == winner.body["value"]
         assert conflict.path == ("Demo", "SEQ01", winner.body["value"])
         assert [v.annotation_id for v in conflict.values] == [winner.id, loser.id]
         assert [v.shown for v in conflict.values] == [True, False]
-        assert {v.by: v.value for v in conflict.values} == {"arda": "Hero", "anil": "Villain"}
+        assert {v.by: v.value for v in conflict.values} == {"arda": "Hero", "adam": "Villain"}
         shown = winner.body["value"]
         assert conflict.text == (
-            f"Renamed to “Villain” by anil and to “Hero” by arda at the same time; "
+            f"Renamed to “Villain” by adam and to “Hero” by arda at the same time; "
             f"showing “{shown}”."
         )
         # Under the project and the sequence (subtree) but not under the task below it.
@@ -72,19 +72,19 @@ def test_concurrent_renames_are_listed_with_every_value_and_writer(make_engine, 
 
 def test_resolving_writes_one_annotation_that_supersedes_both(make_engine, shot, monkeypatch):
     arda = make_engine()
-    anil = make_engine(ANIL)
+    adam = make_engine(ADAM)
     sh = shot["shot"].id
     a, b = _concurrently(
-        monkeypatch, lambda e: e.rename(sh, "Hero"), lambda e: e.rename(sh, "Villain"), arda, anil
+        monkeypatch, lambda e: e.rename(sh, "Hero"), lambda e: e.rename(sh, "Villain"), arda, adam
     )
     loser = min([a, b], key=lambda r: r.id)  # the value not shown
-    settled = anil.resolve_conflict(sh, "label", loser.id)
-    assert settled.kind == "annotation" and settled.created_by == "anil"
+    settled = adam.resolve_conflict(sh, "label", loser.id)
+    assert settled.kind == "annotation" and settled.created_by == "adam"
     assert settled.body["value"] == loser.body["value"]
     assert settled.body["supersedes"] == sorted([a.id, b.id])
     arda.refresh()
     assert arda.label(sh) == loser.body["value"]
-    assert arda.conflicts() == [] and anil.conflicts() == []
+    assert arda.conflicts() == [] and adam.conflicts() == []
     # Settled already: choosing again is refused.
     with pytest.raises(NotConflicted, match="settled"):
         arda.resolve_conflict(sh, "label", a.id)
@@ -97,38 +97,38 @@ def test_resolving_writes_one_annotation_that_supersedes_both(make_engine, shot,
             "status",
             "wip",
             "approved",
-            "Status set to “wip” by anil and to “approved” by arda at the same time",
+            "Status set to “wip” by adam and to “approved” by arda at the same time",
         ),
-        ("deleted", True, False, "Deleted by anil and restored by arda at the same time"),
+        ("deleted", True, False, "Deleted by adam and restored by arda at the same time"),
         (
             "subproject_type",
             "asset",
             "shot",
-            "Type set to “asset” by anil and to “shot” by arda at the same time",
+            "Type set to “asset” by adam and to “shot” by arda at the same time",
         ),
-        ("note", "one", "two", "Notes changed to “one” by anil and to “two” by arda"),
-        ("tag", ["a"], ["b", "c"], "Tags set to a by anil and to b, c by arda"),
-        ("metadata.fps", 24, 25, "fps set to 24 by anil and to 25 by arda at the same time"),
-        ("metadata.fps", 24, None, "fps set to 24 by anil and fps unset by arda"),
+        ("note", "one", "two", "Notes changed to “one” by adam and to “two” by arda"),
+        ("tag", ["a"], ["b", "c"], "Tags set to a by adam and to b, c by arda"),
+        ("metadata.fps", 24, 25, "fps set to 24 by adam and to 25 by arda at the same time"),
+        ("metadata.fps", 24, None, "fps set to 24 by adam and fps unset by arda"),
     ],
 )
 def test_every_annotated_field_reports_its_conflict(
     make_engine, shot, monkeypatch, field, mine, theirs, text
 ):
     arda = make_engine()
-    anil = make_engine(ANIL)
+    adam = make_engine(ADAM)
     sh = shot["shot"].id
     if theirs is None:  # unsetting needs a value to unset
         arda.annotate(sh, field, 30)
-        anil.refresh()
+        adam.refresh()
     _concurrently(
         monkeypatch,
         lambda e: e.annotate(sh, field, theirs),
         lambda e: e.annotate(sh, field, mine),
         arda,
-        anil,
+        adam,
     )
-    for eng in (arda, anil):
+    for eng in (arda, adam):
         (conflict,) = eng.conflicts(shot["project"].id, subtree=True)
         assert conflict.field == field
         assert sorted(map(repr, (v.value for v in conflict.values))) == sorted(
@@ -136,12 +136,12 @@ def test_every_annotated_field_reports_its_conflict(
         )
         assert conflict.text.startswith(text), conflict.text
         assert conflict.shown.value == eng.index.value(sh, field)
-    # Settle on anil's value: one value again, by both indexes.
-    choice = next(v for v in conflict.values if v.by == "anil")
+    # Settle on adam's value: one value again, by both indexes.
+    choice = next(v for v in conflict.values if v.by == "adam")
     arda.resolve_conflict(sh, field, choice.annotation_id)
-    anil.refresh()
-    assert anil.conflicts() == []
-    assert anil.index.value(sh, field) == mine
+    adam.refresh()
+    assert adam.conflicts() == []
+    assert adam.index.value(sh, field) == mine
 
 
 def test_one_person_on_two_machines_is_named_with_the_machine(make_engine, shot, monkeypatch):
@@ -166,10 +166,10 @@ def test_a_conflicted_record_from_a_newer_tm5_is_skipped_not_fatal(
     from tik_manager5.core.errors import SchemaTooNew
 
     arda = make_engine()
-    anil = make_engine(ANIL)
+    adam = make_engine(ADAM)
     sh = shot["shot"].id
     _concurrently(
-        monkeypatch, lambda e: e.rename(sh, "Hero"), lambda e: e.rename(sh, "Villain"), arda, anil
+        monkeypatch, lambda e: e.rename(sh, "Hero"), lambda e: e.rename(sh, "Villain"), arda, adam
     )
     backend.records[sh]["kind"] = "frobnicator"  # a kind only a newer TM5 knows
     fresh = make_engine()
@@ -205,20 +205,20 @@ def test_resolving_set_live_or_promote_moves_the_pointer_too(
     make_engine, shot, monkeypatch, field, command, branch, pointer
 ):
     arda = make_engine()
-    anil = make_engine(ANIL)
+    adam = make_engine(ADAM)
     p1, p2, _p3 = _publish_versions(arda, shot, 3)
     publish = p1.parent_id
-    anil.refresh()
+    adam.refresh()
     _concurrently(
         monkeypatch,
         lambda e: getattr(e, command)(p1.id),
         lambda e: getattr(e, command)(p2.id),
         arda,
-        anil,
+        adam,
     )
     (conflict,) = arda.conflicts(publish)
     assert conflict.field == field
-    # Keep the value the pointer does not name now (anil moved it last).
+    # Keep the value the pointer does not name now (adam moved it last).
     assert arda.store.read_pointer(pointer(publish)).value == p2.id
     kept = next(v for v in conflict.values if v.value["publish_version_id"] == p1.id)
     settled = arda.resolve_conflict(publish, field, kept.annotation_id)
@@ -230,9 +230,9 @@ def test_resolving_set_live_or_promote_moves_the_pointer_too(
 
 def test_resolving_a_field_its_own_command_writes(make_engine, shot, monkeypatch):
     arda = make_engine()
-    anil = make_engine(ANIL)
+    adam = make_engine(ADAM)
     wv = arda.new_work_version(shot["work"].id, FakeSceneHandler())
-    anil.refresh()
+    adam.refresh()
 
     def save_over(digit):
         # As a save over the work version records its new scene hash.
@@ -243,7 +243,7 @@ def test_resolving_a_field_its_own_command_writes(make_engine, shot, monkeypatch
 
         return write
 
-    a, b = _concurrently(monkeypatch, save_over("a"), save_over("b"), arda, anil)
+    a, b = _concurrently(monkeypatch, save_over("a"), save_over("b"), arda, adam)
     (conflict,) = arda.conflicts(wv.id)
     assert conflict.field == "scene_sha256"
     loser = min([a, b], key=lambda r: r.id)
@@ -258,9 +258,9 @@ def test_the_author_resolves_their_own_thumbnail_without_review(make_engine, sho
 
     admin = make_engine()
     project = shot["project"]
-    grant(admin, project.id, ANIL.id, project.id, ["write_work_versions"])
-    desk = make_engine(ANIL, policy=GrantPolicy(admin.store))
-    laptop = make_engine(ANIL, actor=actor_for(ANIL, "laptop"), policy=GrantPolicy(admin.store))
+    grant(admin, project.id, ADAM.id, project.id, ["write_work_versions"])
+    desk = make_engine(ADAM, policy=GrantPolicy(admin.store))
+    laptop = make_engine(ADAM, actor=actor_for(ADAM, "laptop"), policy=GrantPolicy(admin.store))
     mine = desk.new_work_version(shot["work"].id, FakeSceneHandler())
     laptop.refresh()
 

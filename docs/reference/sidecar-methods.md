@@ -835,7 +835,7 @@ Params:
 - `handle` (string, optional, default `null`, may be null): An open project.
 - `folder` (string, optional, default `null`, may be null): A studio folder, when no project is open.
 - `id` (string, required): The person's id.
-- `login` (string, required): An OS login, such as anil or studiox\anil.
+- `login` (string, required): An OS login, such as adam or studiox\adam.
 - `unbind` (boolean, optional, default `false`)
 
 Result: `Person`
@@ -848,7 +848,7 @@ Params:
 
 - `handle` (string, optional, default `null`, may be null): An open project.
 - `folder` (string, optional, default `null`, may be null): A studio folder, when no project is open.
-- `name` (string, required): Their name, such as Anil Yilmaz.
+- `name` (string, required): Their name, such as Adam Young.
 - `logins` (array, optional, default `[]`): OS logins.
 - `email` (string, optional, default `""`)
 - `initials` (string, optional, default `""`)

@@ -13,32 +13,32 @@ from tik_manager5.sidecar.errors import InvalidParams, error_for
 
 @pytest.fixture
 def two(api, rpc, tmp_path, opened, monkeypatch):
-    """Arda's handle (``opened``) and Anil's on the same project, and a way to make both
+    """Arda's handle (``opened``) and Adam's on the same project, and a way to make both
     write without seeing each other's change (a sync lag)."""
-    anil_handle = rpc.call("project.open", {"project_root": str(tmp_path), "principal": "anil"})[
+    adam_handle = rpc.call("project.open", {"project_root": str(tmp_path), "principal": "adam"})[
         "handle"
     ]
 
-    def anil(method, **params):
-        return rpc.call(method, {"handle": anil_handle, **params})
+    def adam(method, **params):
+        return rpc.call(method, {"handle": adam_handle, **params})
 
-    engines = [api.project(opened["handle"]).engine, api.project(anil_handle).engine]
+    engines = [api.project(opened["handle"]).engine, api.project(adam_handle).engine]
 
-    def concurrently(write_arda, write_anil):
+    def concurrently(write_arda, write_adam):
         for eng in engines:
             eng.refresh()
         with monkeypatch.context() as m:
             for eng in engines:
                 m.setattr(eng.ctx.index, "refresh", lambda: None)
             a = write_arda(opened["call"])
-            b = write_anil(anil)
+            b = write_adam(adam)
         return a, b
 
-    return {"arda": opened["call"], "anil": anil, "concurrently": concurrently}
+    return {"arda": opened["call"], "adam": adam, "concurrently": concurrently}
 
 
 def test_list_and_resolve_a_rename_conflict(opened, two):
-    arda, anil = two["arda"], two["anil"]
+    arda, adam = two["arda"], two["adam"]
     shot, project = opened["shot"]["id"], opened["project"]["id"]
     a, b = two["concurrently"](
         lambda c: c("structure.rename", record_id=shot, label="Hero"),
@@ -57,10 +57,10 @@ def test_list_and_resolve_a_rename_conflict(opened, two):
     ]
     assert {v["by"]: v["value"] for v in conflict["values"]} == {
         "arda": "Hero",
-        "anil": "Villain",
+        "adam": "Villain",
     }
     assert conflict["text"].startswith(
-        "Renamed to “Villain” by anil and to “Hero” by arda at the same time; showing"
+        "Renamed to “Villain” by adam and to “Hero” by arda at the same time; showing"
     )
     json.dumps(conflict)
     assert arda("conflicts.list", record_id=shot)["conflicts"] == [conflict]
@@ -72,9 +72,9 @@ def test_list_and_resolve_a_rename_conflict(opened, two):
     assert nodes[shot]["conflicts"] == ["label"]
     assert all(n["conflicts"] == [] for i, n in nodes.items() if i != shot)
 
-    # Anil keeps arda's value: one annotation superseding both, no conflict left.
+    # Adam keeps arda's value: one annotation superseding both, no conflict left.
     chosen = next(v for v in conflict["values"] if v["by"] == "arda")
-    settled = anil(
+    settled = adam(
         "conflicts.resolve", target_id=shot, field="label", annotation_id=chosen["annotation_id"]
     )
     assert settled["body"]["value"] == "Hero"
@@ -97,15 +97,15 @@ def test_list_and_resolve_a_rename_conflict(opened, two):
 
 
 def test_metadata_and_version_conflicts(opened, two, tmp_path):
-    arda, anil = two["arda"], two["anil"]
+    arda, adam = two["arda"], two["adam"]
     shot = opened["shot"]["id"]
     two["concurrently"](
         lambda c: c("metadata.set", record_id=shot, key="fps", value=25),
         lambda c: c("metadata.set", record_id=shot, key="fps", value=24),
     )
-    (conflict,) = anil("conflicts.list", record_id=shot)["conflicts"]
+    (conflict,) = adam("conflicts.list", record_id=shot)["conflicts"]
     assert (conflict["field"], conflict["key"]) == ("metadata.fps", "fps")
-    assert conflict["text"].startswith("fps set to 24 by anil and to 25 by arda at the same time")
+    assert conflict["text"].startswith("fps set to 24 by adam and to 25 by arda at the same time")
     items = {i["key"]: i for i in arda("metadata.get", record_id=shot)["items"]}
     assert items["fps"]["conflicted"]
     keep = next(v for v in conflict["values"] if v["value"] == 24)
@@ -116,7 +116,7 @@ def test_metadata_and_version_conflicts(opened, two, tmp_path):
         annotation_id=keep["annotation_id"],
     )
     assert arda("metadata.get", record_id=shot)["values"]["fps"] == 24
-    assert anil("conflicts.list")["conflicts"] == []
+    assert adam("conflicts.list")["conflicts"] == []
 
     # A work version's notes edited at the same time: flagged in work_versions.details.
     source = tmp_path / "in.ma"

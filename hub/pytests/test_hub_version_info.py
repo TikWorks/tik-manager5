@@ -75,9 +75,9 @@ def test_saved_by_shows_the_persons_name():
     from tik_manager5_hub.views.display import set_author_names
 
     info = {"body": {"author": "01900000-0000-7e9e-8960-d11b09d8df84"}, "written": {}}
-    set_author_names({"01900000-0000-7e9e-8960-d11b09d8df84": "Mina Kaya"})
+    set_author_names({"01900000-0000-7e9e-8960-d11b09d8df84": "Mary King"})
     try:
-        assert dict(info_module._facts(info))["Saved by"] == "Mina Kaya"
+        assert dict(info_module._facts(info))["Saved by"] == "Mary King"
     finally:
         set_author_names({})
     assert dict(info_module._facts(info))["Saved by"] == "01900000-0000-7e9e-8960-d11b09d8df84"

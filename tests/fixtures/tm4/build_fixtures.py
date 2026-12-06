@@ -187,7 +187,7 @@ def build_commons():
                 "permissionLevel": 3,
                 "email": "arda@example.com",
             },
-            "Anil": {"initials": "an", "pass": PASS, "permissionLevel": 1, "email": ""},
+            "Adam": {"initials": "an", "pass": PASS, "permissionLevel": 1, "email": ""},
         },
     )
     dump(
@@ -301,7 +301,7 @@ def build_clean():
             bob,
             [
                 version(wm, 1, "Arda Kutlu", ".ma", "2024", "first"),
-                version(wm, 2, "Anil", ".ma", "2024", "oops", deleted=True),
+                version(wm, 2, "Adam", ".ma", "2024", "oops", deleted=True),
                 version(wm, 3, "Arda Kutlu", ".mb", "2024", "final", workstation="WS02"),
             ],
         ),
@@ -317,8 +317,8 @@ def build_clean():
             "Rig",
             "maya",
             rig,
-            [version("Bob_Rig_main", 1, "Anil", ".ma", "2024")],
-            creator="Anil",
+            [version("Bob_Rig_main", 1, "Adam", ".ma", "2024")],
+            creator="Adam",
         ),
     )
     shot = "Shots/SQ010/SH0010/SH0010/Animation/houdini"

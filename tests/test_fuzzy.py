@@ -18,9 +18,9 @@ def test_letters_out_of_order_never_match_unlike_tm4():
 
 
 def test_every_word_must_match_some_field():
-    assert best_rank("hero maya", ["hero_model_main", "Maya", "anil"]) == PREFIX
-    assert best_rank("hero anil", ["hero_model_main", "Maya", "anil"]) == PREFIX
-    assert best_rank("hero nuke", ["hero_model_main", "Maya", "anil"]) is None
+    assert best_rank("hero maya", ["hero_model_main", "Maya", "adam"]) == PREFIX
+    assert best_rank("hero adam", ["hero_model_main", "Maya", "adam"]) == PREFIX
+    assert best_rank("hero nuke", ["hero_model_main", "Maya", "adam"]) is None
     assert best_rank("mod rig", ["model_rig"]) == WORD_PREFIX
 
 

@@ -19,7 +19,7 @@ from tik_manager5.engine.ingests import SOURCES, add_source
 from tik_manager5.engine.protect import unprotect
 from tik_manager5.plugins.api import ExtractedElement
 
-from .conftest import ANIL, FakeSceneHandler
+from .conftest import ADAM, FakeSceneHandler
 
 
 @dataclass
@@ -253,7 +253,7 @@ def test_recording_checks_kinds_and_permissions(engine, make_engine, shot, asset
     # A person with no access to the project cannot record into its work versions.
     from tik_manager5.engine.auth import GrantPolicy
 
-    stranger = make_engine(ANIL, policy=GrantPolicy(engine.index))
+    stranger = make_engine(ADAM, policy=GrantPolicy(engine.index))
     stranger.refresh()
     with pytest.raises(PermissionDenied):
         stranger.record_ingest(anim.id, rig.id, route="cli")

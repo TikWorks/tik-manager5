@@ -21,7 +21,7 @@ from tik_manager5.localization import (
 from tik_manager5.localization.actions import write_storage
 from tik_manager5.localization.storage import FileUnreachable, check_storage_value
 
-from .conftest import ANIL, ARDA, FakeSceneHandler
+from .conftest import ADAM, ARDA, FakeSceneHandler
 
 
 def _setup(engine):
@@ -47,7 +47,7 @@ def save_local(engine, work, content="scene"):
 
 @pytest.fixture(params=["memory", "file"])
 def two_machines(request, backend, tmp_path):
-    """Arda on ARDA-PC and Anil on ANIL-PC, one project folder, a Local Cache Folder each."""
+    """Arda on ARDA-PC and Adam on ADAM-PC, one project folder, a Local Cache Folder each."""
     root = tmp_path / "project"
     root.mkdir()
 
@@ -62,10 +62,10 @@ def two_machines(request, backend, tmp_path):
 
     arda = make(ARDA, "ARDA-PC")
     work = _setup(arda)
-    anil = make(ANIL, "ANIL-PC")
-    anil.refresh()
+    adam = make(ADAM, "ADAM-PC")
+    adam.refresh()
     arda.make = make
-    return arda, anil, work
+    return arda, adam, work
 
 
 def test_storage_fields_are_declared():
@@ -112,21 +112,21 @@ def test_with_localization_off_nothing_changes(engine, shot, handler, tmp_path):
 
 def test_locate_table(two_machines):
     """origin, local, elsewhere, not_here_yet, lost, purged and missing, on both stores."""
-    arda, anil, work = two_machines
+    arda, adam, work = two_machines
     at_origin = arda.new_work_version(work.id, FakeSceneHandler())
     local = save_local(arda, work)
-    anil.refresh()
+    adam.refresh()
 
     # At the studio, for everyone.
-    for engine in (arda, anil):
+    for engine in (arda, adam):
         found = engine.locate(at_origin.id)
         assert (found.where, found.at_origin, found.reachable) == ("origin", True, True)
 
-    # Saved on ARDA-PC: local there, elsewhere for Anil (never "missing", TM4's red warning).
+    # Saved on ARDA-PC: local there, elsewhere for Adam (never "missing", TM4's red warning).
     mine = arda.locate(local.id)
     assert mine.where == "local" and mine.local_copy and mine.path.read_text() == "scene"
     assert "not sent" in mine.reason
-    theirs = anil.locate(local.id)
+    theirs = adam.locate(local.id)
     assert (theirs.where, theirs.host, theirs.owner, theirs.path) == (
         "elsewhere",
         "ARDA-PC",
@@ -136,31 +136,31 @@ def test_locate_table(two_machines):
     assert theirs.reason == f"v{local.body['number']:03d} was saved on ARDA-PC by arda; " + (
         "not sent to the studio yet."
     )
-    assert anil.storage_state([local.id])[local.id]["badge"] == "On ARDA-PC (not sent)"
+    assert adam.storage_state([local.id])[local.id]["badge"] == "On ARDA-PC (not sent)"
     with pytest.raises(FileUnreachable, match="ARDA-PC"):
-        anil.open_work_version(local.id)
+        adam.open_work_version(local.id)
 
     # Sent (the storage annotation) but the file has not reached this machine yet.
     write_storage(
         arda, local.id, {"state": "origin", "sha256": "b" * 64, "size": 5}, "send_version"
     )
-    anil.refresh()
-    assert anil.locate(local.id).where == "not_here_yet"
+    adam.refresh()
+    assert adam.locate(local.id).where == "not_here_yet"
     # ... and once it is at origin, it is at the studio.
     origin_path = arda.ctx.abs_path(local.body["scene_path"])
     origin_path.parent.mkdir(parents=True, exist_ok=True)
     origin_path.write_text("scene")
-    assert anil.locate(local.id).where == "origin"
+    assert adam.locate(local.id).where == "origin"
 
     # Lost: declared by its owner; a teammate sees who and why.
     lost = save_local(arda, work)
     for path in (arda.locate(lost.id).local_path,):
         path.unlink()
     arda.mark_lost(lost.id, "disk died")
-    anil.refresh()
-    found = anil.locate(lost.id)
+    adam.refresh()
+    found = adam.locate(lost.id)
     assert found.where == "lost" and "disk died" in found.reason
-    assert anil.storage_state([lost.id])[lost.id]["where"] == "lost"
+    assert adam.storage_state([lost.id])[lost.id]["where"] == "lost"
 
     # Purged at the studio.
     purged = arda.new_work_version(work.id, FakeSceneHandler())
@@ -181,7 +181,7 @@ def test_locate_table(two_machines):
 
 
 def test_facts_beat_claims(two_machines):
-    arda, anil, work = two_machines
+    arda, adam, work = two_machines
     version = arda.new_work_version(work.id, FakeSceneHandler())
     with pytest.raises(ValueError, match="not lost"):
         arda.mark_lost(version.id)
@@ -197,27 +197,27 @@ def test_storage_state_reads_records_only(engine, shot, handler, monkeypatch):
 
 
 def test_ask_to_send_and_mark_lost_per_host(two_machines):
-    arda, anil, work = two_machines
+    arda, adam, work = two_machines
     local = save_local(arda, work)
     other = save_local(arda, work)
-    anil.refresh()
-    anil.request_send(local.id, "need it for lighting")
+    adam.refresh()
+    adam.request_send(local.id, "need it for lighting")
     arda.refresh()
     asked = arda.sync_requests(owner="arda")
     assert [(r["record_id"], r["by"], r["note"]) for r in asked] == [
-        (local.id, "anil", "need it for lighting")
+        (local.id, "adam", "need it for lighting")
     ]
     assert arda.storage_state([local.id])[local.id]["requests"] == 1
     at_origin = arda.new_work_version(work.id, FakeSceneHandler())
     with pytest.raises(ValueError, match="needs no send"):
-        anil.request_send(at_origin.id)
+        adam.request_send(at_origin.id)
 
-    # ARDA-PC died: Anil cannot mark Arda's versions without configure under grants...
+    # ARDA-PC died: Adam cannot mark Arda's versions without configure under grants...
     with pytest.raises(PermissionDenied):
-        anil_engine = Engine(
-            anil.store, anil.project_root, ANIL, GrantPolicy(anil.store), studio=None
+        adam_engine = Engine(
+            adam.store, adam.project_root, ADAM, GrantPolicy(adam.store), studio=None
         )
-        anil_engine.mark_host_lost("ARDA-PC", "disk died")
+        adam_engine.mark_host_lost("ARDA-PC", "disk died")
     # ... Arda (on a new machine) can: every unsent version from ARDA-PC at once.
     new_pc = arda.make(ARDA, "ARDA-NEW")
     written = new_pc.mark_host_lost("ARDA-PC", "disk died")
@@ -244,7 +244,7 @@ def test_area_is_keyed_by_project_id(tmp_path):
 
 
 def test_context_for_path_maps_a_local_scene_back(two_machines):
-    arda, _anil, work = two_machines
+    arda, _adam, work = two_machines
     local = save_local(arda, work)
     path = arda.locate(local.id).path
     found = arda.context_for_path(path)
@@ -280,11 +280,11 @@ def test_badges():
 def test_the_picker_offers_a_version_held_only_in_the_local_area(two_machines):
     from tik_manager5.engine.pick import pick_candidates
 
-    arda, anil, work = two_machines
+    arda, adam, work = two_machines
     local = save_local(arda, work)
     assert not (arda.project_root / local.body["scene_path"]).exists()
     number = local.body["number"]
     mine = {x["number"]: x["path"] for x in pick_candidates(arda, work.id)}
     assert mine[number] == arda.ctx.file_path(local).as_posix()
-    anil.refresh()
-    assert number not in {x["number"] for x in pick_candidates(anil, work.id)}
+    adam.refresh()
+    assert number not in {x["number"] for x in pick_candidates(adam, work.id)}

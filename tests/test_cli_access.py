@@ -22,7 +22,7 @@ def test_roles_grants_mode_and_recovery(tmp_path, capsys, monkeypatch):
     studio.mkdir()
     _run(capsys, "studio", "init", studio, "--name", "Studio X")
     UserSettings.load().set("general", "studio_folder", str(studio))
-    _run(capsys, "people", "add", "Anil", "--login", "anil")
+    _run(capsys, "people", "add", "Adam", "--login", "adam")
     root = tmp_path / "show"
     _run(capsys, "init", root, "--name", "Show")
     _run(capsys, "create", "subproject", root, "Shots/SQ010", "--type", "sequence")
@@ -31,17 +31,17 @@ def test_roles_grants_mode_and_recovery(tmp_path, capsys, monkeypatch):
     code, out, _ = _run(capsys, "access", "show")
     assert "Guardrails: prevents mistakes, not a lock" in out and "Owner on Studio" in out
     code, out, _ = _run(
-        capsys, "access", "grant", "anil", "lead", "--project", root, "--at", "Shots/SQ010"
+        capsys, "access", "grant", "adam", "lead", "--project", root, "--at", "Shots/SQ010"
     )
     assert code == 0, out
     # --at without --project must not fall back to a studio-wide grant or revoke
-    for argv in (("grant", "anil", "admin"), ("revoke", "anil")):
+    for argv in (("grant", "adam", "admin"), ("revoke", "adam")):
         code, _, err = _run(capsys, "access", *argv, "--at", "Shots/SQ010")
         assert code == 1 and "--at needs --project" in err
     code, out, _ = _run(capsys, "access", "show", "--json")
-    anils = [g for g in json.loads(out)["grants"] if g["name"] == "Anil"]
-    assert anils and all(g["where"] != "Studio" for g in anils), anils
-    login["login"] = "anil"
+    adams = [g for g in json.loads(out)["grants"] if g["name"] == "Adam"]
+    assert adams and all(g["where"] != "Studio" for g in adams), adams
+    login["login"] = "adam"
     code, out, _ = _run(
         capsys, "access", "can", "create_task", "--project", root, "--at", "Shots/SQ010"
     )
@@ -65,7 +65,7 @@ def test_roles_grants_mode_and_recovery(tmp_path, capsys, monkeypatch):
 
     # Every owner is gone (pretend): IT recovers one, and it stays visible until acknowledged.
     code, out, _ = _run(
-        capsys, "studio", "recover-owner", studio, "--principal", "anil", "--reason", "Arda left"
+        capsys, "studio", "recover-owner", studio, "--principal", "adam", "--reason", "Arda left"
     )
     assert code == 0 and "acknowledge" in out
     grant_id = out.strip().split()[-1]

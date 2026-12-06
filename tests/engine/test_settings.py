@@ -24,7 +24,7 @@ from tik_manager5.engine.settings import (
 )
 from tik_manager5.store.memory import MemoryStore
 
-from .conftest import ANIL, ARDA
+from .conftest import ADAM, ARDA
 
 
 @pytest.fixture
@@ -155,15 +155,15 @@ def test_settings_live_on_the_project_or_the_studio_only(engine, shot):
 
 def test_setting_needs_configure(make_engine, engine, shot):
     p = shot["project"].id
-    engine.create_principal(p, "Anil")
-    grant(engine, p, ANIL.id, p, ["read_meta", "publish"])
-    anil = make_engine(ANIL, policy=GrantPolicy(engine.store))
+    engine.create_principal(p, "Adam")
+    grant(engine, p, ADAM.id, p, ["read_meta", "publish"])
+    adam = make_engine(ADAM, policy=GrantPolicy(engine.store))
     with pytest.raises(PermissionDenied):
-        anil.set_setting("preview", "codec", "h264")
+        adam.set_setting("preview", "codec", "h264")
 
 
 def test_concurrent_project_settings_are_flagged(make_engine, engine, shot):
-    other = make_engine(ANIL)
+    other = make_engine(ADAM)
     other.refresh()
     with pytest.MonkeyPatch.context() as offline:
         for eng in (engine, other):  # neither sees the other's change
@@ -188,7 +188,7 @@ def test_the_studio_is_a_store_of_its_own_with_one_record(tmp_path):
     folder = tmp_path / "studio"
     folder.mkdir()
     first = Studio(folder, ARDA, host="ws1")
-    second = Studio(folder, ANIL, host="ws2")
+    second = Studio(folder, ADAM, host="ws2")
     assert first.values("preview") == {} and not first.exists
     a = first.create("Studio X")
     b = second.create("Studio Y")  # already a studio: nothing changes

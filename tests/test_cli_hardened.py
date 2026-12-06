@@ -24,21 +24,21 @@ def test_check_says_protected_only_when_a_write_is_refused(tmp_path, capsys, mon
     studio = Studio.init(folder, "Studio X", identity_module.login_principal())
     UserSettings.load().set("general", "studio_folder", str(folder))
     (folder / "plugins").mkdir()
-    anil = People(studio).add("Anil", logins=["anil"])
-    Grants(studio).set_role(anil.id, "artist")
+    adam = People(studio).add("Adam", logins=["adam"])
+    Grants(studio).set_role(adam.id, "artist")
 
     # The owner can write: that proves nothing.
     code, out, _ = _run(capsys, "studio", "check")
     assert code == 2 and "Not proven" in out and "as an artist" in out
     assert "writable" in out and "missing" in out  # templates/ and workflows/ do not exist
     # An artist who can write: not protected, and how to fix it.
-    login["login"] = "anil"
+    login["login"] = "adam"
     code, out, _ = _run(capsys, "studio", "check")
     assert code == 1 and "NOT protected" in out and "tik access acl-plan" in out
     # The file server refuses the artist's writes: protected.
     monkeypatch.setattr(studio_command, "_probe", lambda _folder: False)
     code, out, _ = _run(capsys, "studio", "check")
-    assert code == 0 and "Protected: Anil cannot write the studio folder." in out
+    assert code == 0 and "Protected: Adam cannot write the studio folder." in out
     assert not list(folder.rglob(".tik-probe-*"))
 
 

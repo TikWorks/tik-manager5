@@ -566,8 +566,8 @@ def test_ingest_provenance_and_the_latest_version_read_plainly():
     body = {"ingested_from": {"path": "/tmp/scene.ma", "host": "ws12", "sha256": "ab" * 32}}
     assert delivery_text(body) == "Ingested from /tmp/scene.ma on ws12 (sha256 abababababab)"
     assert delivery_text({"ingested_from": {}}) == ""
-    ctx = {"number": 3, "work_name": "anim_main", "latest_text": "latest is v005 by anil"}
-    assert scene_text({"context": ctx})[0] == "anim_main v003, latest is v005 by anil"
+    ctx = {"number": 3, "work_name": "anim_main", "latest_text": "latest is v005 by adam"}
+    assert scene_text({"context": ctx})[0] == "anim_main v003, latest is v005 by adam"
     assert scene_text({"context": dict(ctx, latest_text="")})[0] == "anim_main v003"
 
 
@@ -651,9 +651,9 @@ def test_open_by_names_the_person_not_their_id():
     from tik_manager5_hub.views.display import open_by_text, set_author_names
 
     person = "01900000-0000-7e9e-8960-d11b09d8df84"
-    set_author_names({person: "Mina Kaya"})
+    set_author_names({person: "Mary King"})
     try:
-        assert open_by_text([{"name": person}, {"name": "leo"}]) == "Open by Mina Kaya +1"
+        assert open_by_text([{"name": person}, {"name": "leo"}]) == "Open by Mary King +1"
     finally:
         set_author_names({})
     assert open_by_text([{"user": "leo"}]) == "Open by leo"
@@ -665,9 +665,9 @@ def test_a_works_creator_shows_by_name():
     from tik_manager5_hub.views.works_panel import creator_text
 
     person = "01900000-0000-7e9e-8960-d11b09d8df84"
-    set_author_names({person: "Mina Kaya"})
+    set_author_names({person: "Mary King"})
     try:
-        assert creator_text({"created_by": person}) == "Mina Kaya"
+        assert creator_text({"created_by": person}) == "Mary King"
     finally:
         set_author_names({})
     assert creator_text({"created_by": "leo"}) == "leo" and creator_text({}) == ""
@@ -738,7 +738,7 @@ def test_work_rows_keep_open_by_short_and_the_rest_in_the_tooltip():
     from tik_manager5_hub.views.works_panel import work_published, work_tip
 
     person = "01900000-0000-7e9e-8960-d11b09d8df84"
-    set_author_names({person: "Mina Kaya"})
+    set_author_names({person: "Mary King"})
     try:
         people = [{"name": person}, {"name": "leo"}]
         assert open_by_initials(people) == "MK +1"
@@ -754,6 +754,6 @@ def test_work_rows_keep_open_by_short_and_the_rest_in_the_tooltip():
         set_author_names({})
     assert open_by_initials([]) == ""
     assert not work_published(work)
-    assert "2 versions" in tip and "created by Mina Kaya" in tip
-    assert "Open by Mina Kaya, leo" in tip and tip.endswith("ever published from this work.")
+    assert "2 versions" in tip and "created by Mary King" in tip
+    assert "Open by Mary King, leo" in tip and tip.endswith("ever published from this work.")
     assert "Published." in work_tip({**work, "publish_id": "p1", "open_by": []})

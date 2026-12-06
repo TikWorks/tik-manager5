@@ -2,7 +2,7 @@
 
 Opening a work writes this actor's note (``store.write_presence``); the panel
 heartbeats it on a timer; closing clears it. The hub and panel show the others:
-"Anil has had this open since 10:02".
+"Adam has had this open since 10:02".
 
 Liveness rule
 -------------

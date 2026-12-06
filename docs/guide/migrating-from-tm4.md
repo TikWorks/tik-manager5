@@ -15,7 +15,7 @@ importing again brings over only what is new.
 
 ```
 tik studio import-tm4 \\nas\tik_commons --dry-run
-tik studio import-tm4 \\nas\tik_commons --name "Studio X" --login "Arda Kutlu=arda" --login Anil=anil
+tik studio import-tm4 \\nas\tik_commons --name "Studio X" --login "Arda Kutlu=arda" --login Adam=adam
 tik import-tm4 \\nas\projects\Show --dry-run
 tik import-tm4 \\nas\projects\Show
 tik studio approve-plugins
@@ -69,7 +69,7 @@ What changes for artists:
 
 - TM4's Sync moved a file and could leave half a copy. **Send to Studio** copies, checks
   size and SHA-256, and never overwrites a file this machine did not send.
-- Teammates see a local version as "on Anil's machine (not sent)" instead of a red sync
+- Teammates see a local version as "on Adam's machine (not sent)" instead of a red sync
   error, and can **Ask to Send**.
 - Publishes are extracted locally and recorded only once the whole package reached the
   studio. TM4's Cache Publish Files is still there as an option.

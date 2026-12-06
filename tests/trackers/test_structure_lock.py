@@ -209,13 +209,13 @@ def test_a_batch_with_a_linked_task_changes_none_of_the_tasks(driven):
     with pytest.raises(StructureLocked, match="change its status there"):
         driven.set_task_status([local.id, shot.id], "in_progress")
     with pytest.raises(StructureLocked, match="assign people there"):
-        driven.assign([local.id, shot.id], ["anil"])
+        driven.assign([local.id, shot.id], ["adam"])
     with pytest.raises(StructureLocked, match="unassign people there"):
         driven.unassign([local.id, shot.id], ["arda"])
     with driven.override_lock("a second person on the linked task"):
-        driven.assign([shot.id], ["anil"])
+        driven.assign([shot.id], ["adam"])
     with pytest.raises(StructureLocked, match="unassign people there"):
-        driven.unassign([shot.id], ["arda", "anil"])  # one refusal for the one task
+        driven.unassign([shot.id], ["arda", "adam"])  # one refusal for the one task
     driven.refresh()
     assert driven.index.value(local.id, "task_status") is None
     assert [p["id"] for p in assignees(driven)[local.id]] == ["arda"]

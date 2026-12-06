@@ -80,13 +80,13 @@ def test_ending_the_assignment_ends_the_access(studio):
 
 
 def test_grant_policy_derives_a_grant_from_an_assignment(studio):
-    user = studio.engine.create_principal(studio.project.id, "Anil", "user")
+    user = studio.engine.create_principal(studio.project.id, "Adam", "user")
     studio.engine.create_assignment(studio.lighting.id, user.id, ["write_work_versions"])
     policy = GrantPolicy(studio.engine.store)
-    anil = Principal(user.id, "Anil", "user")
+    adam = Principal(user.id, "Adam", "user")
     category = studio.category(studio.lighting, "Lighting")
-    assert policy.allows(anil, "write_work_versions", category.id)
-    assert not policy.allows(anil, "write_work_versions", studio.anim.id)
+    assert policy.allows(adam, "write_work_versions", category.id)
+    assert not policy.allows(adam, "write_work_versions", studio.anim.id)
 
 
 def test_assignments_are_checked(studio):

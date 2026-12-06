@@ -197,7 +197,7 @@ conflicted (target, field) of the project, `label`, `status`, `note`, `tag`, `de
 answers. Only a field two or more actors wrote can conflict, so it is cheap.
 `Engine.conflicts(record_id=None, subtree=False)` (`tik_manager5.engine.conflicts`) describes them:
 for each, the record, the field, every competing value with who wrote it (principal and
-machine) and which one is shown, and a sentence such as "Renamed to “Hero” by anil and to
+machine) and which one is shown, and a sentence such as "Renamed to “Hero” by adam and to
 “Villain” by arda at the same time; showing “Villain”." The sidecar serves it as
 `conflicts.list` and flags conflicted fields on the hub's views; the CLI lists them with
 `tik conflicts ROOT [PATH]`.
@@ -434,7 +434,7 @@ number; only its file may live on one machine.
   badge (Local (not sent), Changed since sent, At studio, On HOST (not sent), Not here yet,
   Lost, Missing) and a sentence; never a local folder or user name of another machine.
   A hub with the project open writes a presence note on the project record (`{user, name,
-  host, pid, interval, hub: true}`), so "Anil's hub is open now" is known.
+  host, pid, interval, hub: true}`), so "Adam's hub is open now" is known.
   `Engine.latest_work_version(work_id, reachable=True)` is the newest version this machine
   can open.
 - Local Files (TM5-136): Make Available Locally (`Engine.make_available`) copies a version's
@@ -875,7 +875,7 @@ recorded). An abandoned number is never reused.
 
 "Who has this open." Opening a work (the panel's open, New Work, Increment Version)
 writes a note; the panel heartbeats it every 60 s and clears it on close. The
-hub and panel show "Anil has had this open since 10:02". Presence is advisory:
+hub and panel show "Adam has had this open since 10:02". Presence is advisory:
 it never blocks a save, an open or a publish, and a presence failure never
 fails an action.
 

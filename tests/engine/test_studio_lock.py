@@ -15,7 +15,7 @@ from tik_manager5.engine.grants import Grants
 from tik_manager5.engine.settings import Studio, UserSettings, acceptance_id
 from tik_manager5.engine.studios import KnownStudio, KnownStudios
 
-from .conftest import ANIL, ARDA
+from .conftest import ADAM, ARDA
 
 
 @pytest.fixture
@@ -80,7 +80,7 @@ def test_a_studio_this_machine_does_not_know_makes_the_project_read_only(
     moved.parent.mkdir()
     shutil.move(str(x.folder), str(moved))
     monkeypatch.setenv("TIK_USER_SETTINGS", str(tmp_path / "other" / "settings.json"))
-    other = Engine.open(root, ANIL, host="ws2")
+    other = Engine.open(root, ADAM, host="ws2")
     project_id = other.ctx.project_id()
     reason = other.read_only_reason()
     assert "bound to Studio X" in reason and str(tmp_path / "x_common") in reason
@@ -89,7 +89,7 @@ def test_a_studio_this_machine_does_not_know_makes_the_project_read_only(
     other.get(project_id)  # reading still works
     wrong = tmp_path / "wrong"
     wrong.mkdir()
-    Studio.init(wrong, "Studio Y", ANIL)
+    Studio.init(wrong, "Studio Y", ADAM)
     with pytest.raises(WrongKind, match="is Studio Y"):
         other.locate_studio(wrong)
     located = other.locate_studio(moved)
@@ -334,13 +334,13 @@ def test_reviving_a_released_project_needs_the_studio_to_allow_it(tmp_path, stud
     UserSettings.load().set("general", "studio_folder", str(x.folder))
     root = tmp_path / "show"
     root.mkdir()
-    owner = Engine.open(root, ANIL, host="ws2")
+    owner = Engine.open(root, ADAM, host="ws2")
     owner.create_project("Show")  # bound to Studio X while it is open
     project_id = owner.ctx.project_id()
     x.set("access", "mode", "guardrails")
     x.release(project_id)  # the studio admin lets it go
     with pytest.raises(PermissionDenied):
-        owner.bind_studio(Studio(x.folder, ANIL))  # its owner cannot take it back alone
+        owner.bind_studio(Studio(x.folder, ADAM))  # its owner cannot take it back alone
     assert x.acceptance(project_id) is None
     admin = Engine.open(root, ARDA, host="ws1")
     admin.bind_studio(x)

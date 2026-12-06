@@ -36,7 +36,7 @@ From top to bottom:
    actions as today's Open folder, Copy path and Publish Snapshot buttons.
 4. **Notices, as rows**, directly under the button, never as a footer. Each row
    appears only when it has something to say:
-   - *Who has it open*: one row per person, avatar initials, "Deniz has this open in
+   - *Who has it open*: one row per person, avatar initials, "Dave has this open in
      Maya", and the time on the right. Replaces the "Who has this open" section; no
      "Nobody right now".
    - *Quick-check issues*: an amber panel headed "2 issues" with a chevron. Open, it

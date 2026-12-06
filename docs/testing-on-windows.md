@@ -570,12 +570,12 @@ If your TM4 project keeps its database in a separate folder, add
 
 You will only see this when two people change the same thing at nearly the same moment, on
 machines whose shared project folder had not caught up yet (Dropbox, a slow network drive).
-Say Anil renames shot `SH010` to `SH011` while Arda renames it to `SH010A`. Neither change is
+Say Adam renames shot `SH010` to `SH011` while Arda renames it to `SH010A`. Neither change is
 lost: both are kept, the hub shows one of them, and it puts a small yellow triangle next to
 that shot (in the tree, the works list or a version, wherever the change was).
 
 1. Point at the triangle. The tooltip says what happened in plain words, for example:
-   "Renamed to “SH011” by anil and to “SH010A” by arda at the same time; showing “SH011”."
+   "Renamed to “SH011” by adam and to “SH010A” by arda at the same time; showing “SH011”."
    Clicking the item shows the same sentence in a yellow box with a **Resolve…** button.
 2. Click **Resolve…** (or right-click the item > **Resolve Conflict…**). The dialog lists each
    value with who made it; the one shown now is ticked. Pick the one to keep and click

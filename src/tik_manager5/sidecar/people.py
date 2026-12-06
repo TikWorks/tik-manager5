@@ -170,7 +170,7 @@ def _list(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     "and initials. Names and logins are unique (NameCollision).",
     (
         *HANDLE_OR_STUDIO,
-        Param("name", "string", description="Their name, such as Anil Yilmaz."),
+        Param("name", "string", description="Their name, such as Adam Young."),
         Param("logins", "array", required=False, default=[], description="OS logins."),
         Param("email", "string", required=False, default=""),
         Param("initials", "string", required=False, default=""),
@@ -229,7 +229,7 @@ def _update(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     (
         *HANDLE_OR_STUDIO,
         PERSON,
-        Param("login", "string", description="An OS login, such as anil or studiox\\anil."),
+        Param("login", "string", description="An OS login, such as adam or studiox\\adam."),
         Param("unbind", "boolean", required=False, default=False),
     ),
     result="Person",

@@ -29,7 +29,7 @@ for path in (REPO / "src", REPO / "hub" / "pytests"):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
 
-from sample_project import ANIL, ARDA, write_png  # noqa: E402
+from sample_project import ADAM, ARDA, write_png  # noqa: E402
 
 from tik_manager5.engine import Engine  # noqa: E402
 
@@ -132,8 +132,8 @@ def build(root: Path, versions: int, works: int, publishes: int, machines: int =
             saver.new_work_version(w.id, h, NOTES[i % len(NOTES)])
 
     # Someone else has the heavy work open.
-    anil = Engine.open(root, ANIL, host="ws-anil")
-    anil.open_presence(heavy.id, made[-1].id, dcc="maya")
+    adam = Engine.open(root, ADAM, host="ws-adam")
+    adam.open_presence(heavy.id, made[-1].id, dcc="maya")
     return {
         "root": str(root),
         "heavy_work_id": heavy.id,

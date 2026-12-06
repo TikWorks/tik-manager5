@@ -343,7 +343,7 @@ def test_a_five_person_studio_takes_under_a_minute_with_no_password(tmp_path, lo
     studio = Studio.init(folder, "Five", Principal("arda", "Arda"))
     people = People(studio)
     grants = Grants(studio)
-    for name, role in (("Anil", "artist"), ("Ece", "artist"), ("Lee", "lead"), ("Ada", "admin")):
+    for name, role in (("Adam", "artist"), ("Emma", "artist"), ("Lee", "lead"), ("Ada", "admin")):
         grants.set_role(people.add(name, logins=[name.lower()]).id, role)
     assert len(people.list()) == 5 and time.monotonic() - start < 60
 

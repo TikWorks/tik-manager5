@@ -156,15 +156,15 @@ def test_templates_save_studio_checks_the_studio_it_writes_into(tmp_path, capsys
     from tik_manager5.engine import identity as identity_module
     from tik_manager5.engine.settings import UserSettings
 
-    login = {"login": "anil"}
+    login = {"login": "adam"}
     monkeypatch.setattr(identity_module, "os_login", lambda: login["login"])
     ours, theirs = tmp_path / "ours", tmp_path / "theirs"
     ours.mkdir()
     theirs.mkdir()
-    _run(capsys, "studio", "init", ours, "--name", "Ours")  # anil owns this one
+    _run(capsys, "studio", "init", ours, "--name", "Ours")  # adam owns this one
     login["login"] = "arda"
-    _run(capsys, "studio", "init", theirs, "--name", "Theirs")  # anil is nobody here
-    login["login"] = "anil"
+    _run(capsys, "studio", "init", theirs, "--name", "Theirs")  # adam is nobody here
+    login["login"] = "adam"
     settings = UserSettings.load()
     settings.set("general", "studio_folder", str(ours))
     root = tmp_path / "show"

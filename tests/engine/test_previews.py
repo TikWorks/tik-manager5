@@ -11,7 +11,7 @@ from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.engine import GrantPolicy, actor_for
 from tik_manager5.engine.purge import plan, purge
 
-from .conftest import ANIL, ARDA, FakeSceneHandler
+from .conftest import ADAM, ARDA, FakeSceneHandler
 from .test_publishing import _extract
 
 
@@ -79,16 +79,16 @@ def test_what_is_refused(engine, shot, handler, tmp_path):
 def test_the_author_or_a_reviewer_records_one(make_engine, shot, tmp_path):
     admin = make_engine()
     project = shot["project"]
-    grant(admin, project.id, ANIL.id, project.id, ["write_work_versions"])
-    anil = make_engine(ANIL, policy=GrantPolicy(admin.store))
-    mine = anil.new_work_version(shot["work"].id, FakeSceneHandler())
-    _run(anil, mine.id)
+    grant(admin, project.id, ADAM.id, project.id, ["write_work_versions"])
+    adam = make_engine(ADAM, policy=GrantPolicy(admin.store))
+    mine = adam.new_work_version(shot["work"].id, FakeSceneHandler())
+    _run(adam, mine.id)
     theirs = admin.new_work_version(shot["work"].id, FakeSceneHandler())
-    anil.refresh()
+    adam.refresh()
     with pytest.raises(PermissionDenied, match="review"):
-        anil.new_preview_folder(theirs.id)
-    grant(admin, project.id, ANIL.id, project.id, ["review"])
-    _run(anil, theirs.id)
+        adam.new_preview_folder(theirs.id)
+    grant(admin, project.id, ADAM.id, project.id, ["review"])
+    _run(adam, theirs.id)
 
 
 def test_a_purge_takes_the_previews_too(engine, shot, handler, tmp_path):

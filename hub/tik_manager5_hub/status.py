@@ -106,7 +106,7 @@ BADGES: dict[str, tuple[str, str, str]] = {
     "conflict": ("conflict", "warning", "Edited at the same time by two people."),
     "deleted": ("deleted", "danger", "Deleted: hidden for everyone; its files stay."),
     # Where a version's file is, with Localization (decision 0014, TM5-135). The words
-    # come from the engine ("On ANIL-PC (not sent)"); the tone and meaning from here.
+    # come from the engine ("On ADAM-PC (not sent)"); the tone and meaning from here.
     "at_studio": (
         "At studio",
         "info",
@@ -256,7 +256,7 @@ def _studio_state_text(status: dict[str, Any] | None) -> str:
 
 
 def whoami_chip(whoami: dict[str, Any] | None) -> tuple[str, str, str]:
-    """``access.whoami`` as the person chip: ``Anil Yilmaz · Artist · Guardrails``, the
+    """``access.whoami`` as the person chip: ``Adam Young · Artist · Guardrails``, the
     person's role in the open project (never the principal's type) and the access mode.
     Danger when TIK_USER or --user, not the login, named the person; amber for a newcomer
     the studio does not know yet."""

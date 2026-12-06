@@ -81,10 +81,10 @@ def test_clean_work_version_shows_no_empty_sections(panel):
 
 
 def test_presence_shows_as_a_notice_row(panel):
-    person = {"name": "Deniz Kaya", "user": "deniz", "host": "ws7", "dcc": "maya"}
+    person = {"name": "Dave King", "user": "dave", "host": "ws7", "dcc": "maya"}
     panel.show_work_version(WORK, _version(), [person])
     row = panel.findChild(QFrame, "notice:presence")
-    assert row.text_label.text() == "Deniz Kaya has this open in Maya"
+    assert row.text_label.text() == "Dave King has this open in Maya"
     assert panel.notices.indexOf(row) >= 0
 
 

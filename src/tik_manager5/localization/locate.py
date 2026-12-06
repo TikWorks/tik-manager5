@@ -390,7 +390,7 @@ class Localizer:
             out[record_id] = state
         return out
 
-    # The hub's presence: "Anil's hub is open now" ------------------------------------
+    # The hub's presence: "Adam's hub is open now" ------------------------------------
 
     def hub_heartbeat(self, open_: bool = True) -> None:
         """Say "my hub has this project open" (a presence note on the project record,

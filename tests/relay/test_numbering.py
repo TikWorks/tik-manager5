@@ -98,7 +98,7 @@ def test_a_local_claim_file_in_the_way_is_skipped(project, relay, settings):
     _use_relay(project, relay, settings)
     store = engine.store
     real_highest = store.highest_claimed
-    store.claim(work.id, 1, "someone-offline", {"user": "anil"})
+    store.claim(work.id, 1, "someone-offline", {"user": "adam"})
     store.highest_claimed = lambda stream_id: 0  # this machine had not seen it yet
     try:
         record = engine.new_work_version(work.id, FakeSceneHandler())

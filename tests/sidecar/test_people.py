@@ -34,14 +34,14 @@ def test_people_and_whoami(rpc, login, tmp_path):
     arda = rpc.call("principals.update", {"id": who["principal"]["id"], "name": "Arda Kutlu"})
     assert arda["logins"] == ["arda"]
 
-    anil = rpc.call("principals.create", {"name": "Anil", "initials": "AY"})
+    adam = rpc.call("principals.create", {"name": "Adam", "initials": "AY"})
     with pytest.raises(NameCollision):
-        rpc.call("principals.create", {"name": "anil"})
-    rpc.call("principals.bind_login", {"id": anil["id"], "login": "anil"})
-    changed = rpc.call("principals.update", {"id": anil["id"], "email": "anil@x.studio"})
-    assert changed["email"] == "anil@x.studio" and changed["logins"] == ["anil"]
+        rpc.call("principals.create", {"name": "adam"})
+    rpc.call("principals.bind_login", {"id": adam["id"], "login": "adam"})
+    changed = rpc.call("principals.update", {"id": adam["id"], "email": "adam@x.studio"})
+    assert changed["email"] == "adam@x.studio" and changed["logins"] == ["adam"]
     names = [p["name"] for p in rpc.call("principals.list", {})["people"]]
-    assert names == ["Anil", "Arda Kutlu"]
+    assert names == ["Adam", "Arda Kutlu"]
 
     jobs = tmp_path / "jobs"
     jobs.mkdir()
@@ -53,20 +53,20 @@ def test_people_and_whoami(rpc, login, tmp_path):
     assert who["chip"].startswith("Arda Kutlu")
 
     # A newcomer asks for access; the People page sees them until they are a person.
-    login["login"] = "ece"
+    login["login"] = "emma"
     theirs = rpc.call("project.open", {"project_root": created["project_root"]})["handle"]
-    assert rpc.call("access.whoami", {"handle": theirs})["principal"]["id"] == "login:ece"
+    assert rpc.call("access.whoami", {"handle": theirs})["principal"]["id"] == "login:emma"
     rpc.call("access.request", {"handle": theirs, "message": "I light shots"})
     with pytest.raises(PermissionDenied):
-        rpc.call("principals.create", {"handle": theirs, "name": "Ece", "logins": ["ece"]})
+        rpc.call("principals.create", {"handle": theirs, "name": "Emma", "logins": ["emma"]})
     login["login"] = "arda"
     seen = rpc.call("principals.seen", {"handle": handle})["seen"]
-    assert seen[0]["login"] == "ece" and seen[0]["requested"]
-    ece = rpc.call("principals.create", {"handle": handle, "name": "Ece", "logins": ["ece"]})
+    assert seen[0]["login"] == "emma" and seen[0]["requested"]
+    emma = rpc.call("principals.create", {"handle": handle, "name": "Emma", "logins": ["emma"]})
     assert rpc.call("principals.seen", {"handle": handle})["seen"] == []
-    gone = rpc.call("principals.deactivate", {"id": ece["id"]})
-    assert gone["display_name"] == "Ece (inactive)" and not gone["active"]
-    assert rpc.call("principals.deactivate", {"id": ece["id"], "reactivate": True})["active"]
+    gone = rpc.call("principals.deactivate", {"id": emma["id"]})
+    assert gone["display_name"] == "Emma (inactive)" and not gone["active"]
+    assert rpc.call("principals.deactivate", {"id": emma["id"], "reactivate": True})["active"]
     with pytest.raises(PermissionDenied, match="themselves"):
         rpc.call("principals.deactivate", {"id": arda["id"]})
 
@@ -85,23 +85,23 @@ def test_asking_for_someone_else_is_refused_outside_open_mode(rpc, login, tmp_pa
     with pytest.raises(PermissionDenied, match="guardrails"):
         rpc.call(
             "project.open",
-            {"project_root": created["project_root"], "principal": {"id": "anil", "name": "A"}},
+            {"project_root": created["project_root"], "principal": {"id": "adam", "name": "A"}},
         )
 
 
 def test_policy_and_startup_principal_are_only_requests(login, tmp_path):
     root = tmp_path / "show"
     root.mkdir()
-    api = SidecarApi(host="ws1", requested="anil")
+    api = SidecarApi(host="ws1", requested="adam")
     rpc = Dispatcher(api)
     created = rpc.call("project.create", {"parent_folder": str(tmp_path), "name": "show"})
-    assert created["project"]["created_by"] == "anil"  # as project.open below
+    assert created["project"]["created_by"] == "adam"  # as project.open below
     with pytest.raises(PermissionDenied, match="access mode"):
         rpc.call("project.open", {"project_root": str(root), "policy": "grants"})
     # No studio, open mode: the request is honoured, and says so.
     handle = rpc.call("project.open", {"project_root": str(root)})["handle"]
     who = rpc.call("access.whoami", {"handle": handle})
-    assert who["principal"]["id"] == "anil" and who["identity"]["source"] == "requested"
+    assert who["principal"]["id"] == "adam" and who["identity"]["source"] == "requested"
     assert not who["identity"]["assured"] and who["identity"]["login"] == "arda"
     service = Dispatcher(SidecarApi(host="ws1", service=True))
     assert service.call("project.open", {"project_root": str(root), "policy": "grants"})
@@ -111,7 +111,7 @@ def test_grants_preview_and_read_only_settings(rpc, login, tmp_path):
     studio = tmp_path / "x_common"
     studio.mkdir()
     rpc.call("studio.init", {"folder": str(studio), "name": "Studio X"})
-    anil = rpc.call("principals.create", {"name": "Anil", "logins": ["anil"]})
+    adam = rpc.call("principals.create", {"name": "Adam", "logins": ["adam"]})
     jobs = tmp_path / "jobs"
     jobs.mkdir()
     created = rpc.call("project.create", {"parent_folder": str(jobs), "name": "Show"})
@@ -127,17 +127,17 @@ def test_grants_preview_and_read_only_settings(rpc, login, tmp_path):
     ]
     preview = rpc.call("access.preview", {"role": "artist", "capabilities": ["read_meta"]})
     assert preview["losses"] == [
-        {"id": anil["id"], "name": "Anil", "lost": ["publish", "write_work_versions"]}
+        {"id": adam["id"], "name": "Adam", "lost": ["publish", "write_work_versions"]}
     ]
     made = rpc.call(
-        "grants.set_role", {"handle": handle, "principal_id": anil["id"], "role": "lead"}
+        "grants.set_role", {"handle": handle, "principal_id": adam["id"], "role": "lead"}
     )
     assert made["grant"]["role_label"] == "Lead" and made["grant"]["where"] == "Show"
     with pytest.raises(PermissionDenied, match="their own"):
         rpc.call("grants.set_role", {"principal_id": listed["owners"][0], "role": "artist"})
 
-    # Anil may not change studio or project settings: the hub shows them read-only.
-    login["login"] = "anil"
+    # Adam may not change studio or project settings: the hub shows them read-only.
+    login["login"] = "adam"
     theirs = rpc.call("project.open", {"project_root": created["project_root"]})["handle"]
     settings = rpc.call("settings.get", {"handle": theirs})
     assert settings["can_write"] == {"user": True, "project": False, "studio": False}
@@ -199,10 +199,10 @@ def test_import_tm4_commons(rpc, login, tmp_path):
     assert {p["tm4_name"]: p["login"] for p in plan["people"]}["Arda Kutlu"] == "arda.kutlu"
     done = rpc.call(
         "studio.import_tm4",
-        {"commons": str(commons), "logins": {"Arda Kutlu": "arda", "Anil": "anil"}},
+        {"commons": str(commons), "logins": {"Arda Kutlu": "arda", "Adam": "adam"}},
     )
     assert done["made"] and done["studio"]["name"] == "commons"
     states = {p["tm4_name"]: p["state"] for p in done["people"]}
     assert states["Admin"].endswith("(TM4's seeded account)")
     assert states["Arda Kutlu"] == "matched an existing person"
-    assert {p["tm4_name"]: p["bound_login"] for p in done["people"]}["Anil"] == "anil"
+    assert {p["tm4_name"]: p["bound_login"] for p in done["people"]}["Adam"] == "adam"

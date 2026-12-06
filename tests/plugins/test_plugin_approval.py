@@ -30,8 +30,8 @@ def studio(tmp_path, login):
     folder.mkdir()
     made = Studio.init(folder, "Studio X", identity_module.login_principal())
     UserSettings.load().set("general", "studio_folder", str(folder))
-    anil = People(made).add("Anil", logins=["anil"])
-    Grants(made).set_role(anil.id, "artist")
+    adam = People(made).add("Adam", logins=["adam"])
+    Grants(made).set_role(adam.id, "artist")
     return made
 
 
@@ -66,11 +66,11 @@ def test_an_unapproved_plugin_never_runs(studio, write_plugin, tmp_path, login):
     assert len(reasons) == 2 and "tik studio approve-plugins" in reasons[0]
 
     # An artist cannot approve; an admin (here the owner) approves both in bulk.
-    login["login"] = "anil"
-    status = plugin_approval.plugin_status(_as(studio, "anil"), project)
+    login["login"] = "adam"
+    status = plugin_approval.plugin_status(_as(studio, "adam"), project)
     assert status["required"] and [f["approved"] for f in status["files"]] == [False, False]
     with pytest.raises(PermissionDenied, match="needs Admin"):
-        plugin_approval.approve(_as(studio, "anil"), status["files"])
+        plugin_approval.approve(_as(studio, "adam"), status["files"])
     login["login"] = "arda"
     plugin_approval.approve(_as(studio, "arda"), status["files"])
     names = {i.name for i in _load(project).plugins("validator", "maya")}
