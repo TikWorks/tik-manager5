@@ -39,6 +39,7 @@ from tik_manager5_hub import theme
 from tik_manager5_hub.browse import SORTS, filter_versions, filter_works
 from tik_manager5_hub.dccs import display_name
 from tik_manager5_hub.theme import set_role
+from tik_manager5_hub.views.dcc_icons import dcc_logo
 from tik_manager5_hub.views.display import (
     author_name,
     dcc_badge,
@@ -114,8 +115,9 @@ class _WorkDelegate(_RowDelegate):
     how many versions it has. The rest (DCC name, creator, publish state in words) is in
     the row's tooltip and the details panel, so the list stays quiet.
 
-    Never published shows in the tile, as TM4 showed it in colour: a published work's
-    tile is filled cyan (cyan is publish everywhere in the hub), an unpublished one's is
+    The tile is the DCC's own logo, as in TM4. Never published shows in it: a published
+    work's logo is in colour, an unpublished one's in faded greys. A DCC without a logo
+    gets its short name in a tile, filled cyan (cyan is publish everywhere in the hub) or
     an empty grey outline. No new colour, so yellow still means "filtered" only.
     """
 
@@ -138,18 +140,30 @@ class _WorkDelegate(_RowDelegate):
             if self.compact
             else QRect(rect.left() + 8, mid - 11, 26, 22)
         )
-        if not published:
-            path = QPainterPath()
-            path.addRoundedRect(tile.adjusted(1, 1, -1, -1), RADIUS, RADIUS)
-            painter.setPen(QPen(QColor(palette.stale), 1.2))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawPath(path)
-            painter.setPen(QColor(palette.muted))
+        logo = dcc_logo(work.get("dcc"), muted=not published)
+        if logo is not None:
+            # The DCC's own logo, as TM4 showed it: in colour once the work is published,
+            # in faded greys until then (the hollow grey tile's meaning, no new colour).
+            side = tile.height()
+            tile = QRect(tile.left(), tile.top(), side, side)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            painter.drawPixmap(tile, logo)
         else:
-            _rounded(painter, tile, RADIUS, QColor(palette.contrast_soft))
-            painter.setPen(QColor(palette.contrast))
-        painter.setFont(self._font(option, -2, bold=True))
-        painter.drawText(tile, Qt.AlignmentFlag.AlignCenter, dcc_badge(work.get("dcc")))
+            # No logo for this DCC: its short name in a tile, filled cyan once published
+            # (cyan is publish everywhere in the hub), an empty grey outline until then.
+            if not published:
+                path = QPainterPath()
+                path.addRoundedRect(tile.adjusted(1, 1, -1, -1), RADIUS, RADIUS)
+                painter.setPen(QPen(QColor(palette.stale), 1.2))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawPath(path)
+                painter.setPen(QColor(palette.muted))
+            else:
+                _rounded(painter, tile, RADIUS, QColor(palette.contrast_soft))
+                painter.setPen(QColor(palette.contrast))
+            painter.setFont(self._font(option, -2, bold=True))
+            painter.drawText(tile, Qt.AlignmentFlag.AlignCenter, dcc_badge(work.get("dcc")))
+        tile = QRect(tile.left(), tile.top(), 26, tile.height())  # names line up either way
         x = tile.right() + 10
         end = rect.right() - 10
         small = self._font(option, -1)
