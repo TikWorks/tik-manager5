@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import os
 from pathlib import Path
 from unittest import mock
@@ -419,3 +420,47 @@ def test_a_deleted_versions_package_is_protected_again(engine, shot, monkeypatch
     engine.delete_version(v2.id)  # LIVE held v002 and drops to v001
     assert _stable(engine, v1.parent_id)["number"] == 1
     assert writable_files(engine.publishing.package_dir(v2)) == []
+
+
+def test_tm4_names_keep_the_paths_tm4_scenes_reference(tmp_path):
+    files = {"v003/hero_v003.usd": b"#usda 1.0", "v003/hero_v003.abc": b"alembic"}
+    for rel, data in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_bytes(data)
+    elements = [{"role": "usd", "path": "v003/hero_v003.usd"}]
+    elements.append({"role": "alembic", "path": "v003/hero_v003.abc"})
+    record = Record.new("publish_version", None, "arda", {"number": 3, "elements": elements})
+    # TM4's own LIVE folder (no stable.json): replaced, under the same names.
+    (tmp_path / "LIVE").mkdir()
+    (tmp_path / "LIVE" / "USD_hero.usda").write_text("old")
+    info = sp.write_stable_folder(
+        tmp_path, "live", record, lambda p: tmp_path / p, "hero", tm4_names=True
+    )
+    assert info["elements"]["usd"]["path"] == "USD_hero.usda"
+    assert info["elements"]["alembic"]["path"] == "ALEMBIC_hero.abc"
+    stub = (tmp_path / "LIVE" / "USD_hero.usda").read_text()
+    assert "subLayers = [@../v003/hero_v003.usd@]" in stub
+    assert (tmp_path / "LIVE" / "ALEMBIC_hero.abc").read_bytes() == b"alembic"
+
+
+def test_a_publish_imported_from_tm4_keeps_tm4_names(engine, shot, monkeypatch):
+    engine.set_setting("publish", "stable_paths", "live")
+    v1 = _publish(engine, shot, "v001")
+    folder = engine.publishing.stable_dir(v1.parent_id)
+    assert (folder / "LIVE" / "hero.usd").is_file()  # a TM5 publish: TM5's names
+    real_get = engine.publishing.ctx.get
+
+    def get(record_id, kind=None):
+        record = real_get(record_id, kind)
+        if record.kind == "publish":  # as the TM4 importer writes it
+            record = dataclasses.replace(record, meta={"tm4": {"id": 7}})
+        return record
+
+    monkeypatch.setattr(engine.publishing.ctx, "get", get)
+    _publish(engine, shot, "v002")
+    name = shot["work"].body["name"]
+    assert {p.name for p in (folder / "LIVE").iterdir()} == {
+        f"CACHE_{name}.abc",
+        "stable.json",
+        f"USD_{name}.usda",
+    }

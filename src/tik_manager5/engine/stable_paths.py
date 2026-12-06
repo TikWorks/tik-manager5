@@ -47,6 +47,7 @@ __all__ = [
     "read_stable",
     "remove_stable_folder",
     "stable_name",
+    "tm4_name",
     "write_stable_folder",
 ]
 
@@ -147,10 +148,25 @@ def _unique_name(name: str, role: str, used: set[str]) -> str:
     return candidate
 
 
+def tm4_name(role: str, publish_name: str, source: Path, usd: bool) -> str:
+    """The name TM4's active branching gave an element in LIVE / PROMOTED:
+    ``<ROLE>_<publish name>`` with ``.usda`` for USD, else the versioned file's extension
+    (``USD_hero.usda``, ``ALEMBIC_hero.abc``). Scenes made with TM4 reference these."""
+    return f"{role.upper()}_{publish_name}" + (".usda" if usd else source.suffix)
+
+
 def write_stable_folder(
-    publish_dir: Path, branch: str, record: Record, abs_path, publish_name: str = ""
+    publish_dir: Path,
+    branch: str,
+    record: Record,
+    abs_path,
+    publish_name: str = "",
+    tm4_names: bool = False,
 ) -> dict[str, Any]:
     """(Re)write ``publish_dir/LIVE`` (or ``PROMOTED``) for publish version ``record``.
+
+    ``tm4_names`` names the files as TM4 did (``tm4_name``), for a publish imported from
+    TM4, so the paths its scenes already reference keep working.
 
     ``abs_path`` maps a record's project-relative element path to an absolute one. The
     new folder is built beside the old one and swapped in, so a reader sees the old or
@@ -170,7 +186,9 @@ def write_stable_folder(
             role = str(element.get("role", ""))
             name = stable_name(source.name)
             usd = source.is_file() and source.suffix.lower() in USD_EXTENSIONS
-            if usd:
+            if tm4_names and role and publish_name:
+                name = tm4_name(role, publish_name, source, usd)
+            elif usd:
                 name = name.rsplit(".", 1)[0] + (".usda" if source.suffix == ".usda" else ".usd")
             name = _unique_name(name, role, used)
             used.add(name.casefold())

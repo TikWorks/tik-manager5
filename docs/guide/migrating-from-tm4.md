@@ -110,6 +110,15 @@ still have `LIVE` and `PROMOTED` folders: set the project setting `publish.stabl
 `live` or `live_promoted`. TM5 then rewrites the folder from the versioned package with hard
 links (a USD stub for USD files), and copies only when the file system allows nothing else.
 
+TM4 kept these folders for every publish, so an imported project starts with
+`publish.stable_paths` set to `live_promoted`. Its publishes keep TM4's file names in them
+(`USD_<work>.usda`, `ALEMBIC_<work>.abc`: the element type in capitals, then the work name),
+so a scene that references a TM4 `LIVE` or `PROMOTED` file keeps working after TM5 publishes
+or promotes the next version. Works first published in TM5 use TM5's names (`hero.usd`).
+
+To bring a publish in so it moves with the branch, select the version LIVE or PROMOTED holds
+and pick **Follow LIVE** or **Follow PROMOTED** next to Reference / Import.
+
 Import: TM4's live and promoted flags become the `live` and `promoted` pointers.
 
 ## Plugins

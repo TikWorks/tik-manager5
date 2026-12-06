@@ -76,7 +76,7 @@ def test_plan_counts_clean_project_and_writes_nothing():
         "work_version": 6,
         "publish": 2,
         "publish_version": 3,
-        "annotation": 10,
+        "annotation": 11,  # 10 + the stable paths setting
     }
     assert plan.tm4_counts["work_version"] == 6
     assert plan.tm4_counts["category"] == 4 and plan.tm4_counts["publish"] == 2
@@ -154,7 +154,7 @@ def test_full_import_records(clean_import):
         "work_version": 6,
         "publish": 2,
         "publish_version": 3,
-        "annotation": 10,
+        "annotation": 11,  # 10 + the stable paths setting
     }
     assert result.created == counts
     assert all(is_id(v) for v in result.values())
@@ -323,6 +323,8 @@ def test_annotations_for_deleted_and_labels(clean_import):
         ("subproject", "deleted", "True"),  # Props: "deleted": true in project_structure.json
         ("work_version", "deleted", "True"),  # Bob_Model_main v002, file in .purgatory
         ("task", "label", "Shot 10"),  # nice_name differs from name
+        # TM4 kept LIVE / PROMOTED folders: the project keeps them (stable paths).
+        ("project", "setting.publish.stable_paths", "live_promoted"),
     }
     # promoted.json is a promoted/ pointer, not an annotation (test_claims_and_pointers).
     deleted = {a.parent_id for a in records(store, "annotation") if a.body["field"] == "deleted"}

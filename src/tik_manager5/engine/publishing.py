@@ -1075,7 +1075,13 @@ class Publishing:
                     removing(current)
                 try:
                     sp.write_stable_folder(
-                        folder, branch, record, self.ctx.abs_path, publish.body.get("name", "")
+                        folder,
+                        branch,
+                        record,
+                        self.ctx.abs_path,
+                        publish.body.get("name", ""),
+                        # Imported from TM4: keep the names its scenes reference.
+                        tm4_names=bool(publish.meta.get("tm4")),
                     )
                 except BaseException:
                     unlinked.add(record.id)
