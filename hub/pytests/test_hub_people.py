@@ -57,8 +57,11 @@ def test_person_chip_and_people_page(qtbot, window, studio_world, login, dialogs
     dialog = _dialog(qtbot, window, "studio/people")
     page = dialog.pages["studio/people"]
     assert page.table.rowCount() == 1 and page.table.item(0, 1).text() == "Owner"
+    # Clicking the button opens the dialog (clicked passes checked=False, which once
+    # reached the login field and failed silently).
     dialogs.answers = [{"name": "Anil Yilmaz", "login": "anil", "role": "lead"}]
-    assert page.add_person()
+    page.add_button.click()
+    assert dialogs.answers == []
     page = dialog.pages["studio/people"]
     rows = {page.table.item(r, 0).text(): r for r in range(page.table.rowCount())}
     assert page.table.item(rows["Anil Yilmaz"], 1).text() == "Lead"
@@ -216,7 +219,7 @@ def test_history_and_plugin_approval(qtbot, window, studio_world, login, dialogs
     assert page.table.item(0, 2).text() == "Approved"
 
 
-def test_import_a_tm4_commons(qtbot, window, tmp_path, login):
+def test_import_a_tm4_commons(qtbot, window, tmp_path, login, monkeypatch):
     # TM5-126: Settings > Studio > Studio offers the import; the dialog shows the plan and
     # imports with the logins as corrected.
     import json
@@ -232,7 +235,19 @@ def test_import_a_tm4_commons(qtbot, window, tmp_path, login):
     (commons / "management_settings.json").write_text(json.dumps({"commons_id": "abc123"}))
     UserSettings.load().set("general", "studio_folder", str(commons))
     settings = _dialog(qtbot, window, "studio/studio")
-    assert settings.pages["studio/studio"].import_button.text() == "Import a TM4 commons..."
+    page = settings.pages["studio/studio"]
+    assert page.import_button.text() == "Import a TM4 commons..."
+    # Clicking asks for the folder (clicked's checked=False once skipped the question).
+    from tik_manager5_hub.views import studio_page
+
+    asked = []
+    monkeypatch.setattr(
+        studio_page.QFileDialog,
+        "getExistingDirectory",
+        lambda *a, **k: asked.append(a) or "",
+    )
+    page.import_button.click()
+    assert asked
 
     dialog = ImportCommonsDialog(window.api, str(commons), parent=window)
     qtbot.addWidget(dialog)

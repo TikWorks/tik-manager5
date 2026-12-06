@@ -201,7 +201,7 @@ class PeoplePage(_Page):
         row, (self.add_button, self.bind_button, self.role_button, self.deactivate_button) = (
             _buttons("Add person...", "Bind login...", "Set role...", "Deactivate")
         )
-        self.add_button.clicked.connect(self.add_person)
+        self.add_button.clicked.connect(lambda: self.add_person())
         self.bind_button.clicked.connect(lambda: self.bind_login())
         self.role_button.clicked.connect(lambda: self.set_role())
         self.deactivate_button.clicked.connect(lambda: self.toggle_active())
