@@ -187,15 +187,20 @@ class InventoryDialog(QDialog):
         version = QLabel(version_text(entry))
         set_role(version, "warning" if entry["out_of_date"] else "")
         self.table.setCellWidget(row, 2, version)
-        live = entry.get("live_number")
+        promoted = entry.get("follows") == "promoted"
+        live = entry.get("target_number" if promoted else "live_number")
         live_text = f"v{live:03d}" if live else "none"
-        self.table.setItem(row, 3, QTableWidgetItem(live_text))
+        self.table.setItem(
+            row, 3, QTableWidgetItem(live_text + (" (promoted)" if promoted else ""))
+        )
 
         update = QPushButton("Update" if entry["out_of_date"] else "Up to date")
         set_role(update, "small")
         update.setProperty("usable", bool(entry["out_of_date"]) and not missing)
         update.setObjectName(f"update:{pv}")
-        update.setToolTip(f"Move it to the live version {live_text}")
+        update.setToolTip(
+            f"Move it to the {'promoted' if promoted else 'live'} version {live_text}"
+        )
         update.clicked.connect(lambda _=False, p=pv: self.update_input(p))
         self.table.setCellWidget(row, 4, update)
 

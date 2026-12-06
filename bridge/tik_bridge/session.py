@@ -2846,6 +2846,8 @@ class Session:
             "out_of_date": False,
             "live_id": None,
             "live_number": None,
+            "target_id": None,
+            "target_number": None,
             "latest_number": None,
             "versions": [],
             "work_name": "",
@@ -2862,6 +2864,13 @@ class Session:
         ancestors = {r.kind: r for r in index.ancestors(record.id)}
         work, category = ancestors.get("work"), ancestors.get("category")
         live = self.engine.resolve(record.parent_id)
+        # What it should be on: the promoted version for an input that follows PROMOTED,
+        # else the live one (a promote moves PROMOTED followers, never live ones).
+        target = (
+            self.engine.resolve(record.parent_id, via="promoted")
+            if entry["follows"] == "promoted"
+            else live
+        )
         versions = [
             {"id": v.id, "number": int(v.body.get("number", 0))}
             for v in index.publish_versions(record.parent_id)
@@ -2872,9 +2881,11 @@ class Session:
             category=index.label(category.id) if category is not None else "",
             live_id=live.id if live is not None else None,
             live_number=int(live.body.get("number", 0)) if live is not None else None,
+            target_id=target.id if target is not None else None,
+            target_number=int(target.body.get("number", 0)) if target is not None else None,
             latest_number=max([v["number"] for v in versions], default=None),
             versions=versions,
-            out_of_date=live is not None and live.id != pv_id,
+            out_of_date=target is not None and target.id != pv_id,
         )
         entry["label"] = "%s (%s)" % (entry["work_name"], entry["category"])
         return entry
@@ -3030,11 +3041,15 @@ class Session:
         record = self.engine.index.find(publish_version_id)
         if record is not None and record.kind == "work_version":
             return self._update_work_version_input(record, nodes, to)
+        branch = "live"
         if to is None and record is not None:
-            live = self.engine.resolve(record.parent_id)
-            to = live.id if live is not None else None
+            follows = {(self.handler.ingest_info(n) or {}).get("follows") for n in nodes}
+            # Everything follows PROMOTED: its promoted version, else the live one.
+            branch = "promoted" if follows == {"promoted"} else "live"
+            target = self.engine.resolve(record.parent_id, via=branch)
+            to = target.id if target is not None else None
         if not to:
-            return ActionResult("update", False, "There is no live version to update to.")
+            return ActionResult("update", False, "There is no %s version to update to." % branch)
         if to == publish_version_id:
             return ActionResult("update", True, "Already up to date.")
         # Each way it came in (imported and also referenced) is moved its own way.
