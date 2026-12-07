@@ -493,7 +493,7 @@ _PUBLISH = _keys(
         (
             "stable_paths",
             "combo",
-            "none",
+            "live_promoted",
             "Stable paths",
             "Keep LIVE (and PROMOTED) folders next to the versioned publish folders, for "
             "programs that only know file paths. Each holds links to the live version's "

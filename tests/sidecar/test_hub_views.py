@@ -126,6 +126,7 @@ def test_publish_versions_details(api, opened, tmp_path):
     c = opened["call"]
     work_id = opened["work"]["id"]
     engine = api.project(opened["handle"]).engine
+    engine.set_setting("publish", "stable_paths", "none")  # on by default
     v1 = engine.new_work_version(work_id, FakeSceneHandler())
 
     def extract(directory):

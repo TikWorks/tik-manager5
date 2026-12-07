@@ -54,6 +54,7 @@ from pathlib import Path
 from typing import Any
 
 from tik_manager5.core import metadata as md
+from tik_manager5.core import settings
 from tik_manager5.core.annotations import AnnotationRef, resolve_annotations, supersedes_of
 from tik_manager5.core.errors import ClaimCollision, PointerConflict, RecordExists, RecordNotFound
 from tik_manager5.core.ids import new_id
@@ -647,6 +648,15 @@ class _Builder:
             {"id": m.tm4_id, "path": m.structure_source},
         )
         self.metadata(m.key, m.root_overrides, m.structure_source)
+        # TM4 kept LIVE and PROMOTED folders for every publish: in "Active Branches" (its
+        # default) and, since it tested the setting's string for truth, in "Passive" too.
+        # Scenes reference them, so the imported project keeps them (TM5's stable paths).
+        self.annotate(
+            m.key,
+            settings.field_for("publish", "stable_paths"),
+            "live_promoted",
+            m.structure_source,
+        )
 
     def subprojects(self) -> None:
         for sub in self.m.subs.values():  # breadth-first: parents come first

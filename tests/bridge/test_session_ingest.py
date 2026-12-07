@@ -314,6 +314,8 @@ def test_a_bundle_folder_only_goes_to_ingestors_for_all_its_pieces():
 def test_a_reference_can_follow_live(published, handler):
     session, pv = published
     engine = session.engine
+    engine.set_setting("publish", "stable_paths", "none")  # on by default
+    engine.publishing.refresh_stable_paths(pv.parent_id)
     missing = session.ingest(pv.id, "reference", element="alembic", follow="live")
     assert not missing.ok and "no LIVE folder" in missing.message
 
@@ -331,6 +333,30 @@ def test_a_reference_can_follow_live(published, handler):
     result = session.update_input(pv.id)
     assert result.ok, result.message
     assert Path(handler.repathed_to[-1]).parent.name == "LIVE"
+    assert handler.stamps["heroRN"] == (v2.id, 2)
+
+
+def test_a_promoted_follower_moves_with_promoted_not_live(published, handler):
+    session, pv = published
+    engine = session.engine
+    engine.set_setting("publish", "stable_paths", "live_promoted")
+    engine.promote_publish_version(pv.id)
+    result = session.ingest(pv.id, "reference", element="alembic", follow="promoted")
+    assert result.ok, result.message
+    assert SEEN[0][4] == "hero.abc"
+
+    v2 = _publish_model_again(session)  # live moves; PROMOTED stays on v001
+    (entry,) = session.inventory()
+    assert entry["follows"] == "promoted" and entry["live_number"] == 2
+    assert entry["target_number"] == 1 and not entry["out_of_date"]
+    assert session.update_input(pv.id).message == "Already up to date."
+
+    engine.promote_publish_version(v2.id)
+    (entry,) = session.inventory()
+    assert entry["target_number"] == 2 and entry["out_of_date"]
+    result = session.update_input(pv.id)
+    assert result.ok, result.message
+    assert Path(handler.repathed_to[-1]).parent.name == "PROMOTED"
     assert handler.stamps["heroRN"] == (v2.id, 2)
 
 

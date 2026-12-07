@@ -105,10 +105,20 @@ second pointer, `promoted`. Both write who, from which machine and why first, an
 `tik verify --repair-pointers` rebuilds a pointer from that.
 
 Consumers (Import, Reference, the scene inventory's Update) resolve through the pointer, so
-nothing is copied. Programs that only know file paths (a Maya reference, a farm job) can
-still have `LIVE` and `PROMOTED` folders: set the project setting `publish.stable_paths` to
-`live` or `live_promoted`. TM5 then rewrites the folder from the versioned package with hard
+nothing is copied. Programs that only know file paths (a Maya reference, a farm job) still
+get `LIVE` and `PROMOTED` folders: the project setting `publish.stable_paths` is
+`live_promoted` by default, as TM4's "Active Branches" was (`live` or `none` turn them off).
+TM5 rewrites the folder from the versioned package with hard
 links (a USD stub for USD files), and copies only when the file system allows nothing else.
+
+TM4 kept these folders for every publish, so an imported project is set to `live_promoted`
+whatever the default. Its publishes keep TM4's file names in them
+(`USD_<work>.usda`, `ALEMBIC_<work>.abc`: the element type in capitals, then the work name),
+so a scene that references a TM4 `LIVE` or `PROMOTED` file keeps working after TM5 publishes
+or promotes the next version. Works first published in TM5 use TM5's names (`hero.usd`).
+
+To bring a publish in so it moves with the branch, select the version LIVE or PROMOTED holds
+and pick **Follow LIVE** or **Follow PROMOTED** next to Reference / Import.
 
 Import: TM4's live and promoted flags become the `live` and `promoted` pointers.
 

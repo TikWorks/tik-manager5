@@ -133,7 +133,13 @@ changed from TM4.
   through it. **Promote** marks TM4's promoted publish version. Both record who, from which
   machine and why, and need the Supervisor role or higher.
 - Programs that need a fixed path get `LIVE` and `PROMOTED` folders next to the `v<NNN>`
-  packages when the project setting `publish.stable_paths` is `live` or `live_promoted`.
+  packages. That is the default (`publish.stable_paths` = `live_promoted`, as TM4's
+  "Active Branches"); Settings > Project > Publish > Stable paths turns PROMOTED or both off. A USD file there is a small stub that
+  sublayers the versioned file; other files are hard links.
+- To have a scene pick up each new live or promoted version by itself, select the version
+  LIVE or PROMOTED holds and choose **Follow LIVE** or **Follow PROMOTED** next to Reference
+  / Import. The scene then reads the stable path. A plain Reference stays pinned to its
+  version until you update it.
 
 ### Metadata, workflows and trackers
 
