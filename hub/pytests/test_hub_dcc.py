@@ -299,6 +299,9 @@ def test_reference_following_live(maya_window, qtbot):
     from PySide6.QtWidgets import QComboBox, QPushButton
 
     window, info, runtime = maya_window
+    window.api.call(  # on by default
+        "settings.set", scope="project", section="publish", key="stable_paths", value="none"
+    )
     window.reveal(
         info["hero_model_category_id"], info["hero_model_work_id"], tab=WorksPanel.PUBLISH
     )

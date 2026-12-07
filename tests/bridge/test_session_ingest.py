@@ -314,6 +314,8 @@ def test_a_bundle_folder_only_goes_to_ingestors_for_all_its_pieces():
 def test_a_reference_can_follow_live(published, handler):
     session, pv = published
     engine = session.engine
+    engine.set_setting("publish", "stable_paths", "none")  # on by default
+    engine.publishing.refresh_stable_paths(pv.parent_id)
     missing = session.ingest(pv.id, "reference", element="alembic", follow="live")
     assert not missing.ok and "no LIVE folder" in missing.message
 

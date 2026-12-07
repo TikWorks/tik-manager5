@@ -48,7 +48,8 @@ def test_layout_on_disk(project):
     )
     assert (root / v.body["thumbnail"]).is_file()
     publish_dir = root / "assets/chair/model/Model/maya/publish/model_Model_main"
-    assert sorted(p.name for p in publish_dir.iterdir()) == ["v001", "v002"]
+    # LIVE and PROMOTED: TM4's stable paths, on by default.
+    assert sorted(p.name for p in publish_dir.iterdir()) == ["LIVE", "PROMOTED", "v001", "v002"]
 
 
 def test_work_versions_claims_and_pointers(project):

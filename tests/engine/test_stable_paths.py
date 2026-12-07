@@ -33,7 +33,15 @@ def _stable(engine, publish_id, branch="live"):
     return sp.read_stable(engine.publishing.stable_dir(publish_id), branch)
 
 
+def test_live_and_promoted_folders_by_default(engine, shot):
+    pv = _publish(engine, shot, "v001")  # as TM4's default "Active Branches"
+    assert _stable(engine, pv.parent_id)["number"] == 1
+    engine.promote_publish_version(pv.id)
+    assert _stable(engine, pv.parent_id, "promoted")["number"] == 1
+
+
 def test_no_stable_folders_unless_the_project_asks(engine, shot):
+    engine.set_setting("publish", "stable_paths", "none")  # on by default
     pv = _publish(engine, shot, "v001")
     folder = engine.publishing.stable_dir(pv.parent_id)
     assert folder.is_dir() and not (folder / "LIVE").exists()
@@ -84,6 +92,7 @@ def test_promoted_too_and_turning_it_off(engine, shot):
 
 
 def test_a_folder_that_is_not_ours_is_left_alone(engine, shot):
+    engine.set_setting("publish", "stable_paths", "none")  # on by default
     v1 = _publish(engine, shot, "v001")
     folder = engine.publishing.stable_dir(v1.parent_id)
     (folder / "LIVE").mkdir()
@@ -239,6 +248,7 @@ def _protected_roots(monkeypatch):
 
 
 def test_a_publish_protects_only_its_own_package(engine, shot, monkeypatch):
+    engine.set_setting("publish", "stable_paths", "none")  # on by default
     versions = [_publish(engine, shot, f"v00{n}") for n in (1, 2, 3)]
     roots = _protected_roots(monkeypatch)
     v4 = _publish(engine, shot, "v004")
