@@ -8,6 +8,9 @@ cost of each change is noted.
 
 ## 1. Open core
 
+> Superseded by [0016](0016-open-source.md): the whole repository, hub, relay and gateway
+> included, is LGPL-3.0-or-later.
+
 The engine (`src/tik_manager5`), the DCC bridge (`bridge/tik_bridge`) and the plugin
 API are LGPL-3.0-or-later. The hub, server, relay and hosted gateway will live
 in separate, proprietary repositories or top-level folders that are not part of

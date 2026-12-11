@@ -34,7 +34,7 @@ tokens.
 ### Where it lives
 
 Decision 0001 put the hosted gateway outside the LGPL distribution. The service is the
-top-level `gateway/` folder (package `tik_gateway`, proprietary, `gateway/LICENSE`), laid out
+top-level `gateway/` folder (package `tik_gateway`; LGPL-3.0-or-later since decision 0016), laid out
 like `relay/` and run with `python gateway/run_gateway.py`. It is not in the installers.
 
 What every machine needs stays in the LGPL engine:

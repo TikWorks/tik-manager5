@@ -1,6 +1,6 @@
 """External seats: a freelancer working on a studio's project through its gateway.
 
-The gateway itself is proprietary, in the repository's ``gateway/`` folder (``python
+The gateway itself is a separate program in the repository's ``gateway/`` folder (``python
 gateway/run_gateway.py serve``). What a seat's machine needs stays in the LGPL engine: the
 wire format (``tik_manager5.seats.protocol``), the client (``tik_manager5.seats.client``),
 this machine's seats (``tik_manager5.seats.local``) and the local sandbox

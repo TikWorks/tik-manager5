@@ -1,6 +1,6 @@
 """``tik relay``: point a project at a relay.
 
-The relay itself is a separate, proprietary program in the repository's ``relay/`` folder
+The relay itself is a separate program in the repository's ``relay/`` folder
 (``python relay/run_relay.py serve``); see docs/decisions/0001 and 0004.
 
 On each artist's machine::

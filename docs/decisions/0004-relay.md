@@ -89,8 +89,8 @@ it. Stream and project ids are UUIDs that mean nothing without the project folde
 ## Where it lives
 
 Decision 0001 put "the hub, server, relay and hosted gateway" outside the LGPL distribution,
-so the service is in the top-level `relay/` folder (package `tik_relay`, proprietary, see
-`relay/LICENSE`), like `hub/`. It is run with `python relay/run_relay.py`. What every
+so the service is in the top-level `relay/` folder (package `tik_relay`; LGPL-3.0-or-later since
+decision 0016), like `hub/`. It is run with `python relay/run_relay.py`. What every
 project machine needs stays in the LGPL engine: the client (`tik_manager5.relay.client`), the wire
 format (`tik_manager5.relay.protocol`), this machine's secrets (`tik_manager5.relay.local`), the numbering in
 `tik_manager5.engine.numbering` and the `tik relay use|status|offline|disable` commands. The relay is

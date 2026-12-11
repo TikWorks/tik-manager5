@@ -29,7 +29,7 @@ Development (a ``.venv`` at the repository root, made by ``dev``):
 Packaging (into ``build/``; the pinned Python and PySide6 are downloaded once and kept):
 
     version          print the version stamp (src/tik_manager5/__init__.py)
-    installer [T]    the installer for this computer: Windows .exe, macOS .dmg, Linux .tar.gz
+    installer [T]    the installer for this computer: Windows .exe, macOS .dmg, Linux .deb + .tar.gz
     stage [T]        only lay out the install folder in build/stage-<T>
     server [T]       the relay and gateway package (.zip on Windows, .tar.gz elsewhere)
     smoke [T]        smoke-test build/stage-<T> the way CI tests an installed copy
@@ -303,6 +303,7 @@ def installer(target: str) -> Path:
             str(path),
         )
     else:
+        write_sha256(build.linux_deb(staged, out))
         path = build.linux_tarball(staged, out)
     write_sha256(path)
     return path

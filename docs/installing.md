@@ -6,7 +6,7 @@ integration and the hub. You do not need to install Python or Qt first.
 
 ## Where to get it
 
-- **A release:** open https://github.com/masqu3rad3/tik-manager5/releases and download the
+- **A release:** open https://github.com/TikWorks/tik-manager5/releases and download the
   file for your computer (listed below). Each one comes with a `.sha256` file holding its
   checksum.
 - **The latest build:** open the repository's **Actions** tab, choose the **Package**
@@ -18,7 +18,8 @@ integration and the hub. You do not need to install Python or Qt first.
 | Windows 10 or 11, 64-bit | `TikManager5-<version>-win-x64-setup.exe` |
 | Mac with Apple silicon (M1 or newer) | `TikManager5-<version>-osx-arm64.dmg` |
 | Mac with an Intel processor | `TikManager5-<version>-osx-x64.dmg` |
-| Linux, 64-bit (x86-64) | `tik-manager5-<version>-linux-x64.tar.gz` |
+| Linux, 64-bit (x86-64): Debian, Ubuntu and relatives | `tik-manager5_<version>_amd64.deb` |
+| Linux, 64-bit (x86-64): any distribution, no root | `tik-manager5-<version>-linux-x64.tar.gz` |
 
 ## Windows: three clicks
 
@@ -42,7 +43,9 @@ Good to know:
   asked. An administrator can install for everyone with `/ALLUSERS`.
 - `tik` works in any **new** Command Prompt or PowerShell window (the installer adds it to
   your PATH).
-- If the build is not signed, Windows SmartScreen says "Windows protected your PC". Click
+- Release installers are signed (free code signing by SignPath.io, certificate by
+  SignPath Foundation; see the [code signing policy](code-signing-policy.md)), so Windows
+  names the publisher. If a build is not signed, Windows SmartScreen says "Windows protected your PC". Click
   **More info**, then **Run anyway**. The workflow's summary page says whether a build is
   signed.
 - Silent install for deployment tools:
@@ -67,6 +70,21 @@ first start: right-click TikManager in Applications, choose **Open**, then **Ope
 **Install into DCCs.command**.
 
 ## Linux
+
+On Debian, Ubuntu and their relatives, install the `.deb` (it asks for your password):
+
+```
+sudo apt install ./tik-manager5_<version>_amd64.deb
+tik dcc install --pick
+```
+
+It puts Tik Manager 5 in `/opt/tik-manager5` with its own Python, adds `tik` and `tik-hub`
+to `/usr/bin` and **Tik Manager Hub** to the applications menu. The Tik Manager menu inside
+the DCCs is per user, so each person runs `tik dcc install --pick` once (and
+`tik dcc install --all --uninstall` before the package is removed with
+`sudo apt remove tik-manager5`). Upgrades install over the old version.
+
+On any other distribution, or without root, use the tarball:
 
 ```
 tar -xzf tik-manager5-<version>-linux-x64.tar.gz
@@ -757,8 +775,13 @@ the hub's `--smoke` (which opens the project and builds its window off screen) a
 `tik dcc list`. The installers and smoke transcripts are uploaded as
 workflow artifacts; a `v*` tag also attaches them to a draft release.
 
-Signing runs only when the repository has the secrets: `WINDOWS_CERT_PFX` and
-`WINDOWS_CERT_PASSWORD` (Authenticode), `MACOS_CERT_P12`, `MACOS_CERT_PASSWORD` and
+Signing runs only when the repository has the secrets. Windows release tags (`v*`) are signed
+through SignPath with the SignPath Foundation certificate (in the SignPath organization
+Tik Manager 4 uses) when the secret `SIGNPATH_API_TOKEN` exists; the workflow waits
+until a maintainer approves the request in SignPath (the artifact configuration is
+`packaging/windows/signpath-artifact-configuration.xml`). A certificate of our own also
+works: `WINDOWS_CERT_PFX` and `WINDOWS_CERT_PASSWORD` (Authenticode). For macOS,
+`MACOS_CERT_P12`, `MACOS_CERT_PASSWORD` and
 `MACOS_SIGN_IDENTITY` (Developer ID), and `APPLE_ID`, `APPLE_TEAM_ID` and `APPLE_APP_PASSWORD`
 (notarization). Without them the builds are unsigned and the workflow summary says so.
 

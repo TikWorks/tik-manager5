@@ -57,17 +57,18 @@ def test_hatchling_floor_reads_the_list_form_license_files():
 
 
 @pytest.mark.parametrize(
-    ("version", "semver", "numeric"),
+    ("version", "semver", "numeric", "deb"),
     [
-        ("5.0.0.dev0", "5.0.0-dev0", "5.0.0.0"),
-        ("5.1.2", "5.1.2", "5.1.2.0"),
-        ("5.1.0rc3", "5.1.0-rc3", "5.1.0.3"),
+        ("5.0.0.dev0", "5.0.0-dev0", "5.0.0.0", "5.0.0~dev0"),
+        ("5.1.2", "5.1.2", "5.1.2.0", "5.1.2"),
+        ("5.1.0rc3", "5.1.0-rc3", "5.1.0.3", "5.1.0~rc3"),
     ],
 )
-def test_version_formats(version, semver, numeric):
+def test_version_formats(version, semver, numeric, deb):
     assert build.version_as("pep440", version) == version
     assert build.version_as("semver", version) == semver
     assert build.version_as("numeric", version) == numeric
+    assert build.version_as("deb", version) == deb
 
 
 def test_python_pins_are_complete():
@@ -165,12 +166,12 @@ def test_stage_layout(staged):
         "install.sh",
         "README.txt",
         "licenses/COPYING",
-        "licenses/hub-LICENSE",
+        "licenses/COPYING.LESSER",
         "VERSION",
     ):
         assert (staged / rel).exists(), rel
     assert (staged / "VERSION").read_text().strip() == tik_manager5.__version__
-    # The proprietary services are never part of the LGPL distribution (decision 0001).
+    # The services are never part of the artist's install: artists do not run them.
     for folder in ("relay", "gateway"):
         assert not (staged / folder).exists(), folder
     for package in ("tik_relay", "tik_gateway"):
@@ -201,15 +202,14 @@ def test_server_package_layout(server):
         "bin/tik",
         "README.txt",
         "licenses/COPYING",
-        "licenses/relay-LICENSE",
-        "licenses/gateway-LICENSE",
+        "licenses/COPYING.LESSER",
         "VERSION",
     ):
         assert (server / rel).exists(), rel
     # The artist's install stays out of it: no hub, bridge or Qt.
     for folder in ("hub", "bridge", "wheels"):
         assert not (server / folder).exists(), folder
-    assert "proprietary" in (server / "licenses" / "relay-LICENSE").read_text()
+    assert "LGPL" in (server / "README.txt").read_text()
 
 
 @pytest.mark.parametrize(("name", "command"), [("relay", "serve"), ("gateway", "invite")])
@@ -279,6 +279,34 @@ def test_smoke_script_against_the_staged_copy(staged, tmp_path):
     assert "**FAIL**" not in text
     for step in ("tik --version", "first save and publish", "tik verify", "engine.ping"):
         assert step in text
+
+
+def test_smoke_never_reads_the_machines_own_settings(tmp_path, monkeypatch):
+    """A tester's real studio (guardrails mode refuses to act as the smoke person) once failed
+    the smoke test on a developer machine: every command runs on an empty profile."""
+    smoke = load("smoke")
+    for name in (
+        "APPDATA",
+        "LOCALAPPDATA",
+        "XDG_CONFIG_HOME",
+        "TIK_USER_SETTINGS",
+        "TIK_CACHE_DIR",
+    ):
+        monkeypatch.setenv(name, str(tmp_path / "real" / name))
+    runner = smoke.Smoke(tmp_path / "home", None)
+    runner.isolate(tmp_path / "work" / "profile")
+    profile = (tmp_path / "work" / "profile").resolve()
+    for name in (
+        "APPDATA",
+        "LOCALAPPDATA",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+        "TIK_USER_SETTINGS",
+        "TIK_CACHE_DIR",
+    ):
+        assert Path(runner.env[name]).resolve().is_relative_to(profile), name
+    assert not (profile / "settings.json").exists()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the stand-in Python is a sh script")
@@ -404,6 +432,65 @@ def test_linux_tarball(staged, tmp_path):
         member = tar.getmember(f"{name}/install.sh")
     assert f"{name}/bin/tik" in names and f"{name}/src/tik_manager5/cli.py" in names
     assert member.mode & 0o111 and member.uid == 0
+
+
+def _ar_members(path: Path) -> dict[str, bytes]:
+    data = path.read_bytes()
+    assert data[:8] == b"!<arch>\n"
+    members, at = {}, 8
+    while at < len(data):
+        header = data[at : at + 60]
+        assert header[58:60] == b"`\n"
+        size = int(header[48:58])
+        members[header[:16].decode().strip()] = data[at + 60 : at + 60 + size]
+        at += 60 + size + (size % 2)
+    return members
+
+
+def test_linux_deb(staged, tmp_path):
+    import io
+
+    path = build.linux_deb(staged, tmp_path)
+    assert path.name == f"tik-manager5_{build.version_as('deb')}_amd64.deb"
+    members = _ar_members(path)
+    assert list(members) == ["debian-binary", "control.tar.gz", "data.tar.gz"]
+    assert members["debian-binary"] == b"2.0\n"
+    with tarfile.open(fileobj=io.BytesIO(members["control.tar.gz"])) as tar:
+        control = tar.extractfile("./control").read().decode()
+        md5sums = tar.extractfile("./md5sums").read().decode()
+        assert tar.getmember("./postinst").mode == 0o755
+    assert f"Version: {build.version_as('deb')}\n" in control
+    assert "Package: tik-manager5\n" in control and "Architecture: amd64\n" in control
+    assert "opt/tik-manager5/src/tik_manager5/cli.py" in md5sums
+    with tarfile.open(fileobj=io.BytesIO(members["data.tar.gz"])) as tar:
+        infos = {info.name: info for info in tar.getmembers()}
+    # dpkg reads ustar/GNU tar only: a PAX header ('x') makes it refuse the package.
+    assert all(
+        info.type in (tarfile.REGTYPE, tarfile.DIRTYPE, tarfile.SYMTYPE) for info in infos.values()
+    )
+    assert all(info.uid == 0 and info.gid == 0 for info in infos.values())
+    for rel in (
+        "./opt/tik-manager5/bin/tik",
+        "./opt/tik-manager5/bin/tik-hub",
+        "./opt/tik-manager5/hub/run_hub.py",
+        "./opt/tik-manager5/licenses/COPYING.LESSER",
+        "./usr/bin/tik",
+        "./usr/bin/tik-hub",
+        "./usr/share/applications/tik-manager5-hub.desktop",
+        "./usr/share/doc/tik-manager5/copyright",
+    ):
+        assert rel in infos, rel
+    assert (
+        infos["./usr/bin/tik"].mode == 0o755 and infos["./opt/tik-manager5/bin/tik"].mode == 0o755
+    )
+    # install.sh is the tarball's installer; dpkg does its job here.
+    assert "./opt/tik-manager5/install.sh" not in infos
+    if shutil.which("dpkg-deb"):
+        listing = subprocess.run(
+            ["dpkg-deb", "--contents", str(path)], capture_output=True, text=True
+        )
+        assert listing.returncode == 0, listing.stderr
+        assert "./usr/bin/tik-hub" in listing.stdout
 
 
 def test_macos_app(staged, tmp_path):
@@ -754,7 +841,7 @@ def test_workflow_is_valid_yaml():
     assert set(package["jobs"]) == {"windows", "macos", "linux", "release"}
 
 
-def test_the_lgpl_engine_never_imports_the_proprietary_services():
+def test_the_engine_never_imports_the_services():
     """The wheel is src/tik_manager5 alone, and nothing in it reaches for relay/ or gateway/."""
     text = (REPO / "pyproject.toml").read_text(encoding="utf-8")
     assert 'packages = ["src/tik_manager5"]' in text
@@ -766,5 +853,21 @@ def test_the_lgpl_engine_never_imports_the_proprietary_services():
         if pattern.search(path.read_text(encoding="utf-8"))
     ]
     assert offenders == []
-    for folder in ("relay", "gateway"):
-        assert "proprietary" in (REPO / folder / "LICENSE").read_text(encoding="utf-8")
+
+
+def test_every_part_is_lgpl():
+    """Decision 0016: the whole repository is LGPL-3.0-or-later, with no proprietary folder
+    (SignPath Foundation signs only fully open-source packages)."""
+    text = (REPO / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'license = "LGPL-3.0-or-later"' in text
+    for name in ("COPYING", "COPYING.LESSER"):
+        assert (REPO / name).is_file()
+    for folder in ("hub", "relay", "gateway", "bridge", "src"):
+        assert not (REPO / folder / "LICENSE").exists(), folder
+    proprietary = [
+        str(path.relative_to(REPO))
+        for folder in ("hub", "relay", "gateway", "bridge", "src", "packaging")
+        for path in (REPO / folder).rglob("*.py")
+        if "proprietary" in path.read_text(encoding="utf-8").lower()
+    ]
+    assert proprietary == []

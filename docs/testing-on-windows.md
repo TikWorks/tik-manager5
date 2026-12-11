@@ -15,9 +15,9 @@ with `REM` are notes; you don't need to type them.
 ## The installer
 
 1. Download the installer:
-   - from a release: https://github.com/masqu3rad3/tik-manager5/releases, file
+   - from a release: https://github.com/TikWorks/tik-manager5/releases, file
      `TikManager5-<version>-win-x64-setup.exe`;
-   - or from the newest build: open https://github.com/masqu3rad3/tik-manager5/actions/workflows/package.yml,
+   - or from the newest build: open https://github.com/TikWorks/tik-manager5/actions/workflows/package.yml,
      click the newest run with a green tick, scroll to **Artifacts** and download
      **tik-manager5-windows-installer** (sign in to GitHub if asked). Open the ZIP; the
      installer is inside.
@@ -99,11 +99,11 @@ own Python, so there is no second tool to install.
 
 ## Step 3: Download Tik Manager 5
 
-1. Open https://github.com/masqu3rad3/tik-manager5/tree/claude/project-thread-0jenaa
-   (sign in to GitHub if asked).
+1. Open https://github.com/TikWorks/tik-manager5
+   (or a release from its Releases page).
 2. Click the green **Code** button, then **Download ZIP**.
 3. Right-click the downloaded ZIP, choose **Extract All...**, and extract it to `C:\`.
-4. You now have a folder like `C:\tik-manager5-claude-project-thread-0jenaa`.
+4. You now have a folder like `C:\tik-manager5-main`.
    Rename it to `C:\tik-manager5` to keep the commands short.
 
 ## Step 4: Install the engine

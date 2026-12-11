@@ -1,8 +1,7 @@
 # Version details panel (TM5-181)
 
-Status: proposed 2026-10-22, waiting for Arda's approval. Mockups: the "Round 2" page of
-https://claude.ai/artifact/XHMjaA8n96XxfJ3bzsiH3P (the "Today" boards there are today's
-panel, drawn with Maya attached, for comparison).
+Status: proposed 2026-10-22, waiting for Arda's approval. Mockups (the "Round 2"
+boards) were kept outside the repository.
 
 ## Why
 

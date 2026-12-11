@@ -3,14 +3,20 @@ name: Package
 # Builds the installers, installs each one on a clean runner and smoke-tests it:
 #   Windows: Inno Setup installer (per-user, no admin), Python + PySide6 + engine + bridge + hub
 #   macOS:   .dmg per architecture with "TikManager.app" (the same, in one app bundle)
-#   Linux:   tar.gz with install.sh
+#   Linux:   .deb (/opt/tik-manager5, for Debian/Ubuntu) and tar.gz with install.sh (any distro)
 #   Server:  the relay and gateway as their own archive (Windows .zip, Linux .tar.gz), never
 #            inside the artist's installers (decision 0001)
 # Downloads happen only here, at build time (the pinned Python and PySide6, Inno Setup).
 # The packages themselves make no network calls.
 #
 # Signing runs only when the secrets exist (forks and PRs from forks build unsigned):
-#   Windows: WINDOWS_CERT_PFX (base64 .pfx), WINDOWS_CERT_PASSWORD
+#   Windows: SignPath (free for open source, certificate by SignPath Foundation; TM5-53),
+#            release tags only: secret SIGNPATH_API_TOKEN. The SignPath organization is the
+#            one Tik Manager 4 signs with; in it, project "tik_manager5", signing policy
+#            "release-signing", artifact configuration "zip-pe-signing" (the same names as
+#            TM4's; packaging/windows/signpath-artifact-configuration.xml).
+#            Each request waits for a manual approval there (docs/code-signing-policy.md).
+#            Or a certificate of our own: WINDOWS_CERT_PFX (base64 .pfx), WINDOWS_CERT_PASSWORD
 #   macOS:   MACOS_CERT_P12 (base64 .p12), MACOS_CERT_PASSWORD, MACOS_SIGN_IDENTITY
 #            ("Developer ID Application: ..."), and for notarization APPLE_ID,
 #            APPLE_TEAM_ID, APPLE_APP_PASSWORD (an app-specific password)
@@ -31,8 +37,12 @@ jobs:
   windows:
     name: Windows installer
     runs-on: windows-latest
+    permissions:
+      contents: read
+      actions: read # SignPath downloads the unsigned installer artifact with the job's token
     env:
       HAS_WINDOWS_CERT: ${{ secrets.WINDOWS_CERT_PFX != '' }}
+      SIGNPATH: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.SIGNPATH_API_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -117,10 +127,52 @@ jobs:
           $hash = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLower()
           "$hash  $($setup.Name)" | Out-File -Encoding ascii "$($setup.FullName).sha256"
 
+      - name: Upload the unsigned installer for SignPath
+        id: unsigned
+        if: env.SIGNPATH == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-windows-installer
+          path: ${{ env.SETUP_EXE }}
+          if-no-files-found: error
+
+      # Waits until a maintainer approves the request in SignPath, then downloads the signed
+      # installer. Every job before it runs on GitHub-hosted runners (SignPath's origin check).
+      - name: Sign with SignPath (SignPath Foundation certificate)
+        if: env.SIGNPATH == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          # Tik Manager 4's SignPath organization (masqu3rad3/tik_manager4 deploy.yml).
+          organization-id: eedf1c9a-7798-4d2d-8513-007fc99b87a0
+          project-slug: tik_manager5
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: zip-pe-signing
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          parameters: |
+            version: "${{ env.TIK_VERSION_NUMERIC }}"
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 10800
+          output-artifact-directory: build/signed
+
+      - name: Use the signed installer
+        if: env.SIGNPATH == 'true'
+        shell: pwsh
+        run: |
+          $signed = Get-ChildItem build\signed -Recurse -Filter *.exe | Select-Object -First 1
+          if (-not $signed) { throw "SignPath returned no installer" }
+          $sig = Get-AuthenticodeSignature $signed.FullName
+          if ($sig.Status -ne 'Valid') { throw "the installer's signature is $($sig.Status)" }
+          Copy-Item $signed.FullName $env:SETUP_EXE -Force
+          $hash = (Get-FileHash $env:SETUP_EXE -Algorithm SHA256).Hash.ToLower()
+          "$hash  $((Get-Item $env:SETUP_EXE).Name)" | Out-File -Encoding ascii "$env:SETUP_EXE.sha256"
+
       - name: Signing status
         shell: pwsh
         run: |
-          if ($env:HAS_WINDOWS_CERT -eq 'true') {
+          if ($env:SIGNPATH -eq 'true') {
+            "**Windows:** installer signed through SignPath.io with the SignPath Foundation certificate." >> $env:GITHUB_STEP_SUMMARY
+          } elseif ($env:HAS_WINDOWS_CERT -eq 'true') {
             "**Windows:** installer and uninstaller signed with the WINDOWS_CERT_PFX certificate." >> $env:GITHUB_STEP_SUMMARY
           } else {
             "**Windows:** unsigned build (no WINDOWS_CERT_PFX secret). SmartScreen shows 'Windows protected your PC': More info > Run anyway." >> $env:GITHUB_STEP_SUMMARY
@@ -364,7 +416,7 @@ jobs:
           if-no-files-found: ignore
 
   linux:
-    name: Linux tarball
+    name: Linux deb and tarball
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -400,8 +452,10 @@ jobs:
         run: |
           python packaging/build.py stage linux-x64 --out build/stage --wheel build/dist/*.whl --qt-wheels build/qt-linux-x64 --python-archive build/python-linux-x64.tar.gz
           python packaging/build.py linux-tarball --stage build/stage --out build/installers
-          cd build/installers && sha256sum *.tar.gz > "tik-manager5-${TIK_VERSION}-linux-x64.tar.gz.sha256"
-          echo "**Linux:** tar.gz (not signed; check it against the .sha256 file)." >> "$GITHUB_STEP_SUMMARY"
+          python packaging/build.py linux-deb --stage build/stage --out build/installers
+          cd build/installers
+          for f in *.tar.gz *.deb; do sha256sum "$f" > "$f.sha256"; done
+          echo "**Linux:** .deb and tar.gz (not signed; check them against their .sha256 files)." >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -446,6 +500,17 @@ jobs:
       - name: Smoke test the installed copy
         run: python packaging/smoke.py --home "$HOME/.local/share/tik-manager5" --work build/smoke --transcript build/smoke-linux.txt --summary "$GITHUB_STEP_SUMMARY"
 
+      - name: Install the .deb and smoke test it
+        run: |
+          sudo apt-get install -y ./build/installers/*.deb
+          test -x /usr/bin/tik && test -x /usr/bin/tik-hub
+          test -f /usr/share/applications/tik-manager5-hub.desktop
+          /usr/bin/tik --version
+          python packaging/smoke.py --home /opt/tik-manager5 --work build/smoke-deb --transcript build/smoke-linux-deb.txt --summary "$GITHUB_STEP_SUMMARY"
+          sudo apt-get remove -y tik-manager5
+          test ! -e /opt/tik-manager5 && test ! -e /usr/bin/tik
+          echo "Removed the .deb: /opt/tik-manager5 and the commands are gone." >> "$GITHUB_STEP_SUMMARY"
+
       - name: Uninstall and check it cleaned up
         run: |
           "$RUNNER_TEMP"/download/tik-manager5-*/install.sh --uninstall
@@ -459,7 +524,7 @@ jobs:
         if: always()
         with:
           name: smoke-linux
-          path: build/smoke-linux.txt
+          path: build/smoke-linux*.txt
           if-no-files-found: ignore
 
   release:
@@ -475,6 +540,8 @@ jobs:
           pattern: tik-manager5-*
           path: release
           merge-multiple: true
+      - name: One checksum list for every file
+        run: cd release && sha256sum $(ls | grep -v '\.sha256$') > SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
           files: release/*
