@@ -57,17 +57,18 @@ def test_hatchling_floor_reads_the_list_form_license_files():
 
 
 @pytest.mark.parametrize(
-    ("version", "semver", "numeric"),
+    ("version", "semver", "numeric", "deb"),
     [
-        ("5.0.0.dev0", "5.0.0-dev0", "5.0.0.0"),
-        ("5.1.2", "5.1.2", "5.1.2.0"),
-        ("5.1.0rc3", "5.1.0-rc3", "5.1.0.3"),
+        ("5.0.0.dev0", "5.0.0-dev0", "5.0.0.0", "5.0.0~dev0"),
+        ("5.1.2", "5.1.2", "5.1.2.0", "5.1.2"),
+        ("5.1.0rc3", "5.1.0-rc3", "5.1.0.3", "5.1.0~rc3"),
     ],
 )
-def test_version_formats(version, semver, numeric):
+def test_version_formats(version, semver, numeric, deb):
     assert build.version_as("pep440", version) == version
     assert build.version_as("semver", version) == semver
     assert build.version_as("numeric", version) == numeric
+    assert build.version_as("deb", version) == deb
 
 
 def test_python_pins_are_complete():
@@ -403,6 +404,65 @@ def test_linux_tarball(staged, tmp_path):
         member = tar.getmember(f"{name}/install.sh")
     assert f"{name}/bin/tik" in names and f"{name}/src/tik_manager5/cli.py" in names
     assert member.mode & 0o111 and member.uid == 0
+
+
+def _ar_members(path: Path) -> dict[str, bytes]:
+    data = path.read_bytes()
+    assert data[:8] == b"!<arch>\n"
+    members, at = {}, 8
+    while at < len(data):
+        header = data[at : at + 60]
+        assert header[58:60] == b"`\n"
+        size = int(header[48:58])
+        members[header[:16].decode().strip()] = data[at + 60 : at + 60 + size]
+        at += 60 + size + (size % 2)
+    return members
+
+
+def test_linux_deb(staged, tmp_path):
+    import io
+
+    path = build.linux_deb(staged, tmp_path)
+    assert path.name == f"tik-manager5_{build.version_as('deb')}_amd64.deb"
+    members = _ar_members(path)
+    assert list(members) == ["debian-binary", "control.tar.gz", "data.tar.gz"]
+    assert members["debian-binary"] == b"2.0\n"
+    with tarfile.open(fileobj=io.BytesIO(members["control.tar.gz"])) as tar:
+        control = tar.extractfile("./control").read().decode()
+        md5sums = tar.extractfile("./md5sums").read().decode()
+        assert tar.getmember("./postinst").mode == 0o755
+    assert f"Version: {build.version_as('deb')}\n" in control
+    assert "Package: tik-manager5\n" in control and "Architecture: amd64\n" in control
+    assert "opt/tik-manager5/src/tik_manager5/cli.py" in md5sums
+    with tarfile.open(fileobj=io.BytesIO(members["data.tar.gz"])) as tar:
+        infos = {info.name: info for info in tar.getmembers()}
+    # dpkg reads ustar/GNU tar only: a PAX header ('x') makes it refuse the package.
+    assert all(
+        info.type in (tarfile.REGTYPE, tarfile.DIRTYPE, tarfile.SYMTYPE) for info in infos.values()
+    )
+    assert all(info.uid == 0 and info.gid == 0 for info in infos.values())
+    for rel in (
+        "./opt/tik-manager5/bin/tik",
+        "./opt/tik-manager5/bin/tik-hub",
+        "./opt/tik-manager5/hub/run_hub.py",
+        "./opt/tik-manager5/licenses/COPYING.LESSER",
+        "./usr/bin/tik",
+        "./usr/bin/tik-hub",
+        "./usr/share/applications/tik-manager5-hub.desktop",
+        "./usr/share/doc/tik-manager5/copyright",
+    ):
+        assert rel in infos, rel
+    assert (
+        infos["./usr/bin/tik"].mode == 0o755 and infos["./opt/tik-manager5/bin/tik"].mode == 0o755
+    )
+    # install.sh is the tarball's installer; dpkg does its job here.
+    assert "./opt/tik-manager5/install.sh" not in infos
+    if shutil.which("dpkg-deb"):
+        listing = subprocess.run(
+            ["dpkg-deb", "--contents", str(path)], capture_output=True, text=True
+        )
+        assert listing.returncode == 0, listing.stderr
+        assert "./usr/bin/tik-hub" in listing.stdout
 
 
 def test_macos_app(staged, tmp_path):

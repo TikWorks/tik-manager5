@@ -39,6 +39,9 @@ AppPublisherURL=https://github.com/TikWorks/tik-manager5
 AppSupportURL=https://github.com/TikWorks/tik-manager5
 VersionInfoVersion={#AppVersionNumeric}
 VersionInfoProductName=Tik Manager 5
+; SignPath checks both product fields of the file it signs (signpath-artifact-configuration.xml).
+VersionInfoProductVersion={#AppVersionNumeric}
+VersionInfoProductTextVersion={#AppVersion}
 ; No spaces in the folder: Maya module files and DCC paths stay simple.
 DefaultDirName={autopf}\TikManager5
 DefaultGroupName=Tik Manager 5

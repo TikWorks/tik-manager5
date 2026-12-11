@@ -15,6 +15,9 @@ nav:
       - Installing: installing.md
       - Testing on Windows: testing-on-windows.md
       - Building the packages: guide/packaging.md
+      - Releasing and signing: guide/releasing.md
+      - Code signing policy: code-signing-policy.md
+      - Privacy: privacy.md
   - Reference:
       - Command line: reference/cli.md
       - Sidecar methods: reference/sidecar-methods.md

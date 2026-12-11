@@ -92,7 +92,7 @@ version: ## Print the version stamp
 	@$(MAKE_PY) version
 
 .PHONY: installer
-installer: ## The installer for this computer (.dmg on a Mac, .tar.gz on Linux)
+installer: ## The installer for this computer (.dmg on a Mac, .deb and .tar.gz on Linux)
 	$(MAKE_PY) installer $(TARGET)
 
 .PHONY: stage

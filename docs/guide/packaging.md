@@ -40,12 +40,12 @@ make smoke          # install-free smoke test of what was just built
 | Windows | `build\installers\TikManager5-<version>-win-x64-setup.exe` and its `.sha256` |
 | Mac (Apple silicon) | `build/installers/TikManager5-<version>-osx-arm64.dmg` and its `.sha256` |
 | Mac (Intel) | `build/installers/TikManager5-<version>-osx-x64.dmg`; on Apple silicon, `make installer TARGET=osx-x64` |
-| Linux | `build/installers/tik-manager5-<version>-linux-x64.tar.gz` and its `.sha256` |
+| Linux | `build/installers/tik-manager5_<version>_amd64.deb` and `tik-manager5-<version>-linux-x64.tar.gz`, each with its `.sha256` |
 
 The first run downloads the pinned Python (python-build-standalone) and PySide6 into
 `build/` and checks their SHA-256 against `packaging/python-pins.json`; later runs reuse
 them. The engine wheel and the install folder are rebuilt every time. A Windows installer
-is built on Windows and a `.dmg` on a Mac; the Linux tarball builds anywhere.
+is built on Windows and a `.dmg` on a Mac; the Linux .deb and tarball build anywhere.
 
 `make release` does `check`, `installer`, `server` and `smoke` in one go: the files to hand
 out are then in `build/installers` (artists) and `build/server` (the relay and gateway, for

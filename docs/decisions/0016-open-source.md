@@ -1,6 +1,6 @@
 # 0016: The whole repository is open source (LGPL-3.0-or-later)
 
-Status: proposed on 2026-12-11 (TM5-53); license pick waiting on Arda.
+Status: accepted on 2026-12-11 (TM5-53). Arda chose LGPL-3.0-or-later for everything.
 
 ## Context
 
