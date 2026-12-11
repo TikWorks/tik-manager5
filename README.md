@@ -5,7 +5,8 @@ every save as its own work version, turns each publish version into a package
 others can rely on, and never silently overwrites anyone's work. It needs no
 server.
 
-This repository is in early development (Phase 1, Foundation).
+This repository is in early development. It is free software under the GNU LGPL v3 or
+later (`COPYING.LESSER`, with `COPYING`).
 
 It uses Tik Manager 4's terms and folder layout: a project holds subprojects
 and tasks, a task holds categories, a category holds works, a work has work
@@ -22,7 +23,8 @@ Download the installer for your computer from a release or from the latest run o
   Nuke and Blender it finds and opens the hub.
 - **macOS:** open the `.dmg`, drag TikManager to Applications, double-click
   **Install into DCCs.command**.
-- **Linux:** unpack the `.tar.gz` and run `install.sh`.
+- **Linux:** install the `.deb` (Debian, Ubuntu and their relatives), or unpack the
+  `.tar.gz` and run `install.sh` (any distribution, no root).
 
 Each package carries its own Python with PySide6, makes no network calls and works offline. See
 `docs/installing.md` (signing, silent installs, `tik dcc`, what goes where).
@@ -52,9 +54,9 @@ model, and the command line and sidecar references generated from the code.
 |---|---|---|
 | `src/tik_manager5/` | The engine: records, the file store, save and publish rules. Python 3.9+, no dependencies, never imports Qt. | LGPL-3.0-or-later |
 | `bridge/tik_bridge/` | The small panel inside each DCC. Python 3.9 syntax. | LGPL-3.0-or-later |
-| `hub/` | The desktop hub (PySide6, Python 3.11+): build and edit the structure (create, rename, delete and restore subprojects, tasks and categories), browse their works, work versions and publish versions, open them in the right DCC, see who has what open. Runs the engine in its own process, or drives a DCC through that DCC's sidecar. | Proprietary, see `hub/LICENSE` |
-| `relay/` | The relay: hands out version numbers from one place for sync-folder teams (decision 0004). | Proprietary, see `relay/LICENSE` |
-| `gateway/` | The gateway: serves a project to external seats (freelancers), every request authorized and audited, their publishes into the studio's inbox (decision 0007). | Proprietary, see `gateway/LICENSE` |
+| `hub/` | The desktop hub (PySide6, Python 3.11+): build and edit the structure (create, rename, delete and restore subprojects, tasks and categories), browse their works, work versions and publish versions, open them in the right DCC, see who has what open. Runs the engine in its own process, or drives a DCC through that DCC's sidecar. | LGPL-3.0-or-later |
+| `relay/` | The relay: hands out version numbers from one place for sync-folder teams (decision 0004). | LGPL-3.0-or-later |
+| `gateway/` | The gateway: serves a project to external seats (freelancers), every request authorized and audited, their publishes into the studio's inbox (decision 0007). | LGPL-3.0-or-later |
 | `packaging/` | Builds the Windows installer, the macOS dmg and the Linux tarball (`.github/workflows/package.yml`), and smoke-tests an installed copy. | |
 | `tests/` | Unit, contract and concurrency tests. | |
 | `docs/decisions/` | Architecture decisions. | |
@@ -206,3 +208,15 @@ Sends and pulls can go through a per-machine transfer queue that survives closin
 `tik local queue PROJECT_ROOT --unsent`, `tik local run PROJECT_ROOT`, `tik local jobs PROJECT_ROOT`.
 
 TM4 lives at https://github.com/masqu3rad3/tik_manager4 and keeps being maintained.
+
+## License, signing and privacy
+
+Tik Manager 5 is free software: you can redistribute it and/or modify it under the terms
+of the GNU Lesser General Public License, version 3 or later (`COPYING.LESSER`, `COPYING`).
+
+**Code signing policy:** free code signing provided by [SignPath.io](https://about.signpath.io),
+certificate by [SignPath Foundation](https://signpath.org). See
+[docs/code-signing-policy.md](docs/code-signing-policy.md).
+
+**Privacy:** Tik Manager 5 sends no telemetry and contacts only the servers you set up
+([docs/privacy.md](docs/privacy.md)). Security reports: [SECURITY.md](SECURITY.md).

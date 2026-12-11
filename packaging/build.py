@@ -23,7 +23,7 @@ A staged folder (the "home") is what gets installed::
     hub/           the hub: run_hub.py and tik_manager5_hub, run by python/ (which has PySide6)
     bin/           tik.cmd and tik-hub.cmd (Windows) or tik and tik-hub (macOS, Linux)
     wheels/        the engine wheel, for anyone who wants it in their own Python
-    licenses/      COPYING, COPYING.LESSER, the hub's LICENSE
+    licenses/      COPYING, COPYING.LESSER (Tik Manager 5 is LGPL-3.0-or-later)
     VERSION
 
 The private Python gets a ``tik_manager5.pth`` pointing at ``../src`` so
@@ -32,9 +32,9 @@ PySide6-Essentials and shiboken6 wheels pinned in python-pins.json) in its site-
 Downloads happen only here, at build time; the packages make no network calls.
 
 The server package (``stage-server``, ``server-archive``) is separate: the same private
-Python and engine with the relay and gateway (``relay/``, ``gateway/``, proprietary) and
+Python and engine with the relay and gateway (``relay/``, ``gateway/``) and
 ``bin/tik-relay``, ``bin/tik-gateway`` and ``bin/tik``; no hub, bridge or Qt. The artist's
-install never carries the services (decision 0001).
+install never carries the services: artists do not run them.
 """
 
 from __future__ import annotations
@@ -320,7 +320,6 @@ def stage(
     _copy_tree(REPO / "bridge" / "tik_bridge", out / "bridge" / "tik_bridge")
     (out / "wheels").mkdir()
     shutil.copy2(wheel, out / "wheels" / wheel.name)
-    shutil.copy2(REPO / "hub" / "LICENSE", out / "licenses" / "hub-LICENSE")
     if qt_wheels is not None:
         for qt_wheel in verify_qt(target, qt_wheels):
             _install_wheel(qt_wheel, sp)
@@ -423,8 +422,8 @@ Unpack it anywhere and run, for example:
 Each command's --help lists the rest. docs/installing.md (Running a relay, Running a
 gateway) walks through setting them up. Nothing here makes a network call on its own.
 
-The relay and gateway are proprietary (licenses/relay-LICENSE, licenses/gateway-LICENSE);
-the engine and the Python they run on are under their own licenses in licenses/.
+Tik Manager 5 (engine, relay and gateway) is free software under the GNU LGPL v3 or later
+(licenses/COPYING.LESSER with licenses/COPYING); the Python it runs on keeps its own license.
 """
 
 
@@ -437,13 +436,11 @@ def stage_server(
 ) -> Path:
     """Lay out the server package: the relay and gateway beside the engine, on their own
     Python, and nothing of the artist's install (no hub, bridge or Qt). A package of its own
-    because the services are proprietary and the artist's install is the LGPL distribution
-    (decision 0001): the two never ship in one archive."""
+    because artists never run the services: the two never ship in one archive."""
     sp = _stage_base(target, out, wheel, python_archive, python_venv)
     lines = []
     for folder, package in SERVICES.items():
         _copy_tree(REPO / folder / package, out / folder / package)
-        shutil.copy2(REPO / folder / "LICENSE", out / "licenses" / f"{folder}-LICENSE")
         lines.append(os.path.relpath(out / folder, sp).replace("\\", "/"))
         if target.startswith("win"):
             text = SERVICE_CMD.format(name=folder, package=package)

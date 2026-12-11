@@ -35,8 +35,8 @@ AppName=Tik Manager 5
 AppVersion={#AppVersion}
 AppVerName=Tik Manager 5 {#AppVersion}
 AppPublisher=Arda Kutlu
-AppPublisherURL=https://github.com/masqu3rad3/tik-manager5
-AppSupportURL=https://github.com/masqu3rad3/tik-manager5
+AppPublisherURL=https://github.com/TikWorks/tik-manager5
+AppSupportURL=https://github.com/TikWorks/tik-manager5
 VersionInfoVersion={#AppVersionNumeric}
 VersionInfoProductName=Tik Manager 5
 ; No spaces in the folder: Maya module files and DCC paths stay simple.

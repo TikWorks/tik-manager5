@@ -86,8 +86,8 @@ the bridge and the studio, and `Studio.set` creating a studio at any mistyped pa
 
 Local work, TM4's localization, is decision 0014.
 
-The full design is `docs/design/people-access-studios.md`. The roadmap (Draft 3) is
-https://claude.ai/artifact/KPz6HYcxbBaxbB14kioetk.
+The full design is `docs/design/people-access-studios.md`. The roadmap (Draft 3) was
+kept outside the repository.
 
 ## Consequences
 

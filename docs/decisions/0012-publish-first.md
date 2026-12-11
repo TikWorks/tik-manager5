@@ -43,7 +43,7 @@ file in place.
 6. TM4 commons plugins load through the adapter; TM5 also ships native plugins, starting
    with TM4's full Maya set.
 
-The roadmap (Draft 2) is https://claude.ai/artifact/KPz6HYcxbBaxbB14kioetk.
+The roadmap (Draft 2) was kept outside the repository.
 
 ## Consequences
 

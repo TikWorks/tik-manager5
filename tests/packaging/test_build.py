@@ -165,12 +165,12 @@ def test_stage_layout(staged):
         "install.sh",
         "README.txt",
         "licenses/COPYING",
-        "licenses/hub-LICENSE",
+        "licenses/COPYING.LESSER",
         "VERSION",
     ):
         assert (staged / rel).exists(), rel
     assert (staged / "VERSION").read_text().strip() == tik_manager5.__version__
-    # The proprietary services are never part of the LGPL distribution (decision 0001).
+    # The services are never part of the artist's install: artists do not run them.
     for folder in ("relay", "gateway"):
         assert not (staged / folder).exists(), folder
     for package in ("tik_relay", "tik_gateway"):
@@ -201,15 +201,14 @@ def test_server_package_layout(server):
         "bin/tik",
         "README.txt",
         "licenses/COPYING",
-        "licenses/relay-LICENSE",
-        "licenses/gateway-LICENSE",
+        "licenses/COPYING.LESSER",
         "VERSION",
     ):
         assert (server / rel).exists(), rel
     # The artist's install stays out of it: no hub, bridge or Qt.
     for folder in ("hub", "bridge", "wheels"):
         assert not (server / folder).exists(), folder
-    assert "proprietary" in (server / "licenses" / "relay-LICENSE").read_text()
+    assert "LGPL" in (server / "README.txt").read_text()
 
 
 @pytest.mark.parametrize(("name", "command"), [("relay", "serve"), ("gateway", "invite")])
@@ -754,7 +753,7 @@ def test_workflow_is_valid_yaml():
     assert set(package["jobs"]) == {"windows", "macos", "linux", "release"}
 
 
-def test_the_lgpl_engine_never_imports_the_proprietary_services():
+def test_the_engine_never_imports_the_services():
     """The wheel is src/tik_manager5 alone, and nothing in it reaches for relay/ or gateway/."""
     text = (REPO / "pyproject.toml").read_text(encoding="utf-8")
     assert 'packages = ["src/tik_manager5"]' in text
@@ -766,5 +765,21 @@ def test_the_lgpl_engine_never_imports_the_proprietary_services():
         if pattern.search(path.read_text(encoding="utf-8"))
     ]
     assert offenders == []
-    for folder in ("relay", "gateway"):
-        assert "proprietary" in (REPO / folder / "LICENSE").read_text(encoding="utf-8")
+
+
+def test_every_part_is_lgpl():
+    """Decision 0016: the whole repository is LGPL-3.0-or-later, with no proprietary folder
+    (SignPath Foundation signs only fully open-source packages)."""
+    text = (REPO / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'license = "LGPL-3.0-or-later"' in text
+    for name in ("COPYING", "COPYING.LESSER"):
+        assert (REPO / name).is_file()
+    for folder in ("hub", "relay", "gateway", "bridge", "src"):
+        assert not (REPO / folder / "LICENSE").exists(), folder
+    proprietary = [
+        str(path.relative_to(REPO))
+        for folder in ("hub", "relay", "gateway", "bridge", "src", "packaging")
+        for path in (REPO / folder).rglob("*.py")
+        if "proprietary" in path.read_text(encoding="utf-8").lower()
+    ]
+    assert proprietary == []

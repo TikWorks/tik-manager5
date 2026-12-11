@@ -10,7 +10,7 @@ On the freelancer's machine::
     tik seat save Shots/SH010/anim/Animation scene.blend --work main --dcc blender
     tik seat submit <work version id> --element cache=shot.abc --entry cache
 
-The gateway is a separate, proprietary program (``python gateway/run_gateway.py``); see
+The gateway is a separate program (``python gateway/run_gateway.py``); see
 docs/decisions/0007-gateway-and-external-seats.md and docs/installing.md.
 """
 

@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python 3.11+, PySide6, pytest-qt (offscreen).
 
-**Spec:** `docs/design/version-details-panel.md` (mockups: Round 2 page of https://claude.ai/artifact/XHMjaA8n96XxfJ3bzsiH3P).
+**Spec:** `docs/design/version-details-panel.md`.
 
 ## Global Constraints
 

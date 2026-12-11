@@ -6,7 +6,7 @@ integration and the hub. You do not need to install Python or Qt first.
 
 ## Where to get it
 
-- **A release:** open https://github.com/masqu3rad3/tik-manager5/releases and download the
+- **A release:** open https://github.com/TikWorks/tik-manager5/releases and download the
   file for your computer (listed below). Each one comes with a `.sha256` file holding its
   checksum.
 - **The latest build:** open the repository's **Actions** tab, choose the **Package**

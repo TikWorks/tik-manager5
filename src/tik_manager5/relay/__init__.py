@@ -1,6 +1,6 @@
 """The relay: hands out version numbers from one place so sync-folder teams never get two v006.
 
-The service itself is proprietary, in the repository's ``relay/`` folder
+The service itself is a separate program in the repository's ``relay/`` folder
 (``python relay/run_relay.py serve``). ``tik_manager5.relay.client`` talks to
 it, ``tik_manager5.relay.local`` keeps this machine's secret per project. The engine uses them
 through ``tik_manager5.engine.numbering``. Standard library only. See docs/decisions/0004-relay.md.
