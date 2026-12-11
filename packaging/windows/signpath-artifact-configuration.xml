@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  The SignPath artifact configuration "installer" of project "tik-manager5" (TM5-53).
+  The SignPath artifact configuration "zip-pe-signing" of project "tik_manager5" (TM5-53),
+  in the SignPath organization Tik Manager 4 already signs with.
   SignPath keeps its own copy: paste this into the project's artifact configuration and
   keep the two the same. The Package workflow uploads the setup .exe as a GitHub artifact
   (a zip holding one file) and passes the numeric version (5.1.2.0) as "version".

@@ -776,8 +776,8 @@ the hub's `--smoke` (which opens the project and builds its window off screen) a
 workflow artifacts; a `v*` tag also attaches them to a draft release.
 
 Signing runs only when the repository has the secrets. Windows release tags (`v*`) are signed
-through SignPath with the SignPath Foundation certificate when the secret
-`SIGNPATH_API_TOKEN` and the variable `SIGNPATH_ORGANIZATION_ID` exist; the workflow waits
+through SignPath with the SignPath Foundation certificate (in the SignPath organization
+Tik Manager 4 uses) when the secret `SIGNPATH_API_TOKEN` exists; the workflow waits
 until a maintainer approves the request in SignPath (the artifact configuration is
 `packaging/windows/signpath-artifact-configuration.xml`). A certificate of our own also
 works: `WINDOWS_CERT_PFX` and `WINDOWS_CERT_PASSWORD` (Authenticode). For macOS,

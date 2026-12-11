@@ -11,9 +11,10 @@ name: Package
 #
 # Signing runs only when the secrets exist (forks and PRs from forks build unsigned):
 #   Windows: SignPath (free for open source, certificate by SignPath Foundation; TM5-53),
-#            release tags only: secret SIGNPATH_API_TOKEN, variable SIGNPATH_ORGANIZATION_ID;
-#            in SignPath, project "tik-manager5", signing policy "release-signing", artifact
-#            configuration "installer" (packaging/windows/signpath-artifact-configuration.xml).
+#            release tags only: secret SIGNPATH_API_TOKEN. The SignPath organization is the
+#            one Tik Manager 4 signs with; in it, project "tik_manager5", signing policy
+#            "release-signing", artifact configuration "zip-pe-signing" (the same names as
+#            TM4's; packaging/windows/signpath-artifact-configuration.xml).
 #            Each request waits for a manual approval there (docs/code-signing-policy.md).
 #            Or a certificate of our own: WINDOWS_CERT_PFX (base64 .pfx), WINDOWS_CERT_PASSWORD
 #   macOS:   MACOS_CERT_P12 (base64 .p12), MACOS_CERT_PASSWORD, MACOS_SIGN_IDENTITY
@@ -41,7 +42,7 @@ jobs:
       actions: read # SignPath downloads the unsigned installer artifact with the job's token
     env:
       HAS_WINDOWS_CERT: ${{ secrets.WINDOWS_CERT_PFX != '' }}
-      SIGNPATH: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_ORGANIZATION_ID != '' }}
+      SIGNPATH: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.SIGNPATH_API_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -142,10 +143,11 @@ jobs:
         uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: tik-manager5
+          # Tik Manager 4's SignPath organization (masqu3rad3/tik_manager4 deploy.yml).
+          organization-id: eedf1c9a-7798-4d2d-8513-007fc99b87a0
+          project-slug: tik_manager5
           signing-policy-slug: release-signing
-          artifact-configuration-slug: installer
+          artifact-configuration-slug: zip-pe-signing
           github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
           parameters: |
             version: "${{ env.TIK_VERSION_NUMERIC }}"
