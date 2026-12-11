@@ -12,12 +12,12 @@ from tik_manager5.store.fs import FileStore
 from tik_manager5.store.fs.names import encode_component
 from tik_manager5.store.port import Presence
 
-from .conftest import ANIL, ARDA
+from .conftest import ADAM, ARDA
 
 NOW = datetime(2026, 9, 26, 10, 7, tzinfo=timezone.utc)
 
 
-def note(beat=1, heartbeat_at="2026-09-26T10:06:00.000Z", actor="anil@ws2", **info):
+def note(beat=1, heartbeat_at="2026-09-26T10:06:00.000Z", actor="adam@ws2", **info):
     return Presence(
         scope_id="w1",
         actor=actor,
@@ -102,11 +102,11 @@ def test_forgets_notes_that_disappear(tracker, clock):
 
 
 def test_open_by_fields(tracker):
-    (seen,) = tracker.observe("w1", [note(name="Anil")])
-    assert seen.live and seen.name == "Anil" and seen.user == "anil"
+    (seen,) = tracker.observe("w1", [note(name="Adam")])
+    assert seen.live and seen.name == "Adam" and seen.user == "adam"
     assert seen.since == datetime(2026, 9, 26, 10, 2, tzinfo=timezone.utc)
     (bare,) = tracker.observe("w1", [note()])
-    assert bare.name == "anil"
+    assert bare.name == "adam"
 
 
 # Engine -------------------------------------------------------------------------------
@@ -114,11 +114,11 @@ def test_open_by_fields(tracker):
 
 def test_engine_presence_round_trip(engine, make_engine, shot):
     work = shot["work"].id
-    anil = make_engine(ANIL)
-    assert anil.who_has_open(work) == []
+    adam = make_engine(ADAM)
+    assert adam.who_has_open(work) == []
 
     engine.open_presence(work, work_version_id="v-1", dcc="maya")
-    (arda,) = anil.who_has_open(work)
+    (arda,) = adam.who_has_open(work)
     assert arda.state == ASSUMED and arda.name == "Arda" and arda.user == "arda"
     assert arda.presence.info["work_version_id"] == "v-1"
     assert arda.presence.info["dcc"] == "maya"
@@ -128,13 +128,13 @@ def test_engine_presence_round_trip(engine, make_engine, shot):
     assert [o.user for o in engine.who_has_open(work, include_self=True)] == ["arda"]
 
     engine.heartbeat(work, work_version_id="v-2")
-    (arda,) = anil.who_has_open(work)
+    (arda,) = adam.who_has_open(work)
     assert arda.state == LIVE and arda.presence.beat == 2
     assert arda.presence.info["work_version_id"] == "v-2"
     assert list(engine._presence_notes) == [work]
 
     engine.close_presence(work)
-    assert anil.who_has_open(work, include_stale=True) == []
+    assert adam.who_has_open(work, include_stale=True) == []
     assert list(engine._presence_notes) == []
 
 
@@ -173,18 +173,18 @@ def test_presence_on_file_store(tmp_path):
     task = arda.create_task(project.id, "anim", ["Animation"])
     (category,) = arda.children(task.id, "category")
     work = arda.create_work(category.id, "main", "maya").id
-    anil = Engine.open(root, Principal("anil", "Anil"), host="ws2")
+    adam = Engine.open(root, Principal("adam", "Adam"), host="ws2")
 
     arda.open_presence(work)
-    anil.open_presence(work)
+    adam.open_presence(work)
     notes = sorted(p.name for p in (root / ".tik" / "presence").rglob("*.json"))
-    actors = [actor_for(ARDA, "ws1"), actor_for(ANIL, "ws2")]
+    actors = [actor_for(ARDA, "ws1"), actor_for(ADAM, "ws2")]
     assert notes == sorted(f"{encode_component(a)}.json" for a in actors)
-    assert [o.user for o in arda.who_has_open(work)] == ["anil"]
-    assert [o.user for o in anil.who_has_open(work)] == ["arda"]
+    assert [o.user for o in arda.who_has_open(work)] == ["adam"]
+    assert [o.user for o in adam.who_has_open(work)] == ["arda"]
     arda.close_presence(work)
-    assert anil.who_has_open(work) == []
-    assert isinstance(anil.store, FileStore)
+    assert adam.who_has_open(work) == []
+    assert isinstance(adam.store, FileStore)
 
 
 def test_liveness_ignores_a_writer_clock_far_in_the_future(engine, make_engine, shot, backend):
@@ -192,11 +192,11 @@ def test_liveness_ignores_a_writer_clock_far_in_the_future(engine, make_engine, 
     engine.open_presence(work)
     key = (work, engine.store.actor)
     backend.presence[key]["heartbeat_at"] = (NOW + timedelta(days=365)).isoformat()
-    anil = make_engine(ANIL)
+    adam = make_engine(ADAM)
     clock = Clock()
-    anil.presence = PresenceTracker(live_for=180, clock=clock)
-    assert [o.state for o in anil.who_has_open(work)] == [ASSUMED]
+    adam.presence = PresenceTracker(live_for=180, clock=clock)
+    assert [o.state for o in adam.who_has_open(work)] == [ASSUMED]
     clock.now += 200
     # The note claims a heartbeat a year from now, but it never moved: stale.
-    assert anil.who_has_open(work) == []
-    assert [o.state for o in anil.who_has_open(work, include_stale=True)] == [STALE]
+    assert adam.who_has_open(work) == []
+    assert [o.state for o in adam.who_has_open(work, include_stale=True)] == [STALE]

@@ -27,41 +27,41 @@ def test_people_add_bind_rename_deactivate_and_whoami(tmp_path, capsys, monkeypa
     UserSettings.load().set("general", "studio_folder", str(studio))
     code, out, _ = _run(capsys, "people", "whoami")
     assert "You:      arda" in out and "bound to this studio person" in out
-    login["login"] = "anil"
+    login["login"] = "adam"
     code, out, _ = _run(capsys, "people", "whoami", "--json")
-    assert json.loads(out)["principal"]["id"] == "login:anil"
+    assert json.loads(out)["principal"]["id"] == "login:adam"
     assert json.loads(out)["source"] == "newcomer"
-    code, _, err = _run(capsys, "people", "add", "Anil Yilmaz")
+    code, _, err = _run(capsys, "people", "add", "Adam Young")
     assert code == 1 and "needs Admin" in err  # a newcomer adds nobody
     login["login"] = "arda"
-    code, out, _ = _run(capsys, "people", "add", "Anil Yilmaz", "--email", "anil@x.studio")
+    code, out, _ = _run(capsys, "people", "add", "Adam Young", "--email", "adam@x.studio")
     assert code == 0 and "no login" in out
-    code, out, _ = _run(capsys, "people", "bind", "Anil Yilmaz", "ANIL")
-    assert code == 0 and "anil" in out
-    login["login"] = "anil"
+    code, out, _ = _run(capsys, "people", "bind", "Adam Young", "ADAM")
+    assert code == 0 and "adam" in out
+    login["login"] = "adam"
     code, out, _ = _run(capsys, "people", "whoami")
-    assert "You:      Anil Yilmaz" in out and "bound to this studio person" in out
+    assert "You:      Adam Young" in out and "bound to this studio person" in out
     login["login"] = "arda"
-    code, _, err = _run(capsys, "people", "add", "anil yilmaz")
+    code, _, err = _run(capsys, "people", "add", "adam young")
     assert code == 1 and err
-    _run(capsys, "people", "rename", "anil", "Anil Y.")
+    _run(capsys, "people", "rename", "adam", "Adam Y.")
     code, out, _ = _run(capsys, "people", "list", "--json")
-    person = next(p for p in json.loads(out) if p["name"] == "Anil Y.")
-    assert person["logins"] == ["anil"]
-    code, out, _ = _run(capsys, "people", "deactivate", "Anil Y.")
-    assert "Anil Y. (inactive)" in out
-    login["login"] = "anil"
+    person = next(p for p in json.loads(out) if p["name"] == "Adam Y.")
+    assert person["logins"] == ["adam"]
+    code, out, _ = _run(capsys, "people", "deactivate", "Adam Y.")
+    assert "Adam Y. (inactive)" in out
+    login["login"] = "adam"
     code, out, _ = _run(capsys, "people", "whoami", "--json")
     assert json.loads(out)["source"] == "newcomer"
     login["login"] = "arda"
-    code, out, _ = _run(capsys, "people", "reactivate", "Anil Y.")
+    code, out, _ = _run(capsys, "people", "reactivate", "Adam Y.")
     assert code == 0 and "inactive" not in out
     # reactivate finds a login or name typed in another case, as deactivate does
-    for ref in ("ANIL", "anil y."):
-        _run(capsys, "people", "deactivate", "Anil Y.")
+    for ref in ("ADAM", "adam y."):
+        _run(capsys, "people", "deactivate", "Adam Y.")
         code, out, err = _run(capsys, "people", "reactivate", ref)
         assert code == 0 and "inactive" not in out, err
-    code, out, _ = _run(capsys, "people", "unbind", person["id"], "anil")
+    code, out, _ = _run(capsys, "people", "unbind", person["id"], "adam")
     assert "no login" in out
     code, _, err = _run(capsys, "people", "deactivate", "arda")
     assert code == 1 and "themselves" in err

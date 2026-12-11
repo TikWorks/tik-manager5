@@ -135,7 +135,7 @@ class LocalFilesDialog(QDialog):
         self.include_lost = QCheckBox("Also deleted versions never sent (recorded as lost)")
         self.include_lost.setObjectName("include_deleted_unsent")
         self.plan_button = QPushButton("List")
-        self.plan_button.clicked.connect(self.load_plan)
+        self.plan_button.clicked.connect(lambda: self.load_plan())
         options.addWidget(QLabel("Keep up to"))
         options.addWidget(self.limit)
         options.addWidget(self.include_lost, 1)

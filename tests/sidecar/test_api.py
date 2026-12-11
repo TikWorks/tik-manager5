@@ -85,10 +85,10 @@ def test_shutdown_calls_hook(api, rpc):
 
 # Flow ----------------------------------------------------------------------------
 def test_open_project_lists_roots_and_handles(rpc, tmp_path, opened):
-    again = rpc.call("project.open", {"project_root": str(tmp_path), "principal": "anil"})
+    again = rpc.call("project.open", {"project_root": str(tmp_path), "principal": "adam"})
     assert again["handle"] != opened["handle"]
-    assert again["actor"] == "anil@ws1"
-    assert again["principal"]["id"] == "anil"
+    assert again["actor"] == "adam@ws1"
+    assert again["principal"]["id"] == "adam"
     assert [p["id"] for p in again["projects"]] == [opened["project"]["id"]]
     handles = {p["handle"] for p in rpc.call("project.list")["projects"]}
     assert handles == {opened["handle"], again["handle"]}
@@ -257,14 +257,14 @@ def test_events_poll(opened):
 
 
 def test_events_poll_sees_other_writers(rpc, api, tmp_path, opened):
-    other = rpc.call("project.open", {"project_root": str(tmp_path), "principal": "anil"})
+    other = rpc.call("project.open", {"project_root": str(tmp_path), "principal": "adam"})
     tip = opened["call"]("events.cursor")["cursor"]
     rec = rpc.call(
         "create.task",
         {"handle": other["handle"], "parent_id": opened["shot"]["id"], "name": "lay"},
     )
     polled = opened["call"]("events.poll", after=tip, wait_ms=2000)
-    assert [(e["actor"], e["record_id"]) for e in polled["events"]] == [("anil@ws1", rec["id"])]
+    assert [(e["actor"], e["record_id"]) for e in polled["events"]] == [("adam@ws1", rec["id"])]
     kids = opened["call"]("records.children", parent_id=opened["shot"]["id"])["records"]
     assert rec["id"] in {k["id"] for k in kids}
 
@@ -440,7 +440,7 @@ def test_file_store_default(tmp_path):
     )
     assert (tmp_path / ".tik" / "records").is_dir()
     # A second handle (another process would do the same) reads what the first wrote.
-    other = rpc.call("project.open", {"project_root": str(tmp_path), "principal": "anil"})
+    other = rpc.call("project.open", {"project_root": str(tmp_path), "principal": "adam"})
     kids = rpc.call("records.children", {"handle": other["handle"], "parent_id": project["id"]})
     assert [k["id"] for k in kids["records"]] == [subproject["id"]]
     polled = rpc.call("events.poll", {"handle": other["handle"]})
@@ -468,7 +468,7 @@ def test_events_poll_reads_the_logs_outside_the_project_lock(api, opened, monkey
 def test_events_cursor_reads_past_the_index_only(rpc, api, tmp_path, opened, monkeypatch):
     """events.cursor catches the index up instead of re-reading every log from the start,
     and still ends at another writer's newest event."""
-    other = rpc.call("project.open", {"project_root": str(tmp_path), "principal": "anil"})
+    other = rpc.call("project.open", {"project_root": str(tmp_path), "principal": "adam"})
     rpc.call(
         "create.task", {"handle": other["handle"], "parent_id": opened["shot"]["id"], "name": "x"}
     )
@@ -479,7 +479,7 @@ def test_events_cursor_reads_past_the_index_only(rpc, api, tmp_path, opened, mon
     asked, real = [], store.read_events
     monkeypatch.setattr(store, "read_events", lambda after=None: asked.append(after) or real(after))
     assert opened["call"]("events.cursor") == {"cursor": expected}
-    assert "anil@ws1" in expected and asked and all(asked)
+    assert "adam@ws1" in expected and asked and all(asked)
 
 
 def test_events_cursor_from_a_local_cache(tmp_path):
@@ -493,7 +493,7 @@ def test_events_cursor_from_a_local_cache(tmp_path):
     mine = Dispatcher(SidecarApi(ARDA, host="ws1", cache_dir=tmp_path / "caches"))
     handle = mine.call("project.open", {"project_root": str(root)})["handle"]
     project = mine.call("create.project", {"handle": handle, "name": "Show"})
-    theirs = Dispatcher(SidecarApi(Principal("anil"), host="ws2"))
+    theirs = Dispatcher(SidecarApi(Principal("adam"), host="ws2"))
     other = theirs.call("project.open", {"project_root": str(root)})["handle"]
     theirs.call(
         "create.subproject",
@@ -503,7 +503,7 @@ def test_events_cursor_from_a_local_cache(tmp_path):
     expected: dict[str, int] = {}
     for event in store.read_events():
         expected[event.actor] = max(expected.get(event.actor, 0), event.seq)
-    assert set(expected) == {"arda@ws1", "anil@ws2"}
+    assert set(expected) == {"arda@ws1", "adam@ws2"}
     assert mine.call("events.cursor", {"handle": handle}) == {"cursor": expected}
     mine.call("project.close", {"handle": handle})
     theirs.call("project.close", {"handle": other})

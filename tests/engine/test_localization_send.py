@@ -13,7 +13,7 @@ from tik_manager5.localization import send as send_mod
 from tik_manager5.localization.storage import LocalCacheProblem
 from tik_manager5.store.memory import MemoryStore
 
-from .conftest import ANIL, ARDA, FakeSceneHandler
+from .conftest import ADAM, ARDA, FakeSceneHandler
 from .test_publishing import _extract
 
 
@@ -235,9 +235,9 @@ def test_without_hard_links_the_send_still_lands(world, monkeypatch):
 def test_only_the_machine_that_holds_it_sends_it(world):
     arda = world["arda"]
     version = arda.new_work_version(world["work"].id, FakeSceneHandler())
-    anil = world["make"](ANIL, "ANIL-PC")
-    anil.refresh()
-    (result,) = anil.send([version.id])
+    adam = world["make"](ADAM, "ADAM-PC")
+    adam.refresh()
+    (result,) = adam.send([version.id])
     assert not result.ok and "not on this machine" in result.message
     assert [r.id for r in arda.unsent_versions("ARDA-PC")] == [version.id]
     results = arda.send_all()

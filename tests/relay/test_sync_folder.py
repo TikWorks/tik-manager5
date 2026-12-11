@@ -22,7 +22,7 @@ from tik_manager5.store.fs.conflicts import parse_claim_filename
 from ..integration.scenario import FakeSceneHandler
 
 ARDA = Principal("arda", "Arda")
-ANIL = Principal("anil", "Anil")
+ADAM = Principal("adam", "Adam")
 
 
 def _files(root: Path) -> set[Path]:
@@ -52,7 +52,7 @@ def sync(a: Path, b: Path) -> list[Path]:
             parsed = parse_claim_filename(rel.name)
             if parsed is not None and not parsed.conflicted:
                 # Two machines created the same claim: keep A's, rename B's.
-                copy = rel.with_name(f"{rel.stem} (Anil's conflicted copy){rel.suffix}")
+                copy = rel.with_name(f"{rel.stem} (Adam's conflicted copy){rel.suffix}")
                 shutil.copy2(src_b, a / copy)
                 shutil.copy2(src_b, b / copy)
                 shutil.copy2(src_a, src_b)
@@ -78,24 +78,24 @@ class Machine:
 
 def _two_machines(tmp_path: Path):
     arda = Machine(tmp_path / "arda-dropbox" / "Demo", ARDA, "ws-arda", tmp_path / "arda.json")
-    anil = Machine(tmp_path / "anil-dropbox" / "Demo", ANIL, "ws-anil", tmp_path / "anil.json")
+    adam = Machine(tmp_path / "adam-dropbox" / "Demo", ADAM, "ws-adam", tmp_path / "adam.json")
     engine = arda.engine()
     project = engine.create_project("Demo")
     task = engine.create_task(project.id, "anim", ["Animation"])
     (category,) = engine.children(task.id, "category")
     work = engine.create_work(category.id, "main", "maya")
-    anil.root.mkdir(parents=True)
-    sync(arda.root, anil.root)
-    return arda, anil, project, work
+    adam.root.mkdir(parents=True)
+    sync(arda.root, adam.root)
+    return arda, adam, project, work
 
 
-def _save_round(arda: Machine, anil: Machine, work_id: str) -> list[int]:
+def _save_round(arda: Machine, adam: Machine, work_id: str) -> list[int]:
     """Both machines save a new work version before the sync tool runs, then it syncs."""
     numbers = [
         machine.engine().new_work_version(work_id, FakeSceneHandler(content=machine.host))
-        for machine in (arda, anil)
+        for machine in (arda, adam)
     ]
-    sync(arda.root, anil.root)
+    sync(arda.root, adam.root)
     return [r.body["number"] for r in numbers]
 
 
@@ -106,8 +106,8 @@ def _work_version_numbers(machine: Machine, work_id: str) -> list[int]:
 
 
 def test_without_a_relay_two_machines_save_the_same_number(tmp_path):
-    arda, anil, _project, work = _two_machines(tmp_path)
-    assert _save_round(arda, anil, work.id) == [1, 1]
+    arda, adam, _project, work = _two_machines(tmp_path)
+    assert _save_round(arda, adam, work.id) == [1, 1]
     # The duplicate is real: two v001 records, and a conflicted claim copy on disk.
     assert _work_version_numbers(arda, work.id) == [1, 1]
     claims = arda.engine().store.list_claims(work.id)
@@ -115,20 +115,20 @@ def test_without_a_relay_two_machines_save_the_same_number(tmp_path):
 
 
 def test_through_one_relay_two_machines_never_share_a_number(tmp_path, relay):
-    arda, anil, project, work = _two_machines(tmp_path)
+    arda, adam, project, work = _two_machines(tmp_path)
     secret = relay.server.db.add_project(project.id, "Demo")
-    # Arda points the project at the relay; the annotation reaches Anil through the sync.
+    # Arda points the project at the relay; the annotation reaches Adam through the sync.
     arda.settings.set_secret(project.id, secret)
     arda.engine().set_relay(project.id, relay.url)
-    sync(arda.root, anil.root)
-    anil.settings.set_secret(project.id, secret)
+    sync(arda.root, adam.root)
+    adam.settings.set_secret(project.id, secret)
 
     rounds = 3
     seen: list[int] = []
     for _ in range(rounds):
-        seen += _save_round(arda, anil, work.id)
+        seen += _save_round(arda, adam, work.id)
     assert sorted(seen) == list(range(1, 2 * rounds + 1))
-    for machine in (arda, anil):
+    for machine in (arda, adam):
         assert _work_version_numbers(machine, work.id) == list(range(1, 2 * rounds + 1))
         claims = machine.engine().store.list_claims(work.id)
         assert not [c for c in claims if c.conflicted]

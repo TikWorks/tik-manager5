@@ -94,7 +94,7 @@ class StudioPage(_Page):
                 "Bring a Tik Manager 4 commons in: its settings, structures, users and their "
                 "levels. TM4 projects locked to it then import bound to this studio."
             )
-            self.import_button.clicked.connect(self.import_tm4)
+            self.import_button.clicked.connect(lambda: self.import_tm4())
             line = QHBoxLayout()
             line.setContentsMargins(0, 0, 0, 0)
             line.addWidget(self.import_button)

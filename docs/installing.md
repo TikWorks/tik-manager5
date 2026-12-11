@@ -535,7 +535,7 @@ People are studio records too. Add each person once and bind their OS logins, an
 person id is written from the hub, `tik` and every DCC, on every machine:
 
 ```
-tik people add "Anil Yilmaz" --login anil --login STUDIOX\anil --email anil@studiox.com
+tik people add "Adam Young" --login adam --login STUDIOX\adam --email adam@studiox.com
 tik people list
 tik people whoami --project \\nas\jobs\Show
 ```
@@ -550,7 +550,7 @@ the studio (every project) or at one place in a project:
 
 ```
 tik access show                                   # the mode, the roles, who holds what
-tik access grant anil lead --project \\nas\jobs\Show --at Shots/SQ010
+tik access grant adam lead --project \\nas\jobs\Show --at Shots/SQ010
 tik access can create_task --project \\nas\jobs\Show --at Shots/SQ020
 tik access preview --mode enforced                # who would lose what, before changing
 tik access mode guardrails
@@ -584,7 +584,7 @@ Turn the TM4 commons into the studio first, then import the projects:
 
 ```
 tik studio import-tm4 "\\nas\tik_commons" --dry-run
-tik studio import-tm4 "\\nas\tik_commons" --name "Studio X" --login "Arda Kutlu=arda" --login Anil=anil
+tik studio import-tm4 "\\nas\tik_commons" --name "Studio X" --login "Arda Kutlu=arda" --login Adam=adam
 tik import-tm4 "\\nas\projects\Show"
 ```
 

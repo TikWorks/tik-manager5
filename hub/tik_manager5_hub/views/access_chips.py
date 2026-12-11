@@ -2,7 +2,7 @@
 (TM5-122).
 
 The person chip says who acts, their role in the open project and the access mode
-("Anil Yilmaz · Artist · Guardrails"), and warns when TIK_USER or --user, not the login,
+("Adam Young · Artist · Guardrails"), and warns when TIK_USER or --user, not the login,
 named the person.
 
 The chip names the studio that applies, by name and short uid, and its state; clicking it

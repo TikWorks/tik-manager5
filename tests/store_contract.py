@@ -87,8 +87,8 @@ class StoreContract:
         claim = a.claim(stream, 1, "tok-a", {"user": "arda"})
         assert claim.state == ClaimState.CLAIMING and claim.number == 1
         with pytest.raises(ClaimCollision):
-            b.claim(stream, 1, "tok-b", {"user": "anil"})
-        assert b.claim(stream, 2, "tok-b", {"user": "anil"}).number == 2
+            b.claim(stream, 1, "tok-b", {"user": "adam"})
+        assert b.claim(stream, 2, "tok-b", {"user": "adam"}).number == 2
         assert a.highest_claimed(stream) == 2
         assert [c.number for c in a.list_claims(stream)] == [1, 2]
 
@@ -154,7 +154,7 @@ class StoreContract:
         # The number is never reused.
         assert b.highest_claimed(stream) == 1
         with pytest.raises(ClaimCollision):
-            b.claim(stream, 1, "tok-b", {"user": "anil"})
+            b.claim(stream, 1, "tok-b", {"user": "adam"})
 
     def test_recorded_claim_cannot_be_abandoned(self):
         store = self.make_store("a")
@@ -167,13 +167,13 @@ class StoreContract:
             store.abandon_claim(stream, 2, "tok")
 
     def test_presence_notes(self):
-        a, b = self.make_store("arda@ws1"), self.make_store("anil@ws2")
+        a, b = self.make_store("arda@ws1"), self.make_store("adam@ws2")
         scope = new_id()
         assert a.read_presence(scope) == []
         a.write_presence(scope, {"user": "arda", "host": "ws1", "pid": 11, "name": "Arda"})
-        b.write_presence(scope, {"user": "anil", "host": "ws2", "pid": 22})
+        b.write_presence(scope, {"user": "adam", "host": "ws2", "pid": 22})
         notes = b.read_presence(scope)
-        assert [n.actor for n in notes] == ["anil@ws2", "arda@ws1"]
+        assert [n.actor for n in notes] == ["adam@ws2", "arda@ws1"]
         arda = notes[1]
         assert isinstance(arda, Presence)
         assert (arda.scope_id, arda.user, arda.host, arda.pid) == (scope, "arda", "ws1", 11)
@@ -185,12 +185,12 @@ class StoreContract:
         again = {n.actor: n for n in b.read_presence(scope)}
         assert again["arda@ws1"].beat == 2
         assert again["arda@ws1"].since == arda.since
-        assert again["anil@ws2"].beat == 1
+        assert again["adam@ws2"].beat == 1
 
         # Clearing removes only our own note, and is harmless twice.
         a.clear_presence(scope)
         a.clear_presence(scope)
-        assert [n.actor for n in a.read_presence(scope)] == ["anil@ws2"]
+        assert [n.actor for n in a.read_presence(scope)] == ["adam@ws2"]
         assert a.read_presence(new_id()) == []
 
         # Opening again after a clear starts a fresh note.

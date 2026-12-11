@@ -898,7 +898,7 @@ Conflict = {
     shown: boolean,
     text: string              // the value as it reads in a sentence: “Hero”, deleted, 25
   }[],
-  text: string,               // e.g. "Renamed to “Hero” by anil and to “Villain” by arda at the
+  text: string,               // e.g. "Renamed to “Hero” by adam and to “Villain” by arda at the
                               // same time; showing “Villain”."
   looped: boolean             // a `parent` move (its one value) that loops with a move made on
                               // another machine: the record stays where it was created
@@ -1680,7 +1680,7 @@ them. Names and logins are unique (`NameCollision`, -32004).
 #### `access.whoami`
 `{handle?}` → `{principal, identity: Identity | null, studio: StudioStatus | null, mode,
 mode_label, role, chip, names}`. `role` is the label of the person's highest role here ("Artist");
-`chip` reads "Anil Yilmaz · Artist · Studio X · 3f9a1c · Guardrails". Who acts in the open project (else in the user's studio), how they were
+`chip` reads "Adam Young · Artist · Studio X · 3f9a1c · Guardrails". Who acts in the open project (else in the user's studio), how they were
 found, the access mode (`open`, `guardrails`, `enforced`) with its fixed label, and the chip
 text every client shows. `identity` is null for a sidecar given an explicit principal.
 `names` (for an open project, else `{}`): `{author: display name}` for every person id,
@@ -1724,7 +1724,7 @@ Who may change what is decided by the project's access mode (`open`, `guardrails
 `enforced`; the studio's is a floor a project can raise, never lower), never by the caller.
 In `guardrails` every local engine checks roles, grants and TM4's owner rules on every
 call; a refusal is `PermissionDenied` (-32001) whose message names what is needed, the role
-that allows it and who can grant it, for example "Anil: Create, rename or restore structure
+that allows it and who can grant it, for example "Adam: Create, rename or restore structure
 on SQ010 needs Lead. Leads: Arda. Ask Arda. (Guardrails: prevents mistakes, not a lock.)".
 Reads are never refused. docs/schema.md lists the capabilities and role presets.
 
@@ -2391,7 +2391,7 @@ open scene (`label` reads "read-only <work> publish v003"), else null. `context`
 `{work_version_id, work_id, category_id, task_id, number, author, mine, frozen, path,
 category, work_name, scene_path, file_format, label, latest_number, latest_id,
 latest_author, is_latest, latest_text}`: the last five say whether someone saved a newer
-version of the open work (`latest_text` reads "latest is v005 by anil", "" when the open
+version of the open work (`latest_text` reads "latest is v005 by adam", "" when the open
 version is the newest; TM5-155). `updates` counts the scene's inputs
 that are not their publish's live publish version (the DCC bar's "2 updates"), leaving
 out tracked inputs whose stamp is gone (`in_scene: false`), as `dcc.inventory` does.

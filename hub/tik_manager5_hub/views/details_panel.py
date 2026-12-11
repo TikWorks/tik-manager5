@@ -1201,7 +1201,7 @@ def _badge_role(fg: str) -> str:
 
 
 def _presence_notice(person: dict[str, Any], number: Any = None) -> NoticeRow:
-    """``Deniz has this open in Maya``, their initials before it and since when after."""
+    """``Dave has this open in Maya``, their initials before it and since when after."""
     name = person.get("name") or person.get("user") or "Someone"
     held = person.get("work_version_number")
     what = f"v{held:03d}" if isinstance(held, int) and held != number else "this"

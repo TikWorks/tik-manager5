@@ -201,7 +201,7 @@ class PeoplePage(_Page):
         row, (self.add_button, self.bind_button, self.role_button, self.deactivate_button) = (
             _buttons("Add person...", "Bind login...", "Set role...", "Deactivate")
         )
-        self.add_button.clicked.connect(self.add_person)
+        self.add_button.clicked.connect(lambda: self.add_person())
         self.bind_button.clicked.connect(lambda: self.bind_login())
         self.role_button.clicked.connect(lambda: self.set_role())
         self.deactivate_button.clicked.connect(lambda: self.toggle_active())
@@ -370,8 +370,8 @@ class PeoplePage(_Page):
 
     def add_person(self, login: str = "") -> bool:
         form = FormDialog(self, "Add person", "A person of the studio, bound to their OS login.")
-        form.add_text("name", "Name", placeholder="Anil Yilmaz")
-        form.add_text("login", "OS login", login, placeholder="anil, or STUDIOX\\anil")
+        form.add_text("name", "Name", placeholder="Adam Young")
+        form.add_text("login", "OS login", login, placeholder="adam, or STUDIOX\\adam")
         form.add_text("email", "Email (optional)")
         form.add_choice("role", "Role", self._role_choices(), "artist")
         form.validate = lambda f: "" if f.value("name").strip() else "Give their name."
@@ -404,7 +404,7 @@ class PeoplePage(_Page):
         form = FormDialog(
             self, "Bind login", f"This OS login acts as {person['name']} on every machine."
         )
-        form.add_text("login", "OS login", login, placeholder="anil")
+        form.add_text("login", "OS login", login, placeholder="adam")
         form.validate = lambda f: "" if f.value("login").strip() else "Give the login."
         form.apply = lambda f: self._call(
             "principals.bind_login", handle=None, id=person["id"], login=f.value("login").strip()

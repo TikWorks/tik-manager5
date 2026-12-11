@@ -17,7 +17,7 @@ from tik_manager5.store.fs import FileStore
 from tik_manager5.store.fs.names import encode_component
 from tik_manager5.store.port import ClaimState
 
-from .scenario import ANIL, FakeSceneHandler, answers, build, close, open_engine
+from .scenario import ADAM, FakeSceneHandler, answers, build, close, open_engine
 
 
 @pytest.fixture
@@ -32,7 +32,7 @@ def test_layout_on_disk(project):
     root, _, ids = project
     assert (root / ".tik" / "records").is_dir()
     assert (root / ".tik" / "events" / encode_component("arda@ws1")).is_dir()
-    assert (root / ".tik" / "events" / encode_component("anil@ws1")).is_dir()
+    assert (root / ".tik" / "events" / encode_component("adam@ws1")).is_dir()
     eng = open_engine(root)
     assert isinstance(eng.store, FileStore)
     assert eng.store.actor == "arda@ws1"
@@ -76,17 +76,17 @@ def test_work_versions_claims_and_pointers(project):
 def test_save_rules(project):
     root, cache, ids = project
     arda = open_engine(root, cache=cache)
-    anil = open_engine(root, ANIL)
+    adam = open_engine(root, ADAM)
     anim_v3 = ids["anim_v3"]
     handler = FakeSceneHandler(content="tweak")
     assert arda.save(anim_v3, handler).id == anim_v3
     scene = root / arda.get(anim_v3).body["scene_path"]
     assert scene.read_text() == "tweak (saved)\n"
     with pytest.raises(IncrementVersionRequired):
-        anil.save(anim_v3, handler)  # not the author
+        adam.save(anim_v3, handler)  # not the author
     with pytest.raises(IncrementVersionRequired):
         arda.save(ids["model_latest"], handler)  # published: frozen
-    v4 = anil.new_work_version(
+    v4 = adam.new_work_version(
         ids["anim_work"], handler, derived_from=arda.open_work_version(anim_v3)
     )
     assert v4.body["number"] == 4 and v4.body["derived_from"] == anim_v3
@@ -130,10 +130,10 @@ def test_annotations_resolve(project):
     root, cache, ids = project
     eng = open_engine(root, cache=cache)
     assert eng.label(ids["shot"]) == "Shot 10"
-    assert eng.status(ids["shot"]) == "approved"  # anil saw arda's "wip": latest change wins
+    assert eng.status(ids["shot"]) == "approved"  # adam saw arda's "wip": latest change wins
     assert eng.index.conflicts(ids["shot"], "status") == []
     assert len(eng.index.latest_per_actor(ids["shot"], "status")) == 2
-    assert eng.label(ids["chair"]) == "Chair (anil)"
+    assert eng.label(ids["chair"]) == "Chair (adam)"
     assert eng.is_deleted(ids["model_v1"])
     assert ids["model_v1"] not in [v.id for v in eng.index.work_versions(ids["model_work"])]
     close(eng)
@@ -161,9 +161,9 @@ def test_cache_catches_up_with_another_writer(project):
     root, cache, ids = project
     arda = open_engine(root, cache=cache)
     before = answers(arda, ids)
-    anil = Engine.open(root, ANIL, host="ws2")
-    anil.annotate(ids["assets"], "label", "Assets")
-    v = anil.new_work_version(ids["model_work"], FakeSceneHandler())
+    adam = Engine.open(root, ADAM, host="ws2")
+    adam.annotate(ids["assets"], "label", "Assets")
+    v = adam.new_work_version(ids["model_work"], FakeSceneHandler())
     after = answers(arda, ids)
     assert after != before
     assert after["latest"] == v.id

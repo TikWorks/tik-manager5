@@ -178,7 +178,7 @@ def test_not_latest_and_inputs_behind(opened, qtbot):
     window.settle()
     rows = {v["number"]: v for v in _rows(window.works_panel.versions)}
     newest = max(rows)
-    # Mia has the one before the newest open: she is behind. Anil has the newest.
+    # Mia has the one before the newest open: she is behind. Adam has the newest.
     assert "not latest" in [b[0] for b in rows[newest - 1]["badges"]]
     assert "not latest" not in [b[0] for b in rows[newest]["badges"]]
     assert "not latest" not in [b[0] for b in rows[1]["badges"]]  # nobody has it open

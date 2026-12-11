@@ -270,7 +270,7 @@ class Rights:
         self, principal: Principal, target_id: str | None
     ) -> tuple[frozenset[str], list[str]]:
         """``(capabilities, roles)``: what ``principal`` holds on ``target_id`` and the
-        names of the roles that give it (for the chip: "Anil · Lead")."""
+        names of the roles that give it (for the chip: "Adam · Lead")."""
         return self._explain(principal, target_id, self.roles(), self.access())
 
     def _explain(

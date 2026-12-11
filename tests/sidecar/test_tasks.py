@@ -17,7 +17,7 @@ def test_assign_set_status_and_read_them_on_the_tree(opened):
     assert _task_node(opened)["assignees"] == []
     people = c("tasks.people")["people"]
     assert people[0]["id"] == "arda" and people[0]["me"] is True
-    assert c("tasks.assign", task_ids=[task["id"]], principal_ids=["arda", "anil"]) == {
+    assert c("tasks.assign", task_ids=[task["id"]], principal_ids=["arda", "adam"]) == {
         "written": 2
     }
     assert c("tasks.set_status", task_ids=[task["id"]], status="review") == {"written": 1}
@@ -25,9 +25,9 @@ def test_assign_set_status_and_read_them_on_the_tree(opened):
     assert node["task_status"] == "review"
     assert node["assignees"] == [
         {"id": "arda", "name": "arda", "initials": "AR"},
-        {"id": "anil", "name": "anil", "initials": "AN"},
+        {"id": "adam", "name": "adam", "initials": "AD"},
     ]
-    assert c("tasks.unassign", task_ids=[task["id"]], principal_ids=["anil"]) == {"written": 1}
+    assert c("tasks.unassign", task_ids=[task["id"]], principal_ids=["adam"]) == {"written": 1}
     assert [p["id"] for p in _task_node(opened)["assignees"]] == ["arda"]
     assert c("tasks.set_status", task_ids=[task["id"]], status=None) == {"written": 1}
     assert _task_node(opened)["task_status"] == "not_started"

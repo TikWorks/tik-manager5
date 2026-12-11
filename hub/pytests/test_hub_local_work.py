@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QFrame, QPushButton
 from tik_manager5.engine import Engine, Principal
 from tik_manager5_hub.local_work import LOCATION_KEYS
 
-ANIL = Principal("anil", "Anil Demir", "user")
+ADAM = Principal("adam", "Adam Davis", "user")
 
 
 def _rows(view):
@@ -36,14 +36,14 @@ def local(window, project, tmp_path):
         name="cache",
         file_path=str(source),
     )["work_version"]
-    anil = Engine.open(root, ANIL, host="ws-anil", local_files=tmp_path / "anil-cache")
+    adam = Engine.open(root, ADAM, host="ws-adam", local_files=tmp_path / "adam-cache")
     from tests.engine.conftest import FakeSceneHandler
 
-    theirs = anil.new_work_version(info["anim_work_id"], FakeSceneHandler(content="anil"))
-    anil.local.hub_heartbeat()
+    theirs = adam.new_work_version(info["anim_work_id"], FakeSceneHandler(content="adam"))
+    adam.local.hub_heartbeat()
     window.reload()
     window.settle()
-    return {"window": window, "info": info, "mine": mine, "theirs": theirs, "anil": anil}
+    return {"window": window, "info": info, "mine": mine, "theirs": theirs, "adam": adam}
 
 
 def test_badges_counts_and_the_newest_reachable(local):
@@ -54,8 +54,8 @@ def test_badges_counts_and_the_newest_reachable(local):
     rows = _rows(window.works_panel.versions)
     newest = rows[0]
     assert newest["id"] == theirs.id
-    assert ("On ws-anil (not sent)", "warning", "warning_soft") in newest["badges"]
-    assert "anil's hub is open on ws-anil now" in newest["tooltip"]
+    assert ("On ws-adam (not sent)", "warning", "warning_soft") in newest["badges"]
+    assert "adam's hub is open on ws-adam now" in newest["tooltip"]
     # Open starts from the newest version this machine can open.
     selected = window.works_panel.selected_version()
     assert selected["number"] == theirs.body["number"] - 1
@@ -65,7 +65,7 @@ def test_badges_counts_and_the_newest_reachable(local):
     counts = window.local_overview["counts"]
     assert counts[info["anim_work_id"]] == 1
     node = window.tree_panel.nodes[info["anim_task_id"]]
-    assert node["unsent"] == 2  # anil's and mine, both under the anim task
+    assert node["unsent"] == 2  # adam's and mine, both under the anim task
     works = {w["id"]: w for w in _rows(window.works_panel.works)}
     assert works[info["anim_work_id"]]["unsent"] == 1
     assert window.send_all_button.text() == "Send All (1)" and window.send_all_button.isVisible()
@@ -111,7 +111,7 @@ def test_host_lost_is_not_offered_for_your_own_machine():
     project = {"actor": f"{me}@ws1", "principal": {"id": me}}
     assert choices(project, me) == ["ask", "lost"]
     assert choices({"actor": f"{me}@ws1"}, me) == ["ask", "lost"]
-    assert choices(project, "login:anil") == ["ask", "lost", "host_lost"]
+    assert choices(project, "login:adam") == ["ask", "lost", "host_lost"]
 
 
 def test_a_teammates_unsent_version_cannot_be_opened_and_can_be_asked_for(local, dialogs):
@@ -121,21 +121,21 @@ def test_a_teammates_unsent_version_cannot_be_opened_and_can_be_asked_for(local,
     card = window.details.findChild(QFrame, "local_state")
     assert card is not None and window.details.notices.indexOf(card) >= 0
     reason = card.findChild(type(card.children()[1]), "local_reason").text()
-    assert "ws-anil" in reason and "not sent" in reason
+    assert "ws-adam" in reason and "not sent" in reason
     open_button = next(
         b for b in window.details.findChildren(QPushButton) if b.text().startswith("Open in")
     )
-    assert not open_button.isEnabled() and "ws-anil" in open_button.toolTip()
+    assert not open_button.isEnabled() and "ws-adam" in open_button.toolTip()
     menu = window.build_version_menu(window.works_panel.selected_version())
     texts = {a.text(): a for a in menu.actions()}
     assert not texts["Open in Maya"].isEnabled()
-    assert "Ask to Send..." in texts and "ws-anil is gone..." in texts
+    assert "Ask to Send..." in texts and "ws-adam is gone..." in texts
     window.open_version(window.works_panel.selected_version())
-    assert "ws-anil" in window.status_text.text()
+    assert "ws-adam" in window.status_text.text()
     dialogs.answers = [{"note": "for lighting"}]
     window.findChild(QPushButton, "local:ask").click()
     window.settle()
-    asked = local["anil"].sync_requests("anil")
+    asked = local["adam"].sync_requests("adam")
     assert [(r["record_id"], r["note"]) for r in asked] == [(theirs.id, "for lighting")]
 
 
@@ -181,12 +181,12 @@ def test_a_redraw_of_the_selected_version_does_not_locate_it_again(local, monkey
 
 def test_the_owner_sees_the_request_and_sends(local):
     window, mine = local["window"], local["mine"]
-    local["anil"].request_send(mine["id"], "need it")
+    local["adam"].request_send(mine["id"], "need it")
     window.reload()
     window.settle()
     assert window.requests_banner.isVisible()
     text = window.requests_banner.findChildren(type(window.status_text))[0].text()
-    assert text.startswith("anil asked for") and "v001" in text and "need it" in text
+    assert text.startswith("adam asked for") and "v001" in text and "need it" in text
     window.requests_banner.findChild(QPushButton, f"send_request:{mine['id']}").click()
     window.settle()
     window.settle()
@@ -197,16 +197,16 @@ def test_the_owner_sees_the_request_and_sends(local):
 
 
 def test_a_request_names_a_work_outside_the_selected_category(local):
-    """Found: the banner read "anil asked for a work v001" unless the requested work's
+    """Found: the banner read "adam asked for a work v001" unless the requested work's
     category was the one selected."""
     window, info, mine = local["window"], local["info"], local["mine"]
-    local["anil"].request_send(mine["id"], "")
+    local["adam"].request_send(mine["id"], "")
     window.tree_panel.select(info["layout_category_id"])
     window.reload()
     window.settle()
     assert mine["parent_id"] not in {w["id"] for w in window.works}
     text = window.requests_banner.findChildren(type(window.status_text))[0].text()
-    assert text == f"anil asked for {window.tree_panel.nodes[mine['parent_id']]['label']} v001"
+    assert text == f"adam asked for {window.tree_panel.nodes[mine['parent_id']]['label']} v001"
 
 
 def _wait_for_the_queue(qtbot, window):
@@ -236,7 +236,7 @@ def test_send_all_and_mark_a_dead_machine_lost(qtbot, local, dialogs):
     window.reveal(info["anim_category_id"], info["anim_work_id"], theirs.id)
     window.settle()
     dialogs.answers = [{"reason": "disk died"}]
-    window.mark_host_lost("ws-anil")
+    window.mark_host_lost("ws-adam")
     window.settle()
     window.reveal(info["anim_category_id"], info["anim_work_id"], theirs.id)
     window.settle()
@@ -298,7 +298,7 @@ def test_make_available_and_local_files(qtbot, local):
     owners = [
         dialog.report.topLevelItem(i).text(0) for i in range(dialog.report.topLevelItemCount())
     ]
-    assert "anil on ws-anil" in owners
+    assert "adam on ws-adam" in owners
 
 
 def test_local_files_name_works_outside_the_shown_category(qtbot, local):
@@ -412,7 +412,7 @@ def test_a_row_refresh_keeps_where_the_file_is(qtbot):
     }
     panel.set_versions([version])
     assert "Only on ws12" in panel.versions.item(0).toolTip()
-    panel.update_rows(panel.versions, lambda v: {**v, "open_by_names": ["anil"]})
+    panel.update_rows(panel.versions, lambda v: {**v, "open_by_names": ["adam"]})
     tip = panel.versions.item(0).toolTip()
     assert "Only on ws12" in tip and "Not sent" in tip
 
@@ -433,7 +433,7 @@ def test_unsent_work_shows_the_oldest_version_in_local_time(qtbot):
 
     def call(method, **params):
         if method == "local.report":
-            return {"groups": [{"owner": "anil", "host": "ws1", "versions": [], "oldest": oldest}]}
+            return {"groups": [{"owner": "adam", "host": "ws1", "versions": [], "oldest": oldest}]}
         return {}
 
     dialog = LocalFilesDialog(SimpleNamespace(call=call), Background())

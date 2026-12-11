@@ -190,25 +190,25 @@ def test_notes_are_a_log_and_the_last_edit_shows(engine, shot, handler):
 def test_another_users_edit_made_over_mine_shows(engine, make_engine, shot, handler):
     """The hub's edits are annotations; one made with the earlier one in view replaces it,
     whoever wrote either (causal order; the creator tie-break is for concurrent edits)."""
-    from .conftest import ANIL
+    from .conftest import ADAM
 
     version = engine.new_work_version(shot["work"].id, handler, "first try")
     engine.add_note(version.id, "arda's note")
-    anil = make_engine(ANIL)
-    anil.index.refresh()
-    anil.add_note(version.id, "anil's note, over arda's")
+    adam = make_engine(ADAM)
+    adam.index.refresh()
+    adam.add_note(version.id, "adam's note, over arda's")
     engine.index.refresh()
-    assert engine.current_notes(version) == "anil's note, over arda's"
+    assert engine.current_notes(version) == "adam's note, over arda's"
     assert [n["current"] for n in engine.notes_of(version.id)] == [False, False, True]
 
     work = shot["work"]
     engine.delete_work(work.id)
     engine.restore_work(work.id)
-    anil.index.refresh()
-    anil.delete_work(work.id)  # Anil deletes after Arda's restore: it stays deleted
+    adam.index.refresh()
+    adam.delete_work(work.id)  # Adam deletes after Arda's restore: it stays deleted
     engine.index.refresh()
     assert engine.is_deleted(work.id)
-    assert anil.is_deleted(work.id)
+    assert adam.is_deleted(work.id)
 
 
 def _publish(engine, work_version_id, notes=""):

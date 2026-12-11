@@ -11,7 +11,7 @@ from tik_manager5.engine import GrantPolicy
 from tik_manager5.engine.errors import Omitted, WrongKind
 from tik_manager5.engine.publishing import publish_id_for
 
-from .conftest import ANIL, FakeSceneHandler
+from .conftest import ADAM, FakeSceneHandler
 from .test_publishing import _extract
 
 
@@ -88,18 +88,18 @@ def test_omitted_items_stay_open_unless_the_project_closes_them(engine, shot):
 def test_an_author_omits_their_own_work_and_a_lead_omits_anyones(make_engine, shot):
     admin = make_engine()
     project = shot["project"]
-    admin.create_principal(project.id, ANIL.id, "user", "anil@studio.test")
-    grant(admin, project.id, ANIL.id, project.id, ["write_work_versions", "publish"])
-    anil = make_engine(ANIL, policy=GrantPolicy(admin.store))
-    own = anil.create_work(shot["category"].id, "mine", "maya")
-    anil.omit(own.id, "a test")
-    assert anil.omitted(own.id)["by"] == "anil"
-    anil.revive(own.id)
+    admin.create_principal(project.id, ADAM.id, "user", "adam@studio.test")
+    grant(admin, project.id, ADAM.id, project.id, ["write_work_versions", "publish"])
+    adam = make_engine(ADAM, policy=GrantPolicy(admin.store))
+    own = adam.create_work(shot["category"].id, "mine", "maya")
+    adam.omit(own.id, "a test")
+    assert adam.omitted(own.id)["by"] == "adam"
+    adam.revive(own.id)
     with pytest.raises(PermissionDenied, match="review"):
-        anil.omit(shot["work"].id)  # arda's
+        adam.omit(shot["work"].id)  # arda's
     with pytest.raises(PermissionDenied, match="review"):
-        anil.omit(shot["task"].id)
-    grant(admin, project.id, ANIL.id, project.id, ["review"])
-    anil.omit(shot["work"].id, "duplicate of mine")
+        adam.omit(shot["task"].id)
+    grant(admin, project.id, ADAM.id, project.id, ["review"])
+    adam.omit(shot["work"].id, "duplicate of mine")
     admin.refresh()
-    assert admin.omitted(shot["work"].id)["by"] == "anil"
+    assert admin.omitted(shot["work"].id)["by"] == "adam"

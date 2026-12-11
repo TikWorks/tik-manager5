@@ -87,7 +87,7 @@ def _type_card(path_or_ext: str) -> str:
 def _badges(keys: list[str], detail: dict[str, Any]) -> list[tuple[str, str, str]]:
     """The badges of ``keys``, in words (TM5-173): "2 inputs behind"."""
     behind = int(detail.get("out_of_date") or 0)
-    words = detail.get("badge_words") or {}  # the engine's own words: "On ANIL-PC (not sent)"
+    words = detail.get("badge_words") or {}  # the engine's own words: "On ADAM-PC (not sent)"
     shown = [
         badge(k, f"{behind} input{'s' if behind != 1 else ''} behind")
         if k == "inputs_behind"

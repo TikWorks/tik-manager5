@@ -6,7 +6,7 @@ import pytest
 
 from tik_manager5.engine.errors import InvalidName, NameCollision, ParentDeleted, WrongKind
 
-from .conftest import ANIL
+from .conftest import ADAM
 
 
 def _labels(engine, parent_id, kind=None, include_deleted=False):
@@ -169,12 +169,12 @@ def test_subproject_type_is_an_annotation(engine, shot):
 
 
 def test_other_writers_see_the_edits(make_engine, shot):
-    anil = make_engine(ANIL)
+    adam = make_engine(ADAM)
     arda = make_engine()
     arda.rename(shot["shot"].id, "Hero")
     arda.set_subproject_type(shot["shot"].id, "character")
     arda.delete(shot["task"].id)
-    anil.refresh()
-    assert anil.label(shot["shot"].id) == "Hero"
-    assert anil.subproject_type(shot["shot"].id) == "character"
-    assert anil.children(shot["shot"].id) == []
+    adam.refresh()
+    assert adam.label(shot["shot"].id) == "Hero"
+    assert adam.subproject_type(shot["shot"].id) == "character"
+    assert adam.children(shot["shot"].id) == []

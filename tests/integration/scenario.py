@@ -12,7 +12,7 @@ from typing import Any
 from tik_manager5.engine import Engine, Principal
 
 ARDA = Principal("arda", "Arda")
-ANIL = Principal("anil", "Anil")
+ADAM = Principal("adam", "Adam")
 
 
 @dataclass
@@ -108,12 +108,12 @@ def build(root: Path, cache: Path | None = None, work_versions: int = 4) -> dict
 
     eng.annotate(shot.id, "label", "Shot 10")
     eng.annotate(shot.id, "status", "wip")
-    anil = open_engine(root, ANIL)
-    anil.annotate(shot.id, "status", "approved")  # saw arda's "wip": the latest change wins
-    anil.annotate(chair.id, "label", "Chair (anil)")
+    adam = open_engine(root, ADAM)
+    adam.annotate(shot.id, "status", "approved")  # saw arda's "wip": the latest change wins
+    adam.annotate(chair.id, "label", "Chair (adam)")
     eng.annotate(model_work_versions[0].id, "deleted", True)
     close(eng)
-    close(anil)
+    close(adam)
     return {
         "project": project.id,
         "assets": assets.id,

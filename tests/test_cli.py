@@ -115,14 +115,14 @@ def test_info_counts(project, capsys):
         (ids["anim_work"], 2)
     ]
     assert doc["conflicted_claims"] == []
-    assert set(doc["event_logs"]) == {"arda@ws1", "anil@ws1"}
+    assert set(doc["event_logs"]) == {"arda@ws1", "adam@ws1"}
 
 
 def test_info_reports_conflicted_claim(project, capsys):
     root, ids = project
     claims = root / ".tik" / "claims" / encode_component(ids["model_work"])
     shutil.copy(
-        claims / claim_filename(1), claims / "v00001 (Anil's conflicted copy 2026-09-25).claim"
+        claims / claim_filename(1), claims / "v00001 (Adam's conflicted copy 2026-09-25).claim"
     )
     doc = json.loads(_run(capsys, "info", root, "--json")[1])
     assert [(c["number"], c["conflicted"]) for c in doc["conflicted_claims"]] == [(1, True)]
@@ -299,7 +299,7 @@ def test_snapshot_lists_everything(project, tmp_path, capsys):
     assert doc["pointers"][latest_pointer(ids["model_work"])]["value"] == ids["model_latest"]
     assert doc["pointers"][f"live/{ids['publish']}"]["value"] == ids["geo2"]
     assert doc["pointers"][f"promoted/{ids['publish']}"]["value"] == ids["geo1"]
-    assert doc["event_marks"] == {"anil@ws1": 2, "arda@ws1": len(records) - 2}
+    assert doc["event_marks"] == {"adam@ws1": 2, "arda@ws1": len(records) - 2}
 
     code, out, _ = _run(capsys, "snapshot", root, "--out", "-")
     assert json.loads(out)["records"] == doc["records"]
@@ -331,13 +331,13 @@ def test_verify_against_snapshot_after_a_bad_restore(project, tmp_path, capsys):
     store.record_path(ids["geo1"]).unlink()
     store.pointer_path(latest_pointer(ids["model_work"])).unlink()
     (meta / "claims" / encode_component(ids["anim_work"]) / claim_filename(3)).unlink()
-    shutil.rmtree(meta / "events" / encode_component("anil@ws1"))
+    shutil.rmtree(meta / "events" / encode_component("adam@ws1"))
     code, out, _ = _run(capsys, "verify", root, "--against", snap)
     assert code == 1
     assert f"since snapshot: publish version record {ids['geo1']} is missing" in out
     assert f"since snapshot: pointer {latest_pointer(ids['model_work'])} is missing" in out
     assert f"since snapshot: claim {ids['anim_work']}/v00003 is missing" in out
-    assert "since snapshot: event log anil@ws1 ends at seq 0, the snapshot saw 2" in out
+    assert "since snapshot: event log adam@ws1 ends at seq 0, the snapshot saw 2" in out
 
 
 def test_verify_against_rejects_non_snapshot(project, tmp_path, capsys):

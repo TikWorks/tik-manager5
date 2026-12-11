@@ -8,7 +8,7 @@ from tik_manager5.engine.errors import InvalidName, NameCollision, WrongKind
 from tik_manager5.engine.grants import Grants
 from tik_manager5.store.memory import MemoryBackend, MemoryStore
 
-from .conftest import ANIL, ARDA
+from .conftest import ADAM, ARDA
 
 
 def test_hierarchy_and_children(engine, shot):
@@ -112,12 +112,12 @@ def test_annotation_values_validated(engine, shot):
 
 def test_latest_change_wins_over_the_creator(make_engine, shot):
     arda = make_engine()
-    anil = make_engine(ANIL)
+    adam = make_engine(ADAM)
     sh = shot["shot"].id  # created by arda
     first = arda.annotate(sh, "status", "wip")
-    second = anil.annotate(sh, "status", "approved")  # anil saw arda's value
+    second = adam.annotate(sh, "status", "approved")  # adam saw arda's value
     assert second.body["supersedes"] == [first.id]
-    for eng in (arda, anil):
+    for eng in (arda, adam):
         eng.refresh()
         assert eng.status(sh) == "approved"
         assert eng.index.conflicts(sh, "status") == []
@@ -126,13 +126,13 @@ def test_latest_change_wins_over_the_creator(make_engine, shot):
 
 
 def test_a_writer_who_saw_the_value_wins(make_engine, shot):
-    anil = make_engine(ANIL)
+    adam = make_engine(ADAM)
     other = make_engine(Principal("bora"))
     sh = shot["shot"].id
-    anil.annotate(sh, "status", "a")
+    adam.annotate(sh, "status", "a")
     last = other.annotate(sh, "status", "b")
-    anil.refresh()
-    assert anil.index.current(sh, "status").id == last.id
+    adam.refresh()
+    assert adam.index.current(sh, "status").id == last.id
 
 
 def test_actor_order_uses_event_seq_not_clock(engine, shot, tmp_path_factory):
@@ -152,8 +152,8 @@ def test_actor_order_uses_event_seq_not_clock(engine, shot, tmp_path_factory):
 
 def test_index_catches_up_from_other_writers(make_engine, shot):
     arda = make_engine()
-    anil = make_engine(ANIL)
-    task = anil.create_task(shot["shot"].id, "fx", ["FX"])
+    adam = make_engine(ADAM)
+    task = adam.create_task(shot["shot"].id, "fx", ["FX"])
     assert task.id not in {r.id for r in arda.index.children(shot["shot"].id)}
     arda.refresh()
     assert task.id in {r.id for r in arda.index.children(shot["shot"].id)}

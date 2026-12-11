@@ -104,7 +104,7 @@ def role_label(engine: Engine) -> str:
 
 def chip_text(engine: Engine) -> str:
     """The line the hub and the DCC panel show: who acts, their role here, the studio and
-    the access mode ("Anil Yilmaz · Artist · Studio X · 3f9a1c · Guardrails")."""
+    the access mode ("Adam Young · Artist · Studio X · 3f9a1c · Guardrails")."""
     studio = engine.studio()
     status = None
     if studio is not None:

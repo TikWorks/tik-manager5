@@ -39,7 +39,7 @@ version write this user's presence note for the work (``Engine.open_presence``).
 The panel calls ``heartbeat`` on a timer (every ``heartbeat_interval`` seconds),
 which also notices a scene opened through the DCC's own File menu, and ``close``
 clears the note. ``SessionContext.open_by`` lists the others who have the work
-open, and the label says "also open by Anil since 10:02". Presence is advisory:
+open, and the label says "also open by Adam since 10:02". Presence is advisory:
 it never blocks an action, and a presence failure never fails one.
 
 Local work (decision 0014): with the project's ``send_on_close``, when the DCC's Python
@@ -478,7 +478,7 @@ class SessionContext:
 
     @property
     def latest_text(self) -> str:
-        """``"latest is v005 by anil"``; "" when the open version is the latest."""
+        """``"latest is v005 by adam"``; "" when the open version is the latest."""
         if self.is_latest:
             return ""
         by = " by %s" % self.latest_author if self.latest_author else ""
@@ -486,7 +486,7 @@ class SessionContext:
 
     @property
     def label(self) -> str:
-        """``"SH0010 / Animation / v006, yours, also open by Anil since 10:02"``."""
+        """``"SH0010 / Animation / v006, yours, also open by Adam since 10:02"``."""
         task = self.path[-1] if self.path else ""
         who = "yours" if self.mine else "by %s" % self.author
         text = "%s / %s / v%03d, %s" % (task, self.category, self.number, who)

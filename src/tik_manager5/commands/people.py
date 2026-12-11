@@ -44,7 +44,7 @@ def register(subparsers) -> None:
     listing.set_defaults(func=run_list)
 
     add = sub.add_parser("add", help="add a person")
-    add.add_argument("name", help="their name, such as 'Anil Yilmaz'")
+    add.add_argument("name", help="their name, such as 'Adam Young'")
     add.add_argument("--login", action="append", default=[], help="an OS login (repeatable)")
     add.add_argument("--email", default="")
     add.add_argument("--initials", default="")
@@ -58,7 +58,7 @@ def register(subparsers) -> None:
     ):
         cmd = sub.add_parser(name, help=help_text)
         cmd.add_argument("person", help="an id, name or login")
-        cmd.add_argument("login", help="the OS login, such as anil or STUDIOX\\anil")
+        cmd.add_argument("login", help="the OS login, such as adam or STUDIOX\\adam")
         _studio_argument(cmd, option=True)
         cmd.set_defaults(func=run_bind, unbind=name == "unbind")
 

@@ -189,7 +189,7 @@ def _join(parts: list[str]) -> str:
 
 
 def describe(conflict: FieldConflict) -> str:
-    """The conflict in one sentence, e.g. "Renamed to “Hero” by anil and to “Villain” by
+    """The conflict in one sentence, e.g. "Renamed to “Hero” by adam and to “Villain” by
     arda at the same time; showing “Villain”." Values are listed by writer name."""
     if conflict.looped:
         value = conflict.values[0]

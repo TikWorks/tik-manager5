@@ -2,9 +2,9 @@
 
     python sample_project.py build ROOT      # project, work versions, publishes, presence
     python sample_project.py heartbeat ROOT  # other users' DCCs beat once (presence turns live)
-    python sample_project.py dcc ROOT WORK_ID  # Anil's DCC: Increment Version, two publishes
-    python sample_project.py conflict ROOT RECORD_ID FIELD ARDA_JSON ANIL_JSON
-        # Arda and Anil change one field at the same time, on machines not synced yet
+    python sample_project.py dcc ROOT WORK_ID  # Adam's DCC: Increment Version, two publishes
+    python sample_project.py conflict ROOT RECORD_ID FIELD ARDA_JSON ADAM_JSON
+        # Arda and Adam change one field at the same time, on machines not synced yet
     python sample_project.py workflows ROOT  # publish workflow files, a selection, and a
         # publish version made by the anim workflow (after build)
     python sample_project.py inbox ROOT STATE  # a real gateway: two freelancers invited,
@@ -37,7 +37,7 @@ from tik_manager5.engine import Engine, Principal
 from tik_manager5.plugins import ExtractedElement, Extractor, ValidationResult, Validator
 
 ARDA = Principal("arda", "Arda Kutlu", "user")
-ANIL = Principal("anil", "Anil Demir", "user")
+ADAM = Principal("adam", "Adam Davis", "user")
 MIA = Principal("mia", "Mia Chen", "user")
 
 
@@ -225,8 +225,8 @@ def build(root: Path) -> dict:
     )
 
     # Other artists have works open (presence notes, as their DCC panels write them).
-    anil = Engine.open(root, ANIL, host="ws-anil")
-    anil.open_presence(anim.id, anim_versions[-1].id, dcc="maya")
+    adam = Engine.open(root, ADAM, host="ws-adam")
+    adam.open_presence(anim.id, anim_versions[-1].id, dcc="maya")
     mia = Engine.open(root, MIA, host="ws-mia")
     mia.open_presence(light.id, dcc="houdini")
     mia.open_presence(anim.id, anim_versions[-2].id, dcc="maya")
@@ -250,8 +250,8 @@ def build(root: Path) -> dict:
 
 
 def heartbeat(root: Path) -> None:
-    """Every note of Anil and Mia is rewritten once: same ``since``, ``beat`` + 1."""
-    for principal, host in ((ANIL, "ws-anil"), (MIA, "ws-mia")):
+    """Every note of Adam and Mia is rewritten once: same ``since``, ``beat`` + 1."""
+    for principal, host in ((ADAM, "ws-adam"), (MIA, "ws-mia")):
         engine = Engine.open(root, principal, host=host)
         for work in engine.index.records("work"):
             for note in engine.store.read_presence(work.id):
@@ -263,7 +263,7 @@ def heartbeat(root: Path) -> None:
 def dcc_session(root: Path, work_id: str) -> dict:
     """What an artist's DCC panel does with a work the hub made: Increment Version (a new
     work version derived from the latest), then publish the latest two work versions."""
-    engine = Engine.open(root, ANIL, host="ws-anil")
+    engine = Engine.open(root, ADAM, host="ws-adam")
     work = engine.get(work_id)
     latest = engine.latest_work_version(work_id)
     h = handler(work.body["dcc"], 0.08)
@@ -285,17 +285,17 @@ def dcc_session(root: Path, work_id: str) -> dict:
     }
 
 
-def conflict(root: Path, record_id: str, field: str, arda_value, anil_value) -> dict:
-    """Arda and Anil change the same field without seeing each other's change (their
+def conflict(root: Path, record_id: str, field: str, arda_value, adam_value) -> dict:
+    """Arda and Adam change the same field without seeing each other's change (their
     machines had not synced): both values compete and the field is conflicted
     (docs/decisions/0003). Each engine reads the project first, then writes blind."""
     arda = Engine.open(root, ARDA, host="ws-arda")
-    anil = Engine.open(root, ANIL, host="ws-anil")
-    for engine in (arda, anil):
+    adam = Engine.open(root, ADAM, host="ws-adam")
+    for engine in (arda, adam):
         engine.index.refresh = lambda: None  # a sync lag: neither sees the other's write
     a = arda.annotate(record_id, field, arda_value)
-    b = anil.annotate(record_id, field, anil_value)
-    return {"arda": a.id, "anil": b.id, "shown": max(a.id, b.id)}
+    b = adam.annotate(record_id, field, adam_value)
+    return {"arda": a.id, "adam": b.id, "shown": max(a.id, b.id)}
 
 
 # Publish workflows (docs/decisions/0006) ---------------------------------------------------

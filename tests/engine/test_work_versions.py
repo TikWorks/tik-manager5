@@ -17,7 +17,7 @@ from tik_manager5.engine.errors import DccMismatch
 from tik_manager5.engine.work_versions import latest_pointer
 from tik_manager5.store.port import ClaimState
 
-from .conftest import ANIL, FakeSceneHandler
+from .conftest import ADAM, FakeSceneHandler
 
 
 def test_new_work_version_happy_path(engine, shot, handler, tmp_path):
@@ -87,8 +87,8 @@ def test_open_work_version_and_derived_from(engine, shot, handler, tmp_path):
 def test_concurrent_new_work_version_from_same_work_version(make_engine, shot, tmp_path):
     arda = make_engine()
     v1 = arda.new_work_version(shot["work"].id, FakeSceneHandler())
-    anil = make_engine(ANIL)
-    engines = {"arda": arda, "anil": anil}
+    adam = make_engine(ADAM)
+    engines = {"arda": arda, "adam": adam}
     barrier = threading.Barrier(2)
     results, errors = {}, []
 
@@ -152,7 +152,7 @@ def test_save_by_author_overwrites(engine, shot, handler, tmp_path):
 def test_save_refused_for_non_author(make_engine, shot, handler):
     v1 = make_engine().new_work_version(shot["work"].id, handler)
     with pytest.raises(IncrementVersionRequired) as info:
-        make_engine(ANIL).save(v1.id, handler)
+        make_engine(ADAM).save(v1.id, handler)
     assert "arda" in info.value.reason and "increment the version" in info.value.reason
 
 
@@ -311,9 +311,9 @@ def test_context_for_path(engine, make_engine, shot, tmp_path):
 
 
 def test_context_for_path_sees_other_machines(engine, make_engine, shot, tmp_path):
-    anil = make_engine(ANIL)
-    engine.context_for_path(tmp_path / "warm.ma")  # build the index before Anil saves
-    v1 = anil.new_work_version(shot["work"].id, FakeSceneHandler())
+    adam = make_engine(ADAM)
+    engine.context_for_path(tmp_path / "warm.ma")  # build the index before Adam saves
+    v1 = adam.new_work_version(shot["work"].id, FakeSceneHandler())
     ctx = engine.context_for_path(tmp_path / v1.body["scene_path"])
     assert ctx is not None and ctx.work_version_id == v1.id
 
@@ -444,7 +444,7 @@ def test_context_for_path_through_path_roots_sees_other_machines(
         engine.set_setting("paths", "linux", "/mnt/elsewhere")
     else:
         engine.set_setting("paths", current_system(), f"{tmp_path.parent};/mnt/elsewhere")
-    engine.context_for_path(tmp_path / "warm.ma")  # build the index before Anil saves
-    v1 = make_engine(ANIL).new_work_version(shot["work"].id, FakeSceneHandler())
+    engine.context_for_path(tmp_path / "warm.ma")  # build the index before Adam saves
+    v1 = make_engine(ADAM).new_work_version(shot["work"].id, FakeSceneHandler())
     found = engine.context_for_path(f"/mnt/elsewhere/{tmp_path.name}/{v1.body['scene_path']}")
     assert found is not None and found.work_version_id == v1.id

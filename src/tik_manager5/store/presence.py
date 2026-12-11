@@ -2,9 +2,9 @@
 
 A note is a small JSON document::
 
-    {"user": "anil", "host": "ws12", "pid": 4242,
+    {"user": "adam", "host": "ws12", "pid": 4242,
      "since": "2026-09-26T10:02:11.000Z", "heartbeat_at": "2026-09-26T10:07:11.000Z",
-     "beat": 6, "info": {"name": "Anil", "work_version_id": "...", "interval": 60}}
+     "beat": 6, "info": {"name": "Adam", "work_version_id": "...", "interval": 60}}
 
 ``since`` and ``heartbeat_at`` are the writer's wall clock and are for display
 only. ``beat`` is what readers watch: it grows by one with every write.

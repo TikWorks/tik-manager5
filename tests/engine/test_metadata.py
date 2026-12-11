@@ -13,7 +13,7 @@ from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.engine import GrantPolicy, Principal
 from tik_manager5.engine.errors import InvalidMetadata, WrongKind
 
-from .conftest import ANIL
+from .conftest import ADAM
 
 
 def test_values_are_inherited_and_the_nearest_wins(engine, shot):
@@ -104,14 +104,14 @@ def test_only_project_subproject_and_task_carry_metadata(engine, shot):
 
 def test_edits_supersede_what_the_writer_saw(make_engine, shot):
     arda = make_engine()
-    anil = make_engine(ANIL)
+    adam = make_engine(ADAM)
     sh = shot["shot"].id
     first = arda.set_metadata(sh, "fps", 25)
-    second = anil.set_metadata(sh, "fps", 30)
+    second = adam.set_metadata(sh, "fps", 30)
     assert second.body["supersedes"] == [first.id]
     reset = arda.unset_metadata(sh, "fps")
     assert reset.body["supersedes"] == sorted([first.id, second.id])
-    for eng in (arda, anil):
+    for eng in (arda, adam):
         eng.refresh()
         assert eng.metadata(sh).item("fps") is None
         assert eng.index.conflicts(sh, "metadata.fps") == []
@@ -119,12 +119,12 @@ def test_edits_supersede_what_the_writer_saw(make_engine, shot):
 
 def test_concurrent_edits_report_a_conflict(make_engine, shot, monkeypatch):
     arda = make_engine()
-    anil = make_engine(ANIL)
-    for eng in (arda, anil):
+    adam = make_engine(ADAM)
+    for eng in (arda, adam):
         monkeypatch.setattr(eng.ctx.index, "refresh", lambda: None)
     sh = shot["shot"].id
     a = arda.set_metadata(sh, "fps", 25)
-    b = anil.set_metadata(sh, "fps", 30)
+    b = adam.set_metadata(sh, "fps", 30)
     monkeypatch.undo()
     arda.refresh()
     item = arda.metadata(sh).item("fps")

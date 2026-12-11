@@ -11,7 +11,7 @@ from tik_manager5.engine.protect import protect_tree, remove_tree, unprotect, wr
 from tik_manager5.engine.publishing import MANIFEST_NAME, live_pointer, promoted_pointer
 from tik_manager5.engine.roles import PRESETS, lowest_role_with
 
-from .conftest import ANIL, FakeSceneHandler
+from .conftest import ADAM, FakeSceneHandler
 
 
 def _extract(files):
@@ -45,11 +45,11 @@ def test_promote_and_set_live_write_who_and_why_first(engine, make_engine, versi
     assert promoted.body["value"]["reason"] == "client approved"
     assert promoted.body["value"]["latest_number"] == 3
 
-    other = make_engine(ANIL)
+    other = make_engine(ADAM)
     other.set_live_publish_version(p1.id, reason="v3 has a bad cache")
     engine.index.refresh()
     live_set = engine.index.current(publish, "live_set")
-    assert live_set.created_by == ANIL.id and live_set.body["value"]["number"] == 1
+    assert live_set.created_by == ADAM.id and live_set.body["value"]["number"] == 1
     # Promoting what is already promoted writes nothing.
     count = len(engine.index.annotations(publish, "promoted"))
     engine.promote_publish_version(p2.id)
@@ -86,7 +86,7 @@ def test_the_floor_covers_versions_other_machines_published(engine, make_engine,
     wv = engine.new_work_version(shot["work"].id, FakeSceneHandler())
     p1, _p2 = (engine.publish(wv.id, _extract({"m": ("a.abc", b"%d" % n)}), "m") for n in (1, 2))
     publish = p1.parent_id
-    other = make_engine(ANIL)
+    other = make_engine(ADAM)
     other.refresh()
     engine.publish(wv.id, _extract({"m": ("a.abc", b"3")}), "m")  # other has not seen v3
     getattr(other, move)(p1.id)

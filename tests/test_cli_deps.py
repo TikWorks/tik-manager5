@@ -23,7 +23,7 @@ def test_deps_records_ingests_and_lists_the_closure(tmp_path, capsys):
     _run(capsys, "init", root, "--name", "Show")
     _run(capsys, "create", "task", root, "model", "--categories", "Model")
     _run(capsys, "create", "task", root, "anim", "--categories", "Animation")
-    engine = Engine.open(root, Principal("anil"), host="ws")
+    engine = Engine.open(root, Principal("adam"), host="ws")
     project = engine.index.records("project")[0]
     model_task, anim_task = engine.children(project.id, "task")
     (model_cat,) = engine.children(model_task.id, "category")

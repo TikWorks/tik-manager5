@@ -13,7 +13,7 @@ from tik_manager5.engine import GrantPolicy
 from tik_manager5.engine.errors import NameCollision, ParentDeleted
 from tik_manager5.engine.purge import delete_permanently, plan, preview, purge
 
-from .conftest import ANIL, FakeSceneHandler
+from .conftest import ADAM, FakeSceneHandler
 from .test_publishing import _extract
 
 
@@ -74,30 +74,30 @@ def test_impact_counts_what_a_delete_hides(engine, shot, handler):
 def test_authors_delete_their_own_unpublished_work(make_engine, shot):
     admin = make_engine()
     project = shot["project"]
-    admin.create_principal(project.id, ANIL.id, "user", "anil@studio.test")
-    grant(admin, project.id, ANIL.id, project.id, ["write_work_versions"])
-    anil = make_engine(ANIL, policy=GrantPolicy(admin.store))
+    admin.create_principal(project.id, ADAM.id, "user", "adam@studio.test")
+    grant(admin, project.id, ADAM.id, project.id, ["write_work_versions"])
+    adam = make_engine(ADAM, policy=GrantPolicy(admin.store))
     handler = FakeSceneHandler()
-    mine = anil.create_work(shot["category"].id, "mine", "maya")
-    v1 = anil.new_work_version(mine.id, handler)
-    v2 = anil.new_work_version(mine.id, handler)
-    anil.delete_version(v2.id, "bad save")
-    anil.restore_version(v2.id)
+    mine = adam.create_work(shot["category"].id, "mine", "maya")
+    v1 = adam.new_work_version(mine.id, handler)
+    v2 = adam.new_work_version(mine.id, handler)
+    adam.delete_version(v2.id, "bad save")
+    adam.restore_version(v2.id)
     admin.refresh()
     admin.publish(v1.id, _extract({"main": ("a.abc", b"x")}), "main")
-    anil.refresh()
+    adam.refresh()
     with pytest.raises(PermissionDenied, match="'delete' for delete_any"):
-        anil.delete_version(v1.id)  # published from: an admin's call (TM4 level 3)
+        adam.delete_version(v1.id)  # published from: an admin's call (TM4 level 3)
     with pytest.raises(PermissionDenied, match="delete_any"):
-        anil.delete_work(mine.id)  # it has publishes now
+        adam.delete_work(mine.id)  # it has publishes now
     arda_version = admin.new_work_version(shot["work"].id, handler)
-    anil.refresh()
+    adam.refresh()
     with pytest.raises(PermissionDenied, match="delete_any"):
-        anil.delete_version(arda_version.id)  # someone else's
+        adam.delete_version(arda_version.id)  # someone else's
     with pytest.raises(PermissionDenied, match="delete_nonempty"):
-        anil.delete(shot["task"].id)  # structure holding work stays with admins
-    grant(admin, project.id, ANIL.id, project.id, ["delete"])
-    anil.delete_version(v1.id)
+        adam.delete(shot["task"].id)  # structure holding work stays with admins
+    grant(admin, project.id, ADAM.id, project.id, ["delete"])
+    adam.delete_version(v1.id)
 
 
 def _published(engine, shot, handler):
@@ -298,33 +298,33 @@ def test_artists_purge_only_their_own_unpublished_work(make_engine, shot, handle
     work; everything else stays an owner's (``purge``: delete_nonempty)."""
     admin = make_engine()
     project = shot["project"]
-    grant(admin, project.id, ANIL.id, project.id, ["publish", "write_work_versions"])
-    anil = make_engine(ANIL, policy=GrantPolicy(admin.store))
-    mine = anil.create_work(shot["category"].id, "mine", "maya")
-    own_v1 = anil.new_work_version(mine.id, handler)
-    own_v2 = anil.new_work_version(mine.id, handler)
+    grant(admin, project.id, ADAM.id, project.id, ["publish", "write_work_versions"])
+    adam = make_engine(ADAM, policy=GrantPolicy(admin.store))
+    mine = adam.create_work(shot["category"].id, "mine", "maya")
+    own_v1 = adam.new_work_version(mine.id, handler)
+    own_v2 = adam.new_work_version(mine.id, handler)
     theirs = admin.new_work_version(shot["work"].id, handler)
     admin.delete_version(theirs.id)
-    anil.delete_version(own_v1.id)
-    anil.refresh()
-    (item,) = plan(anil)  # only their own
+    adam.delete_version(own_v1.id)
+    adam.refresh()
+    (item,) = plan(adam)  # only their own
     assert (item.record_id, item.action) == (own_v1.id, "purge_own")
     assert {i.record_id for i in plan(admin)} == {own_v1.id, theirs.id}
-    assert purge(anil, [theirs.id]).purged == []  # not theirs: skipped
+    assert purge(adam, [theirs.id]).purged == []  # not theirs: skipped
     with pytest.raises(PermissionDenied, match="delete_nonempty"):
-        preview(anil, [theirs.id])
-    assert purge(anil, [own_v1.id]).purged == [own_v1.id]
+        preview(adam, [theirs.id])
+    assert purge(adam, [own_v1.id]).purged == [own_v1.id]
     # Delete Permanently on a version not deleted yet: deleted and purged at once.
-    scene = anil.ctx.abs_path(own_v2.body["scene_path"])
+    scene = adam.ctx.abs_path(own_v2.body["scene_path"])
     assert scene.exists()
-    result = delete_permanently(anil, [own_v2.id], "40 GB cache saved by mistake")
+    result = delete_permanently(adam, [own_v2.id], "40 GB cache saved by mistake")
     assert result.purged == [own_v2.id] and not scene.exists()
-    assert anil.deleted(own_v2.id)["reason"] == "40 GB cache saved by mistake"
+    assert adam.deleted(own_v2.id)["reason"] == "40 GB cache saved by mistake"
     # Published from: an owner's call.
-    v3 = anil.new_work_version(mine.id, handler)
-    anil.publish(v3.id, _extract({"main": ("a.abc", b"x")}), "main")
+    v3 = adam.new_work_version(mine.id, handler)
+    adam.publish(v3.id, _extract({"main": ("a.abc", b"x")}), "main")
     with pytest.raises(PermissionDenied, match="delete_nonempty"):
-        preview(anil, [v3.id])
+        preview(adam, [v3.id])
     (published,) = preview(admin, [v3.id])
     assert published.action == "purge" and not published.deleted
 

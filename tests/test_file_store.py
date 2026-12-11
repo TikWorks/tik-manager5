@@ -109,7 +109,7 @@ def test_claim_collision_reports_owner(root):
     stream = new_id()
     FileStore(root, "a").claim(stream, 1, "tok-a", {"user": "arda", "host": "ws1"})
     with pytest.raises(ClaimCollision) as info:
-        FileStore(root, "b").claim(stream, 1, "tok-b", {"user": "anil"})
+        FileStore(root, "b").claim(stream, 1, "tok-b", {"user": "adam"})
     assert info.value.owner == {"user": "arda", "host": "ws1"}
 
 
@@ -169,7 +169,7 @@ def test_list_claims_surfaces_conflict_copies(root, copy_name, vendor):
     store.claim(stream, 1, "tok-a", {"user": "arda"})
     folder = root / "claims" / stream
     doc = canonical.loads((folder / "v00001.claim").read_bytes())
-    doc.update(owner_token="tok-b", user="anil")
+    doc.update(owner_token="tok-b", user="adam")
     (folder / copy_name).write_bytes(canonical.dumps(doc))
     claims = store.list_claims(stream)
     assert [(c.number, c.owner_token, c.conflicted) for c in claims] == [

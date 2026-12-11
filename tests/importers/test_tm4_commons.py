@@ -55,7 +55,7 @@ def test_plan_reads_without_passwords_or_writes(commons, capsys):
     assert plan.commons_id == "abc123"
     people = {p.tm4_name: p for p in plan.people}
     assert people["Arda Kutlu"].role == "admin" and people["Arda Kutlu"].login == "arda.kutlu"
-    assert people["Anil"].role == "artist" and not people["Anil"].seeded
+    assert people["Adam"].role == "artist" and not people["Adam"].seeded
     assert people["Admin"].seeded and people["Generic"].seeded and people["Admin"].login == ""
     planned = json.dumps(plan.to_dict())
     assert "7110eda4" not in planned and "secret" not in planned
@@ -73,7 +73,7 @@ def test_plan_reads_without_passwords_or_writes(commons, capsys):
 
 
 def test_import_makes_the_studio_people_and_roles(commons, login, capsys):
-    args = ["studio", "import-tm4", str(commons), "--name", "Studio X", "--login", "Anil=anil"]
+    args = ["studio", "import-tm4", str(commons), "--name", "Studio X", "--login", "Adam=adam"]
     assert main([*args, "--login", "Arda Kutlu=arda"]) == 0
     out = capsys.readouterr().out
     assert "Made studio Studio X" in out and "wait for approval" in out
@@ -81,8 +81,8 @@ def test_import_makes_the_studio_people_and_roles(commons, login, capsys):
     assert studio.record().meta["tm4"]["commons_id"] == "abc123"
     assert tm4_commons.studio_commons_id(studio) == "abc123"
     people = People(studio)
-    anil = people.by_login("anil")
-    assert anil.name == "Anil" and "tm4:Anil" in anil.aliases
+    adam = people.by_login("adam")
+    assert adam.name == "Adam" and "tm4:Adam" in adam.aliases
     # The founder (login arda) is the TM4 user Arda Kutlu: matched, not duplicated.
     arda = people.by_login("arda")
     assert arda.email == "arda@example.com" and "tm4:Arda Kutlu" in arda.aliases
@@ -90,7 +90,7 @@ def test_import_makes_the_studio_people_and_roles(commons, login, capsys):
         p for p in people.list() if p.name == "Admin"
     )
     assert not admin.active and not admin.aliases and not admin.logins
-    assert Rights(studio).role_names(Principal("anil")) == ["artist"]
+    assert Rights(studio).role_names(Principal("adam")) == ["artist"]
     assert studio.values("categories")["Groom"]["type"] == "asset"
     assert studio.values("preview")["resolution"] == [1280, 720]
     template = json.loads((commons / "templates" / "tm4_structures.json").read_text())
@@ -110,12 +110,12 @@ def test_an_existing_studio_gets_the_commons_id_and_matches_people(tmp_path, com
     folder = tmp_path / "studio"
     folder.mkdir()
     made = Studio.init(folder, "Existing", identity_module.login_principal())
-    People(made).add("Anil", logins=["anil"])
+    People(made).add("Adam", logins=["adam"])
     plan = tm4_commons.read_commons(commons)
     done = tm4_commons.import_commons(plan, folder, identity_module.login_principal())
     assert not done["made"]
     states = {p["tm4_name"]: p["state"] for p in done["people"]}
-    assert states["Anil"] == "matched an existing person"
+    assert states["Adam"] == "matched an existing person"
     studio = Studio(folder, identity_module.login_principal(), max_age=0)
     assert studio._fresh().index.value(STUDIO_RECORD_ID, "tm4_commons")["commons_id"] == "abc123"
     assert tm4_commons.studio_commons_id(studio) == "abc123"
@@ -269,7 +269,7 @@ def test_a_locked_tm4_project_imports_bound_to_its_studio(tmp_path, commons, log
     names = tm4_commons.author_names(engine)
     assert names["Arda Kutlu"] == "Arda Kutlu"
     assert names["Admin"] == "unknown (TM4: Admin)"
-    assert names["Anil"] == "Anil"
+    assert names["Adam"] == "Adam"
 
 
 def test_an_unrestricted_tm4_project_is_personal(tmp_path, login):

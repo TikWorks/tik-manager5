@@ -13,7 +13,7 @@ from tik_manager5.engine.protect import writable_files
 from tik_manager5.engine.purge import plan, purge
 from tik_manager5.engine.thumbnails import current_thumbnail
 
-from .conftest import ANIL, ARDA, FakeSceneHandler
+from .conftest import ADAM, ARDA, FakeSceneHandler
 from .test_publishing import _extract
 
 
@@ -94,16 +94,16 @@ def test_what_is_refused(engine, shot, handler, tmp_path):
 def test_the_author_or_a_reviewer_replaces_it(make_engine, shot, tmp_path):
     admin = make_engine()
     project = shot["project"]
-    grant(admin, project.id, ANIL.id, project.id, ["write_work_versions"])
-    anil = make_engine(ANIL, policy=GrantPolicy(admin.store))
-    mine = anil.new_work_version(shot["work"].id, FakeSceneHandler())
-    anil.replace_thumbnail(mine.id, _image(tmp_path))
+    grant(admin, project.id, ADAM.id, project.id, ["write_work_versions"])
+    adam = make_engine(ADAM, policy=GrantPolicy(admin.store))
+    mine = adam.new_work_version(shot["work"].id, FakeSceneHandler())
+    adam.replace_thumbnail(mine.id, _image(tmp_path))
     theirs = admin.new_work_version(shot["work"].id, FakeSceneHandler())
-    anil.refresh()
+    adam.refresh()
     with pytest.raises(PermissionDenied, match="review"):
-        anil.replace_thumbnail(theirs.id, _image(tmp_path))
-    grant(admin, project.id, ANIL.id, project.id, ["review"])
-    anil.replace_thumbnail(theirs.id, _image(tmp_path))
+        adam.replace_thumbnail(theirs.id, _image(tmp_path))
+    grant(admin, project.id, ADAM.id, project.id, ["review"])
+    adam.replace_thumbnail(theirs.id, _image(tmp_path))
 
 
 def test_a_purge_takes_the_replaced_thumbnails_too(engine, shot, handler, tmp_path):

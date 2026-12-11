@@ -10,7 +10,7 @@ from tik_manager5.engine import Engine, Principal, actor_for
 from tik_manager5.store.memory import MemoryBackend, MemoryStore
 
 ARDA = Principal("arda", "Arda", "user")
-ANIL = Principal("anil", "Anil", "user")
+ADAM = Principal("adam", "Adam", "user")
 
 
 @dataclass

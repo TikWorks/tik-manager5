@@ -34,7 +34,7 @@ def test_pick_annotation_rule():
     assert [r.value for r in pick_annotation([a, b, c])] == ["new"]
     # Across actors, nothing superseded: concurrent heads, the greatest id first; clocks
     # and the target's creator are ignored.
-    d = _ref("09", "anil", "anil@ws", 1, at="2099-01-01T00:00:00.000Z", value="other")
+    d = _ref("09", "adam", "adam@ws", 1, at="2099-01-01T00:00:00.000Z", value="other")
     res = resolve_annotations([a, d])
     assert [r.value for r in res.heads] == ["other", "new"] and res.conflicted
     # An annotation that saw the other's supersedes it, whatever the ids or clocks.
@@ -47,10 +47,10 @@ def test_pick_annotation_rule():
 def test_an_edit_made_over_another_supersedes_it():
     """Causal order, not clocks: an annotation names the ones its writer saw."""
     mine = _ref("05", "arda", "arda@ws", 1, value="wip")
-    over = _ref("02", "anil", "anil@ws", 1, value="approved", supersedes=["05"])
-    # Anil saw Arda's value: his wins although Arda's has the greater id.
+    over = _ref("02", "adam", "adam@ws", 1, value="approved", supersedes=["05"])
+    # Adam saw Arda's value: his wins although Arda's has the greater id.
     assert resolve_annotations([mine, over]).winner.value == "approved"
-    # Arda answers having seen Anil's: hers wins again.
+    # Arda answers having seen Adam's: hers wins again.
     back = _ref("01", "arda", "arda@ws", 2, value="review", supersedes=["02"])
     assert resolve_annotations([mine, over, back]).winner.value == "review"
     # Concurrent edits (neither saw the other) are both heads: the greatest id wins.
@@ -106,7 +106,7 @@ def test_same_writes_resolve_identically(tmp_path, seed, scan_only):
     people = [
         (Principal("arda"), "ws1"),
         (Principal("arda"), "ws2"),  # same user, another machine: another actor
-        (Principal("anil"), "ws1"),
+        (Principal("adam"), "ws1"),
         (Principal("bora"), "ws3"),
     ]
     engines = [Engine(MemoryStore(actor_for(p, host), backend), tmp_path, p) for p, host in people]
@@ -114,7 +114,7 @@ def test_same_writes_resolve_identically(tmp_path, seed, scan_only):
     root = engines[0]
     project = root.create_project("Demo")
     targets = [root.create_subproject(project.id, f"F{i}", "asset").id for i in range(3)]
-    targets.append(engines[2].create_subproject(project.id, "Anils", "asset").id)
+    targets.append(engines[2].create_subproject(project.id, "Adams", "asset").id)
 
     values = {
         "label": ["A", "B", "C"],
@@ -174,10 +174,10 @@ def test_scoped_conflicted_fields_past_sqlite_variable_limit(tmp_path):
     """More target ids than one IN (...) query binds: the cache asks in chunks."""
     backend = MemoryBackend()
     arda = Engine(MemoryStore("arda@ws", backend), tmp_path, Principal("arda"))
-    anil = Engine(MemoryStore("anil@ws", backend), tmp_path, Principal("anil"))
+    adam = Engine(MemoryStore("adam@ws", backend), tmp_path, Principal("adam"))
     project = arda.create_project("Demo")
     target = arda.create_subproject(project.id, "F", "asset").id
-    for eng, status in ((arda, "wip"), (anil, "review")):
+    for eng, status in ((arda, "wip"), (adam, "review")):
         body = {"field": "status", "value": status, "supersedes": []}
         eng.ctx.write(Record.new("annotation", target, eng.principal.id, body))
     cache = CacheIndex(LocalCache(tmp_path / "cache.sqlite", MemoryStore("reader@x", backend)))

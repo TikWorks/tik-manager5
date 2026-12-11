@@ -9,7 +9,7 @@ from dataclasses import replace
 
 from tik_manager5.core.records import Record
 
-from .conftest import ANIL
+from .conftest import ADAM
 
 
 def _offline(monkeypatch, *engines):
@@ -20,33 +20,33 @@ def _offline(monkeypatch, *engines):
 
 def test_another_actor_restores_what_arda_deleted(make_engine, shot):
     arda = make_engine()
-    anil = make_engine(ANIL)  # built before the delete: annotate catches it up
+    adam = make_engine(ADAM)  # built before the delete: annotate catches it up
     sh20 = arda.create_subproject(shot["seq"].id, "SH020", "shot")
     deleted = arda.delete(sh20.id)
-    restored = anil.restore(sh20.id)
+    restored = adam.restore(sh20.id)
     assert restored.body["supersedes"] == [deleted.id]
-    for eng in (arda, anil):
+    for eng in (arda, adam):
         eng.refresh()
         assert not eng.is_deleted(sh20.id)
         assert sh20.id in [r.id for r in eng.children(shot["seq"].id)]
         assert eng.index.conflicts(sh20.id, "deleted") == []
     # And arda can delete it again: nobody's change is ignored for good.
     arda.delete(sh20.id)
-    anil.refresh()
-    assert anil.is_deleted(sh20.id)
+    adam.refresh()
+    assert adam.is_deleted(sh20.id)
 
 
 def test_a_later_rename_by_someone_else_wins(make_engine, shot):
     arda = make_engine()
-    anil = make_engine(ANIL)
+    adam = make_engine(ADAM)
     sh = shot["shot"].id
     arda.rename(sh, "Hero")
-    anil.rename(sh, "Villain")
-    for eng in (arda, anil):
+    adam.rename(sh, "Villain")
+    for eng in (arda, adam):
         eng.refresh()
         assert eng.label(sh) == "Villain"
-    arda.rename(sh, "Hero2")  # arda now saw anil's rename
-    for eng in (arda, anil):
+    arda.rename(sh, "Hero2")  # arda now saw adam's rename
+    for eng in (arda, adam):
         eng.refresh()
         assert eng.label(sh) == "Hero2"
         assert eng.index.conflicts(sh, "label") == []
@@ -56,20 +56,20 @@ def test_concurrent_renames_pick_the_greatest_id_and_report_the_conflict(
     make_engine, shot, monkeypatch
 ):
     arda = make_engine()
-    anil = make_engine(ANIL)
+    adam = make_engine(ADAM)
     sh = shot["shot"].id
-    _offline(monkeypatch, arda, anil)
+    _offline(monkeypatch, arda, adam)
     a = arda.rename(sh, "Hero")
-    b = anil.rename(sh, "Villain")
+    b = adam.rename(sh, "Villain")
     assert a.body["supersedes"] == [] and b.body["supersedes"] == []
     monkeypatch.undo()
     winner, loser = sorted([a, b], key=lambda r: r.id, reverse=True)
-    for eng in (arda, anil, make_engine(ANIL, actor="anil@other")):
+    for eng in (arda, adam, make_engine(ADAM, actor="adam@other")):
         eng.refresh()
         assert eng.label(sh) == winner.body["value"]
         assert [r.id for r in eng.index.conflicts(sh, "label")] == [winner.id, loser.id]
     # Whoever edits next, having seen both, settles it.
-    settled = anil.rename(sh, "Settled")
+    settled = adam.rename(sh, "Settled")
     assert settled.body["supersedes"] == sorted([a.id, b.id])
     arda.refresh()
     assert arda.label(sh) == "Settled"
@@ -79,10 +79,10 @@ def test_concurrent_renames_pick_the_greatest_id_and_report_the_conflict(
 def test_old_annotations_without_supersedes_still_resolve(make_engine, shot):
     """Annotations written before the rule (e.g. TM4 imports) supersede only their own actor's."""
     arda = make_engine()
-    anil = make_engine(ANIL)
+    adam = make_engine(ADAM)
     sh = shot["shot"].id
     old = []
-    for eng, value in ((arda, "wip"), (arda, "review"), (anil, "approved")):
+    for eng, value in ((arda, "wip"), (arda, "review"), (adam, "approved")):
         rec = Record.new("annotation", sh, eng.principal.id, {"field": "status", "value": value})
         old.append(eng.ctx.write(replace(rec, created_at="2000-01-01T00:00:00.000Z")))
     arda.refresh()
@@ -90,18 +90,18 @@ def test_old_annotations_without_supersedes_still_resolve(make_engine, shot):
     assert heads == {old[1].id, old[2].id}  # arda's "wip" is superseded by her "review"
     assert arda.status(sh) == max(old[1:], key=lambda r: r.id).body["value"]
     arda.annotate(sh, "status", "final")
-    anil.refresh()
-    assert anil.status(sh) == "final"
-    assert anil.index.conflicts(sh, "status") == []
+    adam.refresh()
+    assert adam.status(sh) == "final"
+    assert adam.index.conflicts(sh, "status") == []
 
 
 def test_notes_stay_a_log(make_engine, shot):
     arda = make_engine()
-    anil = make_engine(ANIL)
+    adam = make_engine(ADAM)
     sh = shot["shot"].id
     first = arda.annotate(sh, "note", "one")
-    anil.refresh()
-    second = anil.annotate(sh, "note", "two")
+    adam.refresh()
+    second = adam.annotate(sh, "note", "two")
     # The shown text follows the latest change, but every note stays in the log.
     assert second.body["supersedes"] == [first.id]
     arda.refresh()
