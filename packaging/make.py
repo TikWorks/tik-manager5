@@ -48,6 +48,7 @@ from __future__ import annotations
 import os
 import platform
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -252,6 +253,31 @@ def find_iscc() -> str:
     )
 
 
+def remove_tree(path: Path) -> None:
+    """Delete a folder that may hold read-only files: published files are read-only, and on
+    Windows ``rmtree`` cannot remove those, so an earlier smoke run's publish stayed behind
+    and failed the next one."""
+
+    def make_writable(func, name, _info):  # noqa: ANN001 - rmtree's error hook
+        # Windows refuses a read-only file; POSIX refuses an entry of a read-only folder.
+        for target in (os.path.dirname(name), name):
+            try:
+                os.chmod(target, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
+            except OSError:
+                pass
+        try:
+            func(name)
+        except OSError:
+            pass
+
+    if not path.exists():
+        return
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=make_writable)
+    else:
+        shutil.rmtree(path, onerror=make_writable)
+
+
 def installer(target: str) -> Path:
     out = BUILD / "installers"
     if target.startswith("win") and not WINDOWS:
@@ -320,7 +346,7 @@ def smoke(target: str) -> None:
     staged = BUILD / f"stage-{target}"
     if not (staged / "bin").is_dir():
         raise SystemExit(f"{staged} is not staged yet: run the installer or stage job first")
-    shutil.rmtree(BUILD / "smoke", ignore_errors=True)  # smoke.py makes its project afresh
+    remove_tree(BUILD / "smoke")  # smoke.py makes its project afresh
     run(
         sys.executable,
         str(HERE / "smoke.py"),
@@ -334,7 +360,7 @@ def smoke(target: str) -> None:
 
 
 def clean() -> None:
-    shutil.rmtree(BUILD, ignore_errors=True)
+    remove_tree(BUILD)
     print(f"removed {BUILD}")
 
 

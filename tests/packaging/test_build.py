@@ -895,3 +895,18 @@ def test_every_part_is_lgpl():
         if "proprietary" in path.read_text(encoding="utf-8").lower()
     ]
     assert proprietary == []
+
+
+def test_make_removes_read_only_smoke_leftovers(tmp_path):
+    """Publishes are read-only: an earlier smoke run's publish must not survive the clean-up
+    (on Windows ``rmtree`` alone leaves it and the next smoke run fails)."""
+    make = load("make")
+    folder = tmp_path / "smoke" / "publish"
+    folder.mkdir(parents=True)
+    published = folder / "scene_v001.ma"
+    published.write_text("x")
+    published.chmod(0o444)
+    folder.chmod(0o555)
+    make.remove_tree(tmp_path / "smoke")
+    assert not (tmp_path / "smoke").exists()
+    make.remove_tree(tmp_path / "missing")  # nothing to remove is fine
