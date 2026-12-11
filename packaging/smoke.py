@@ -82,6 +82,24 @@ class Smoke:
         self.log = open(transcript, "w", encoding="utf-8") if transcript else None
         self.env = {k: v for k, v in os.environ.items() if k not in ("TIK_PYTHON", "PYTHONPATH")}
 
+    def isolate(self, profile: Path) -> None:
+        """Run every command with an empty profile of its own: the user settings, cache and
+        studio of the machine running the test (a real studio in guardrails mode refuses to
+        act as the smoke test's person) must never decide the result."""
+        profile.mkdir(parents=True, exist_ok=True)
+        for name in (
+            "APPDATA",
+            "LOCALAPPDATA",
+            "XDG_CONFIG_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_DATA_HOME",
+        ):
+            folder = profile / name.lower()
+            folder.mkdir(exist_ok=True)
+            self.env[name] = str(folder)
+        self.env["TIK_USER_SETTINGS"] = str(profile / "settings.json")
+        self.env["TIK_CACHE_DIR"] = str(profile / "cache")
+
     def write(self, text: str) -> None:
         print(text, flush=True)
         if self.log:
@@ -132,6 +150,7 @@ def main(argv: list[str] | None = None) -> int:
     smoke = Smoke(home, args.transcript)
     work = (args.work or Path(tempfile.mkdtemp(prefix="tik-smoke-"))).resolve()
     work.mkdir(parents=True, exist_ok=True)
+    smoke.isolate(work / "profile")
     project = work / "SmokeShow"
     run_dir = work / "run"
     hub = [str(smoke.python), "-E", "-s", str(home / "hub" / "run_hub.py")]

@@ -281,6 +281,34 @@ def test_smoke_script_against_the_staged_copy(staged, tmp_path):
         assert step in text
 
 
+def test_smoke_never_reads_the_machines_own_settings(tmp_path, monkeypatch):
+    """A tester's real studio (guardrails mode refuses to act as the smoke person) once failed
+    the smoke test on a developer machine: every command runs on an empty profile."""
+    smoke = load("smoke")
+    for name in (
+        "APPDATA",
+        "LOCALAPPDATA",
+        "XDG_CONFIG_HOME",
+        "TIK_USER_SETTINGS",
+        "TIK_CACHE_DIR",
+    ):
+        monkeypatch.setenv(name, str(tmp_path / "real" / name))
+    runner = smoke.Smoke(tmp_path / "home", None)
+    runner.isolate(tmp_path / "work" / "profile")
+    profile = (tmp_path / "work" / "profile").resolve()
+    for name in (
+        "APPDATA",
+        "LOCALAPPDATA",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+        "TIK_USER_SETTINGS",
+        "TIK_CACHE_DIR",
+    ):
+        assert Path(runner.env[name]).resolve().is_relative_to(profile), name
+    assert not (profile / "settings.json").exists()
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="the stand-in Python is a sh script")
 def test_smoke_gives_up_on_a_sidecar_that_never_gets_ready(tmp_path, monkeypatch):
     smoke = load("smoke")
