@@ -493,6 +493,30 @@ def test_linux_deb(staged, tmp_path):
         assert "./usr/bin/tik-hub" in listing.stdout
 
 
+def test_macos_tarball_is_the_manual_install(wheel, tmp_path):
+    """macOS ships as a manual install, as Tik Manager 4: the staged folder with install.sh
+    and a macOS README, packed on any OS."""
+    if sys.platform == "win32":
+        pytest.skip("the local stand-in Python is a POSIX venv")
+    staged = build.stage("osx-arm64", tmp_path / "stage", wheel, python_venv=True)
+    assert (staged / "install.sh").stat().st_mode & 0o111
+    assert "xattr -dr com.apple.quarantine" in (staged / "README.txt").read_text()
+    path = build.macos_tarball("osx-arm64", staged, tmp_path / "out")
+    name = f"tik-manager5-{tik_manager5.__version__}-osx-arm64"
+    assert path.name == f"{name}.tar.gz"
+    with tarfile.open(path) as tar:
+        names = tar.getnames()
+    for rel in ("install.sh", "README.txt", "bin/tik", "bin/tik-hub", "hub/run_hub.py"):
+        assert f"{name}/{rel}" in names, rel
+    with pytest.raises(SystemExit):
+        build.macos_tarball("linux-x64", staged, tmp_path / "out")
+
+
+def test_install_sh_skips_the_menu_entry_on_macos():
+    text = (PACKAGING / "linux" / "install.sh").read_text()
+    assert 'if [ "$(uname -s)" != Darwin ]; then' in text
+
+
 def test_macos_app(staged, tmp_path):
     app = build.macos_app(staged, tmp_path)
     contents = app / "Contents"

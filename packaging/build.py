@@ -12,6 +12,7 @@ The CI workflow ``.github/workflows/package.yml`` runs these steps; each also ru
     python packaging/build.py server-archive TARGET --stage DIR --out DIR
     python packaging/build.py linux-tarball --stage DIR --out DIR
     python packaging/build.py linux-deb --stage DIR --out DIR
+    python packaging/build.py macos-tarball TARGET --stage DIR --out DIR
     python packaging/build.py macos-app --stage DIR --out DIR
 
 TARGET is ``win-x64``, ``osx-arm64``, ``osx-x64`` or ``linux-x64``.
@@ -345,6 +346,11 @@ def stage(
             shutil.copy2(Path(__file__).parent / "linux" / name, out / name)
         (out / "install.sh").chmod(0o755)
     if target.startswith("osx"):
+        # The manual install (macos-tarball): the same install.sh as Linux, a macOS README.
+        shutil.copy2(Path(__file__).parent / "linux" / "install.sh", out / "install.sh")
+        shutil.copy2(Path(__file__).parent / "macos" / "README.txt", out / "README.txt")
+        (out / "install.sh").chmod(0o755)
+    if target.startswith("osx"):
         shutil.copy2(
             Path(__file__).parent / "macos" / "Install into DCCs.command",
             out / "bin" / "Install into DCCs.command",
@@ -386,7 +392,17 @@ def _precompile(home: Path, target: str) -> None:
             timeout=300,
         )
     except (OSError, subprocess.SubprocessError):
-        print(f"note: {exe} does not run on this machine; skipped byte-compiling")
+        # Another OS's Python (a macOS folder staged on Linux): .pyc files do not depend on
+        # the OS, only on the Python version, so this Python compiles them when it matches.
+        if f"{sys.version_info[0]}.{sys.version_info[1]}" == pins()["python"].rsplit(".", 1)[0]:
+            import compileall
+
+            for folder in folders:
+                if folder.is_dir():
+                    compileall.compile_dir(str(folder), quiet=1, workers=0)
+            print(f"note: {exe} does not run here; byte-compiled with {sys.executable}")
+        else:
+            print(f"note: {exe} does not run on this machine; skipped byte-compiling")
 
 
 # The server package ---------------------------------------------------------------------
@@ -485,6 +501,16 @@ def server_archive(stage_dir: Path, target: str, out: Path) -> Path:
 
 def linux_tarball(stage_dir: Path, out: Path) -> Path:
     return _tarball(stage_dir, out, f"tik-manager5-{pep440_version()}-linux-x64")
+
+
+def macos_tarball(target: str, stage_dir: Path, out: Path) -> Path:
+    """The manual macOS install, as Tik Manager 4 offers it: the staged folder with
+    install.sh and README.txt, packed on any OS (no codesign, no hdiutil)."""
+    if not target.startswith("osx"):
+        raise SystemExit(f"{target} is not a macOS target")
+    if not (stage_dir / "install.sh").is_file() or not (stage_dir / "bin" / "tik").is_file():
+        raise SystemExit(f"{stage_dir} is not a staged {target} folder (run stage first)")
+    return _tarball(stage_dir, out, f"tik-manager5-{pep440_version()}-{target}")
 
 
 def _tarball(stage_dir: Path, out: Path, name: str) -> Path:
@@ -803,6 +829,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--stage", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
 
+    p = sub.add_parser("macos-tarball", help="tar.gz a staged macOS folder (manual install)")
+    p.add_argument("target", choices=[t for t in TARGETS if t.startswith("osx")])
+    p.add_argument("--stage", type=Path, required=True)
+    p.add_argument("--out", type=Path, required=True)
+
     p = sub.add_parser("linux-deb", help="make a .deb from a staged linux-x64 folder")
     p.add_argument("--stage", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
@@ -833,6 +864,8 @@ def main(argv: list[str] | None = None) -> int:
         server_archive(args.stage, args.target, args.out)
     elif args.command == "linux-tarball":
         linux_tarball(args.stage, args.out)
+    elif args.command == "macos-tarball":
+        macos_tarball(args.target, args.stage, args.out)
     elif args.command == "linux-deb":
         linux_deb(args.stage, args.out)
     elif args.command == "macos-app":

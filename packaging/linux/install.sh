@@ -118,6 +118,8 @@ printf '#!/bin/sh\nexec "%s/bin/tik" "$@"\n' "$PREFIX" > "$BIN_DIR/tik"
 printf '#!/bin/sh\nexec "%s/bin/tik-hub" "$@"\n' "$PREFIX" > "$BIN_DIR/tik-hub"
 chmod 755 "$BIN_DIR/tik" "$BIN_DIR/tik-hub"
 
+# A menu entry on Linux desktops; macOS has no .desktop files (start the hub with tik-hub).
+if [ "$(uname -s)" != Darwin ]; then
 mkdir -p "$APPS_DIR"
 cat > "$DESKTOP" <<EOF
 [Desktop Entry]
@@ -128,6 +130,7 @@ Exec="$PREFIX/bin/tik-hub"
 Terminal=false
 Categories=Graphics;
 EOF
+fi
 
 "$PREFIX/bin/tik" --version
 if [ -n "$STUDIO" ]; then
@@ -148,4 +151,8 @@ case ":$PATH:" in
     *":$BIN_DIR:"*) ;;
     *) echo "Add $BIN_DIR to your PATH to run tik from any terminal." ;;
 esac
-echo "Tik Manager 5 installed in $PREFIX. Start it from your applications menu (Tik Manager Hub) or with tik-hub."
+if [ "$(uname -s)" = Darwin ]; then
+    echo "Tik Manager 5 installed in $PREFIX. Start the hub with tik-hub."
+else
+    echo "Tik Manager 5 installed in $PREFIX. Start it from your applications menu (Tik Manager Hub) or with tik-hub."
+fi
