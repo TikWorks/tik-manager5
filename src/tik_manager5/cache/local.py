@@ -229,6 +229,8 @@ class LocalCache:
         # Every open connection with the thread it belongs to (one per thread, see ``_conn``).
         self._conns: list[tuple[threading.Thread, sqlite3.Connection]] = []
         self._conns_lock = threading.Lock()
+        # Whether this cache was checked against the project on disk (see ``_same_project``).
+        self._checked = False
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._open_or_reset()
 
@@ -374,6 +376,12 @@ class LocalCache:
         # can take longer.
         with self._write_lock:
             loaded = None
+            if not self._checked:
+                self._checked = True
+                if self.is_built and not self._same_project():
+                    log.info("local cache %s: the project on disk was replaced", self._path)
+                    with self._write() as conn:
+                        self._clear(conn)
             if not self.is_built:
                 loaded = self._load_snapshot() if self._snapshots else None
                 if loaded is None:
@@ -477,6 +485,27 @@ class LocalCache:
                 rebuilt=True,
             )
 
+    def _same_project(self, ids: Iterable[str] | None = None) -> bool:
+        """False when a project record this cache has (or ``ids``) is gone from disk.
+
+        The cache file is named by the project's path, so a project deleted and made again
+        at the same path finds the old project's cache (and the old snapshot's index can be
+        copied into the new project's). Its project record is the first record ever
+        written, so if it is not on disk this is another project: one read, once per open.
+        A record not readable yet (half-written, still syncing) counts as there.
+        """
+        if ids is None:
+            query = "SELECT id FROM records WHERE kind='project'"
+            ids = [r[0] for r in self._conn().execute(query)]
+        for record_id in ids:
+            try:
+                self._store.get_record(record_id)
+            except RecordNotFound:
+                return False
+            except RecordNotReady:
+                continue
+        return True
+
     @staticmethod
     def _complete(conn: sqlite3.Connection) -> bool:
         row = conn.execute("SELECT value FROM meta WHERE key='complete'").fetchone()
@@ -524,6 +553,12 @@ class LocalCache:
                 log.warning("local cache: snapshot %s is damaged; scanning instead", path)
                 return None
             records.append((record, (actor, seq) if actor is not None else None))
+        if not self._same_project(r.id for r, _ in records if r.kind == "project"):
+            # Written from a cache of a project that was here before: scan instead, and the
+            # scan writes a new snapshot over it.
+            log.warning("local cache: snapshot %s is of another project; scanning", path)
+            self._snapshot_covered = -1
+            return None
         with self._write() as conn:
             if self._complete(conn):
                 return None  # built by another process meanwhile
