@@ -22,8 +22,9 @@ Development (a ``.venv`` at the repository root, made by ``dev``):
     tests-unit       the same as tests --unit (also tests-integration, tests-hub)
     hub [PROJECT]    run the hub from this checkout
     dcc-list         the DCCs found on this computer and whether Tik Manager is in them
-    dcc-install      put this checkout's Tik Manager into every DCC found
-    dcc-uninstall    take it out again
+    dcc-install [DCC...]   put this checkout's Tik Manager into every DCC found, or only
+                     the ones named (make dcc-install trigger3: Trigger only when named)
+    dcc-uninstall [DCC...] take it out again
     docs-ref         regenerate docs/reference (the command line and sidecar pages)
 
 Packaging (into ``build/``; the pinned Python and PySide6 are downloaded once and kept):
@@ -122,6 +123,11 @@ To use it by hand (make jobs use it on their own):
   PowerShell:  .venv\\Scripts\\Activate.ps1
   bash, zsh:   source .venv/bin/activate
 or "make shell" opens a new shell with it active."""
+
+
+def _named_dccs(names) -> list[str]:
+    """``maya,houdini trigger3`` as ``["maya", "houdini", "trigger3"]``."""
+    return [dcc for name in names for dcc in name.split(",") if dcc]
 
 
 def dev(*dccs: str) -> None:
@@ -352,8 +358,10 @@ JOBS = {
     "tests-hub": lambda *a: tests("--hub", *a),
     "hub": lambda *a: hub(*a),
     "dcc-list": lambda *a: tik("dcc", "list", *a),
-    "dcc-install": lambda *a: tik("dcc", "install", *(a or ("--all",))),
-    "dcc-uninstall": lambda *a: tik("dcc", "install", *(a or ("--all",)), "--uninstall"),
+    "dcc-install": lambda *names: tik("dcc", "install", *(_named_dccs(names) or ("--all",))),
+    "dcc-uninstall": lambda *names: tik(
+        "dcc", "install", *(_named_dccs(names) or ("--all",)), "--uninstall"
+    ),
     "docs-ref": lambda *a: docs_ref(),
     "version": lambda *a: print(build.version_as("pep440")),
     "installer": lambda *a: installer(a[0] if a else host_target()),
