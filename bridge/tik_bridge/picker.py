@@ -5,8 +5,11 @@ or tool asks the hub: ``tik-hub --pick KIND --extensions .tr,.trg PROJECT`` show
 project, the artist picks a version, and the hub prints what was picked as one JSON line
 on its standard output::
 
-    {"id": "...", "kind": "work_version" | "publish_version", "number": 3,
-     "role": "guides", "path": "/abs/path/hero_v003.trg", "label": "..."}
+    {"id": "...", "kind": "work_version" | "publish_version" | "publish", "number": 3,
+     "role": "guides", "path": "/abs/path/hero_v003.trg", "label": "...",
+     "work_id": "...", "publish_id": "..." | null, "via": "live" | "promoted"}
+
+(``kind`` ``publish`` is the publish's LIVE or PROMOTED pointer; ``via`` says which).
 
 and exits 0 (1, printing nothing, when cancelled). :func:`pick` runs it and returns that
 dictionary, or None. The candidates come from the engine (``tik_manager5.engine.pick``,
@@ -30,13 +33,18 @@ Runner = Callable[[List[str], dict], "subprocess.CompletedProcess"]
 
 
 def pick_arguments(
-    project_root: Optional[str], kind: str = "", extensions: Sequence[str] = ()
+    project_root: Optional[str],
+    kind: str = "",
+    extensions: Sequence[str] = (),
+    published_only: bool = False,
 ) -> List[str]:
     """The hub's arguments for a pick."""
     args = ["--pick", kind or "file"]
     found = [e if e.startswith(".") else "." + e for e in extensions if e]
     if found:
         args += ["--extensions", ",".join(found)]
+    if published_only:
+        args.append("--published")
     if project_root:
         args.append(str(project_root))
     return args
@@ -65,9 +73,10 @@ def pick(
     extensions: Sequence[str] = (),
     hub_command: Optional[List[str]] = None,
     runner: Optional[Runner] = None,
+    published_only: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """Show the hub's picker on ``project_root`` and wait; the picked version, or None
-    (cancelled, or no hub here)."""
+    (cancelled, or no hub here). ``published_only`` offers published versions only."""
     command = hub_command
     if command is None:
         override = os.environ.get(HUB_ENV)
@@ -80,7 +89,8 @@ def pick(
         return None
     env = hub_environment()
     env.pop("TIK_FOCUS_ID", None)
-    done = (runner or _run)(list(command) + pick_arguments(project_root, kind, extensions), env)
+    args = pick_arguments(project_root, kind, extensions, published_only)
+    done = (runner or _run)(list(command) + args, env)
     if done.returncode != 0:
         return None
     return read_choice(done.stdout)

@@ -1,16 +1,35 @@
 """Tik Manager as a Trigger version control provider (TM4's ``plugins/tik_manager``).
 
 Trigger asks its provider where the session sits (``context``: shown in its version
-control panel, with whether it is the latest version), for a path (``browse``: the Tik
-Manager button on every file field), for a new version, to open a session, to file a file
-it made, and to show the hub.
+control panel, with whether it is the latest version), for a new version of the session,
+to open a session and to show the hub. Its file fields hold **references** to Tik
+Manager items rather than paths (``tik:`` is this provider's scheme)::
 
-Better than TM4: every call works through a TM5 :class:`Session` over its own
-:class:`Trigger3Handler`, so nothing is re-initialised globally (TM4 re-initialised
-tik_manager4 for Trigger before every call, inside a Maya that also runs Tik Manager's
-Maya integration); the picker is the hub's generic one (``tik-hub --pick``,
-``tik_bridge.picker``), which never opens anything into the session; and ``is_latest`` is
-the session context's own (``SessionContext.is_latest``), the same for every DCC.
+    tik:<publish_id>?via=live&role=weights      # follows the publish's LIVE
+    tik:<publish_id>?via=promoted&role=weights  # follows its PROMOTED
+    tik:<publish_id>?v=7&role=weights           # publish version v007
+    tik:<work_id>?wv=12&role=weights            # work version v012 (fields Capture writes)
+
+and the provider answers for them: ``resolve`` (the file for this machine, through
+``Engine.resolve`` and ``Engine.locate``; a build never falls back to another path),
+``describe`` and ``versions`` (a field's chip and menu), ``pick`` (the hub's picker,
+published versions only unless the field is written), ``new_data_version`` and
+``new_work`` (a field's New Version and New Work), and ``check`` and ``publish_data``
+(Tik Publish publishes every work version a rig names before the rig). A data stream is
+one work (DCC ``trigger3``) in the rig task's data category (:data:`DATA_CATEGORY`), and
+each publish version of it holds one element whose role is the data's kind (``weights``).
+A stream's version is a **folder** holding the data file and whatever Trigger keeps
+beside it (the weights payloads, the look's shader file, in a folder named after the data
+file): one version, one hash, and a publish, a New Version and a copy carry it whole. A
+reference resolves to the data file inside.
+
+Better than TM4: every call works through a TM5 engine on the session's project (one per
+project, kept), so nothing is re-initialised globally (TM4 re-initialised tik_manager4 for
+Trigger before every call, inside a Maya that also runs Tik Manager's Maya integration);
+the picker is the hub's generic one (``tik-hub --pick``, ``tik_bridge.picker``), which
+never opens anything into the session; and ``is_latest`` is the session context's own
+(``SessionContext.is_latest``), the same for every DCC. TM4 filed a data file as a work
+found by its file name; here a stream is found by its reference.
 
 Python 3.9 syntax: this runs inside Maya.
 """
@@ -18,15 +37,33 @@ Python 3.9 syntax: this runs inside Maya.
 from __future__ import annotations
 
 import os
-from typing import Dict, Optional
+import shutil
+import tempfile
+from typing import Dict, List, Optional, Tuple
 
 from tik_bridge import picker
 from tik_bridge.handlers.trigger3 import Trigger3Handler
 from tik_bridge.session import EngineUnavailable, Session, find_project_root, open_engine
 
-__all__ = ["PROVIDER_NAME", "context_for", "provider_class", "register"]
+__all__ = [
+    "DATA_CATEGORY",
+    "PROVIDER_NAME",
+    "SCHEME",
+    "context_for",
+    "provider_class",
+    "register",
+]
 
 PROVIDER_NAME = "tik_manager"
+#: The reference scheme: ``tik:<id>?...``.
+SCHEME = "tik"
+#: The category of a rig task that holds its data streams (made on the first New Work).
+DATA_CATEGORY = "RigData"
+#: The DCC of a data stream's work.
+DATA_DCC = "trigger3"
+#: A publish version's element when a reference names no role.
+SNAPSHOT_ROLE = "snapshot"
+_NEW = "New version from Trigger"
 _ENGINES: Dict[str, object] = {}
 
 
@@ -34,15 +71,21 @@ def project_root(path: Optional[str]) -> Optional[str]:
     return find_project_root(path) or os.environ.get("TIK_PROJECT_ROOT") or None
 
 
-def session_for(path: Optional[str], handler: Trigger3Handler) -> Optional[Session]:
-    """A Session on the project ``path`` is in (one engine per project, kept)."""
+def engine_for(path: Optional[str]):
+    """The engine of the project ``path`` is in (one per project, kept), or None."""
     root = project_root(path)
     if not root:
         return None
     engine = _ENGINES.get(root)
     if engine is None:
         engine = _ENGINES[root] = open_engine(root)
-    return Session(engine, handler)
+    return engine
+
+
+def session_for(path: Optional[str], handler: Trigger3Handler) -> Optional[Session]:
+    """A Session on the project ``path`` is in."""
+    engine = engine_for(path)
+    return Session(engine, handler) if engine is not None else None
 
 
 def context_for(session_path: str):
@@ -65,16 +108,66 @@ def _pop_error(host, text: str, detail: str = "") -> None:
     host.feedback.pop_error("Tik Manager", text, detail)
 
 
+class _Recorded:
+    """A scene handler whose save writes nothing: the file is already where the work
+    version keeps it (Trigger's Capture wrote it), so ``Engine.save`` only records its
+    new hash."""
+
+    def save(self, path: str) -> None:
+        return None
+
+
+class _CopiedFrom:
+    """A scene handler whose save copies a published file over the work version."""
+
+    def __init__(self, source) -> None:
+        self.source = str(source)
+
+    def save(self, path: str) -> None:
+        if os.path.isdir(self.source):
+            shutil.rmtree(path, ignore_errors=True)
+            shutil.copytree(self.source, path)
+        else:
+            shutil.copyfile(self.source, path)
+
+
+def _data_file(path, role: str, extensions) -> str:
+    """The data file of a stream version: ``path`` itself, or for a folder the file at its
+    top with one of the kind's ``extensions`` (else its only file)."""
+    if not os.path.isdir(str(path)):
+        return path
+    files = sorted(
+        name for name in os.listdir(str(path)) if os.path.isfile(os.path.join(str(path), name))
+    )
+    wanted = [name for name in files if os.path.splitext(name)[1].lower() in extensions]
+    found = wanted or (files if len(files) == 1 else [])
+    if not found:
+        raise LookupError("%s holds no %s file" % (os.path.basename(str(path)), role or "data"))
+    return type(path)(os.path.join(str(path), found[0]))
+
+
+def _number(record) -> int:
+    return int(record.body.get("number", 0) or 0)
+
+
 def provider_class():
     """The provider class, built on Trigger's ``VersionControl``."""
+    from tik.trigger.core.references import ItemRef, Resolved
     from tik.trigger.vcs import kinds
-    from tik.trigger.vcs.provider import Context, VersionControl
+    from tik.trigger.vcs.provider import Context, ItemInfo, VersionControl
+
+    def reference(item: str, role: str = "", **query) -> str:
+        """``tik:<item>?role=<role>&<query>`` (role first, as Trigger's ``pinned`` keeps it)."""
+        found = {"role": role} if role else {}
+        found.update((k, str(v)) for k, v in query.items() if v is not None)
+        return ItemRef(SCHEME, item, found).text()
 
     class TikManagerProvider(VersionControl):
         """Works, work versions and publishes of a Tik Manager project."""
 
         label = "Tik Manager"
         icon = "tik_manager"
+        scheme = SCHEME
 
         def available(self) -> bool:
             try:
@@ -82,6 +175,8 @@ def provider_class():
             except ImportError:
                 return False
             return True
+
+        # -- the session ---------------------------------------------------------------
 
         def context(self, session_path: str):
             found = context_for(session_path)
@@ -91,6 +186,7 @@ def provider_class():
             return Context(label=label, version=number, is_latest=is_latest, detail=detail)
 
         def browse(self, kind: str, extensions: list, mode: str) -> str:
+            """A path, for Open: a session is opened, never kept as a reference."""
             from tik.trigger import vcs
 
             chosen = picker.pick(project_root(vcs.host.session_path), kind, extensions)
@@ -117,29 +213,308 @@ def provider_class():
                 host.open(picked)
             return picked
 
-        def publish_file(self, kind: str, path, host) -> None:
-            """File a file Trigger made (guides, weights...) as a work of its own in the
-            session's category, verified by sha256 (New Work from File)."""
-            session = session_for(host.session_path, Trigger3Handler(host))
-            ctx = session.context() if session is not None else None
-            if ctx is None:
-                _pop_error(host, "The session is not a Tik Manager work.")
-                return
-            name = os.path.splitext(os.path.basename(str(path)))[0]
-            session.engine.create_work_from_file(
-                ctx.category_id, name, str(path), notes="From Trigger (%s)" % kind
-            )
-
         def launch(self, host) -> None:
             from tik_bridge.trigger3_setup import launch
 
             launch.ATTACH.show_hub()
 
+        # -- what a reference names ----------------------------------------------------
+
+        def _engine(self):
+            from tik.trigger import vcs
+
+            engine = engine_for(vcs.host.session_path)
+            if engine is None:
+                raise LookupError(
+                    "the session is not in a Tik Manager project (save it in one, or set "
+                    "TIK_PROJECT_ROOT)"
+                )
+            engine.refresh()
+            return engine
+
+        def _streams(self, engine, ref) -> Tuple[object, Optional[object]]:
+            """``(work, publish or None)`` of the stream ``ref`` names."""
+            record = engine.get(ref.item)
+            if record.kind == "work":
+                return record, engine.publish_of(record.id)
+            if record.kind == "publish":
+                return engine.get(record.parent_id), record
+            raise LookupError("%s is a %s, not a work or a publish" % (ref.item, record.kind))
+
+        def _work_version(self, engine, ref):
+            work, _publish = self._streams(engine, ref)
+            for version in engine.index.work_versions(work.id):
+                if _number(version) == ref.work_version:
+                    return work, version
+            raise LookupError(
+                "%s has no work version v%03d" % (engine.label(work.id), ref.work_version)
+            )
+
+        def _publish_version(self, engine, ref):
+            work, publish = self._streams(engine, ref)
+            if publish is None:
+                raise LookupError("%s is not published yet" % engine.label(work.id))
+            via = ref.via or "live"
+            found = engine.resolve(publish.id, ref.version, via=via, refresh=False)
+            if found is None:
+                raise LookupError("%s has no %s publish version" % (engine.label(work.id), via))
+            return publish, found
+
+        def _role(self, version, ref) -> Optional[str]:
+            """The element ``ref`` reads: its role, when the version has one of that role;
+            else the version's entry."""
+            roles = [str(e.get("role") or "") for e in version.body.get("elements") or ()]
+            return ref.role if ref.role and ref.role in roles else None
+
+        def resolve(self, ref):
+            engine = self._engine()
+            if ref.work_version is not None:
+                _work, version = self._work_version(engine, ref)
+                where = engine.locate(version.id)
+            else:
+                _publish, version = self._publish_version(engine, ref)
+                where = engine.locate(version.id, self._role(version, ref))
+            if where.path is None:
+                raise LookupError(where.reason)
+            extensions = tuple(e.lower() for e in kinds.EXTENSIONS.get(ref.role) or ())
+            path = _data_file(where.path, ref.role, extensions)
+            info = self.describe(ref)
+            return Resolved(path, info.log_line() if info is not None else "")
+
+        def describe(self, ref):
+            engine = self._engine()
+            work, publish = self._streams(engine, ref)
+            label = engine.label(work.id)
+            if ref.work_version is not None:
+                _work, version = self._work_version(engine, ref)
+                latest = engine.latest_work_version(work.id)
+                return ItemInfo(
+                    label,
+                    kind=ref.role,
+                    policy="work",
+                    number=_number(version),
+                    newest=_number(latest) if latest is not None else None,
+                    read_only=False,
+                    ref=ref.text(),
+                )
+            _publish, version = self._publish_version(engine, ref)
+            newest = engine.resolve(publish.id, via="live", refresh=False)
+            return ItemInfo(
+                label,
+                kind=ref.role,
+                policy=ref.policy or "live",
+                number=_number(version),
+                newest=_number(newest) if newest is not None else None,
+                read_only=True,
+                ref=ref.text(),
+            )
+
+        def versions(self, ref, writable: bool = False) -> list:
+            engine = self._engine()
+            work, publish = self._streams(engine, ref)
+            label = engine.label(work.id)
+            role = ref.role
+            out: List[object] = []
+            if publish is not None:
+                for via in ("live", "promoted"):
+                    pointed = engine.resolve(publish.id, via=via, refresh=False)
+                    if pointed is not None:
+                        out.append(
+                            ItemInfo(
+                                label,
+                                kind=role,
+                                policy=via,
+                                number=_number(pointed),
+                                ref=reference(publish.id, role, via=via),
+                            )
+                        )
+                published = [
+                    v
+                    for v in engine.index.publish_versions(publish.id)
+                    if not engine.is_deleted(v.id) and engine.omitted(v.id) is None
+                ]
+                for version in sorted(published, key=_number, reverse=True):
+                    out.append(
+                        ItemInfo(
+                            label,
+                            kind=role,
+                            policy="pinned",
+                            number=_number(version),
+                            ref=reference(publish.id, role, v=_number(version)),
+                        )
+                    )
+            if writable:
+                listed = [
+                    v for v in engine.index.work_versions(work.id) if engine.omitted(v.id) is None
+                ]
+                for version in sorted(listed, key=_number, reverse=True):
+                    out.append(
+                        ItemInfo(
+                            label,
+                            kind=role,
+                            policy="work",
+                            number=_number(version),
+                            read_only=False,
+                            ref=reference(work.id, role, wv=_number(version)),
+                        )
+                    )
+            return out
+
+        def pick(self, kind: str, extensions: list, writable: bool) -> str:
+            from tik.trigger import vcs
+
+            chosen = picker.pick(
+                project_root(vcs.host.session_path),
+                kind,
+                extensions,
+                published_only=not writable,
+            )
+            if not chosen:
+                return ""
+            if chosen.get("kind") == "work_version":
+                return reference(str(chosen["work_id"]), kind, wv=int(chosen["number"]))
+            role = str(chosen.get("role") or "") or kind
+            if chosen.get("kind") == "publish":
+                return reference(str(chosen["publish_id"]), role, via=chosen.get("via"))
+            return reference(str(chosen["publish_id"]), role, v=int(chosen["number"]))
+
+        # -- making versions -----------------------------------------------------------
+
+        def new_data_version(self, ref) -> str:
+            """The next work version of the stream, a copy of what ``ref`` names: a work
+            version's file as it is, or a publish version's element as it was published
+            (the work version it came from may have changed since)."""
+            engine = self._engine()
+            if ref.work_version is not None:
+                work, version = self._work_version(engine, ref)
+                return reference(
+                    work.id, ref.role, wv=_number(engine.continue_from(version.id, _NEW))
+                )
+            _publish, published = self._publish_version(engine, ref)
+            where = engine.locate(published.id, self._role(published, ref))
+            if where.path is None:
+                raise LookupError(where.reason)
+            source = engine.get(str(published.body.get("work_version_id") or ""))
+            made = engine.continue_from(source.id, _NEW)
+            engine.save(made.id, _CopiedFrom(where.path))
+            return reference(source.parent_id, ref.role, wv=_number(made))
+
+        def new_work(self, kind: str, name: str) -> str:
+            """A new data stream named ``name`` in the session's task's data category: a
+            work whose v001 is a folder holding an empty file of the kind, for Capture to
+            write. A name the category already has is the next work version of that
+            work."""
+            from tik.trigger import vcs
+
+            if not name.strip():
+                return ""
+            session = session_for(vcs.host.session_path, Trigger3Handler(vcs.host))
+            ctx = session.context() if session is not None else None
+            if ctx is None:
+                raise LookupError("the session is not a Tik Manager work")
+            engine = session.engine
+            category = self._data_category(engine, ctx.task_id)
+            extension = (kinds.EXTENSIONS.get(kind) or (".dat",))[0]
+            scratch = tempfile.mkdtemp(prefix="tik_trigger_")
+            try:
+                folder = os.path.join(scratch, name.strip())
+                os.makedirs(folder)
+                open(os.path.join(folder, name.strip() + extension), "wb").close()
+                work, version, _created = engine.create_work_from_file(
+                    category.id,
+                    name.strip(),
+                    folder,
+                    dcc=DATA_DCC,
+                    notes="New %s from Trigger" % (kind or "data"),
+                )
+            finally:
+                shutil.rmtree(scratch, ignore_errors=True)
+            return reference(work.id, kind, wv=_number(version))
+
+        def _data_category(self, engine, task_id: str):
+            for category in engine.children(task_id, "category"):
+                if engine.label(category.id).lower() == DATA_CATEGORY.lower():
+                    return category
+            return engine.create_category(task_id, DATA_CATEGORY)
+
+        # -- publishing data -----------------------------------------------------------
+
+        def check(self, ref) -> str:
+            """A work version whose file changed after it was frozen (published, or
+            someone else's) cannot be published: its record says otherwise."""
+            if ref.work_version is None:
+                return ""
+            engine = self._engine()
+            _work, version = self._work_version(engine, ref)
+            if engine.locate(version.id).path is None:
+                return engine.locate(version.id).reason
+            if not engine.scene_changed(version.id):
+                return ""
+            if engine.index.publish_versions_of_work_version(version.id):
+                why = "it is published"
+            elif not engine.principal.is_me(version.body.get("author")):
+                why = "it is %s's" % version.body.get("author")
+            else:
+                return ""
+            return (
+                "wv%03d changed after it was saved, and %s: make a New Version of the field "
+                "and capture again" % (_number(version), why)
+            )
+
+        def publish_data(self, ref, notes: str) -> str:
+            """Publish the work version (its file as Capture left it: the new hash is
+            recorded first); an unchanged one keeps the publish version it has."""
+            engine = self._engine()
+            _work, version = self._work_version(engine, ref)
+            role = ref.role or SNAPSHOT_ROLE
+            changed = engine.scene_changed(version.id)
+            done = engine.index.publish_versions_of_work_version(version.id)
+            if done and not changed:
+                newest = max(done, key=_number)
+                return reference(newest.parent_id, ref.role, v=_number(newest))
+            if changed:
+                engine.save(version.id, _Recorded())
+            published = engine.publish_snapshot(
+                version.id, notes or "Published from Trigger", role=role
+            )
+            return reference(published.parent_id, ref.role, v=_number(published))
+
+        def input_ids(self, values) -> List[str]:
+            """The publish version ids of pinned references (a publish's inputs)."""
+            from tik.trigger.core import references
+
+            engine = self._engine()
+            found: List[str] = []
+            for value in values:
+                if not references.is_reference(value):
+                    continue
+                ref = references.parse(value)
+                if ref.scheme != SCHEME or ref.work_version is not None:
+                    continue
+                _publish, version = self._publish_version(engine, ref)
+                if version.id not in found:
+                    found.append(version.id)
+            return found
+
     return TikManagerProvider
+
+
+_CLASS = None
+
+
+def provider():
+    """A provider instance (the registered class, made once)."""
+    global _CLASS
+    if _CLASS is None:
+        _CLASS = provider_class()
+        _CLASS.name = PROVIDER_NAME
+    return _CLASS()
 
 
 def register():
     """Register the provider with Trigger (the installed plugin file calls this)."""
+    global _CLASS
     from tik.trigger.vcs import register_provider
 
-    return register_provider(PROVIDER_NAME)(provider_class())
+    _CLASS = register_provider(PROVIDER_NAME)(provider_class())
+    return _CLASS

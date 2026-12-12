@@ -3,7 +3,12 @@ versions' elements, each with the path this machine reads it from (its local cop
 when it holds one, decision 0014).
 
 A DCC or a tool asks for a path to put in a field (Trigger's file fields, TM4's picker);
-nothing is loaded. ``extensions`` keeps what a field takes: a file with one of them, or a
+nothing is loaded. Every choice names its work (``work_id``) and, once the work is
+published, its publish (``publish_id``), so a caller can keep a reference that follows
+the publish (Trigger's ``tik:<publish_id>?via=live``) rather than a path. The publish's
+**LIVE** and **PROMOTED** pointers come first (``kind`` ``publish``, ``via``), as the
+version each resolves to now; ``published_only`` leaves the work versions out (a field
+that only reads). ``extensions`` keeps what a field takes: a file with one of them, or a
 bundle folder holding one (the path is then that file inside it, as TM4's picker did).
 Newest first; deleted and omitted versions are left out.
 """
@@ -70,12 +75,23 @@ def _in_folder(path: Path, extensions: tuple[str, ...]) -> Path | None:
     return None
 
 
+def _elements(engine: Any, version: Any, wanted: tuple[str, ...]):
+    """``(role, path)`` of each of a publish version's elements that fits ``wanted``."""
+    for element in version.body.get("elements") or ():
+        rel = str(element.get("path") or "")
+        found = _resolve(engine.ctx.file_path(version, rel), wanted) if rel else None
+        if found is not None:
+            yield str(element.get("role") or ""), found
+
+
 def pick_candidates(
-    engine: Any, work_id: str, extensions: Iterable[str] = ()
+    engine: Any, work_id: str, extensions: Iterable[str] = (), published_only: bool = False
 ) -> list[dict[str, Any]]:
-    """``[{id, kind, number, role, label, path}]`` for the work's versions whose file (or
-    element) fits ``extensions``: publish versions first, then work versions, newest
-    first in each."""
+    """``[{id, kind, number, role, label, path, work_id, publish_id, via}]`` for the work's
+    versions whose file (or element) fits ``extensions``: the LIVE and PROMOTED pointers
+    (``kind`` ``publish``, ``id`` the publish version each resolves to), then the publish
+    versions, then the work versions (none with ``published_only``), newest first in
+    each."""
     engine.authorize("read", work_id)
     index = engine.index
     wanted = _normalised(extensions)
@@ -83,17 +99,31 @@ def pick_candidates(
     out: list[dict[str, Any]] = []
     publish = engine.publish_of(work_id)
     if publish is not None:
+        for via in ("live", "promoted"):
+            pointed = engine.resolve(publish.id, via=via, refresh=False)
+            if pointed is None:
+                continue
+            number = int(pointed.body.get("number", 0))
+            for role, found in _elements(engine, pointed, wanted):
+                out.append(
+                    {
+                        "id": pointed.id,
+                        "kind": "publish",
+                        "via": via,
+                        "number": number,
+                        "role": role,
+                        "label": f"{work_label} {via.upper()} (v{number:03d}) {role}",
+                        "path": found.as_posix(),
+                        "work_id": work_id,
+                        "publish_id": publish.id,
+                    }
+                )
         versions = index.publish_versions(publish.id)
         for version in sorted(versions, key=lambda v: -int(v.body.get("number", 0))):
             if index.is_deleted(version.id) or omitted_info(index, version.id):
                 continue
             number = int(version.body.get("number", 0))
-            for element in version.body.get("elements") or ():
-                rel = str(element.get("path") or "")
-                found = _resolve(engine.ctx.file_path(version, rel), wanted) if rel else None
-                if found is None:
-                    continue
-                role = str(element.get("role") or "")
+            for role, found in _elements(engine, version, wanted):
                 out.append(
                     {
                         "id": version.id,
@@ -102,8 +132,12 @@ def pick_candidates(
                         "role": role,
                         "label": f"{work_label} publish v{number:03d} {role}",
                         "path": found.as_posix(),
+                        "work_id": work_id,
+                        "publish_id": publish.id,
                     }
                 )
+    if published_only:
+        return out
     for version in sorted(
         index.work_versions(work_id), key=lambda v: -int(v.body.get("number", 0))
     ):
@@ -122,6 +156,8 @@ def pick_candidates(
                 "role": "",
                 "label": f"{work_label} v{number:03d}",
                 "path": found.as_posix(),
+                "work_id": work_id,
+                "publish_id": publish.id if publish is not None else None,
             }
         )
     return out

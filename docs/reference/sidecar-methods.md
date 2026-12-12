@@ -746,13 +746,14 @@ Result: `{id, kind, label, link, folder, abs_folder, file, abs_file, metadata_ro
 
 ### `pick.candidates`
 
-A version picker's choices for one work (TM5-168): its publish versions' elements and its work versions whose file fits the extensions (a bundle folder offers the first fitting file inside), newest first, each with its resolved absolute path. Nothing is loaded.
+A version picker's choices for one work (TM5-168): its LIVE and PROMOTED pointers, its publish versions' elements and its work versions whose file fits the extensions (a bundle folder offers the first fitting file inside), newest first, each with its resolved absolute path and the work and publish it belongs to. Nothing is loaded.
 
 Params:
 
 - `handle` (string, required): A handle returned by project.open.
 - `work_id` (string, required)
 - `extensions` (array, optional, default `[]`): [".tr"]; [] any
+- `published_only` (boolean, optional, default `false`): Leave the work versions out (a field that only reads).
 
 Result: `{candidates: PickCandidate[]}`
 

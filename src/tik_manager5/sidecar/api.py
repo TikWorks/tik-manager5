@@ -2762,14 +2762,21 @@ def _search_works(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 
 @method(
     "pick.candidates",
-    "A version picker's choices for one work (TM5-168): its publish versions' elements and "
-    "its work versions whose file fits the extensions (a bundle folder offers the first "
-    "fitting file inside), newest first, each with its resolved absolute path. Nothing is "
-    "loaded.",
+    "A version picker's choices for one work (TM5-168): its LIVE and PROMOTED pointers, its "
+    "publish versions' elements and its work versions whose file fits the extensions (a "
+    "bundle folder offers the first fitting file inside), newest first, each with its "
+    "resolved absolute path and the work and publish it belongs to. Nothing is loaded.",
     (
         HANDLE,
         Param("work_id", "string"),
         Param("extensions", "array", required=False, default=[], description='[".tr"]; [] any'),
+        Param(
+            "published_only",
+            "boolean",
+            required=False,
+            default=False,
+            description="Leave the work versions out (a field that only reads).",
+        ),
     ),
     result="{candidates: PickCandidate[]}",
 )
@@ -2780,7 +2787,11 @@ def _pick_candidates(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     extensions = [e for e in p["extensions"] if isinstance(e, str)]
     with project.lock:
         engine.refresh_for_read()
-        return {"candidates": pick_candidates(engine, p["work_id"], extensions)}
+        return {
+            "candidates": pick_candidates(
+                engine, p["work_id"], extensions, published_only=bool(p["published_only"])
+            )
+        }
 
 
 @method(

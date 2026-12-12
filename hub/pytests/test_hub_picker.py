@@ -49,11 +49,22 @@ def test_pick_a_publish_or_a_work_version(qtbot, api, project):
     assert dialog.extensions == [".abc"] and "pick cache" in dialog.windowTitle()
     assert not dialog.use_button.isEnabled()
     assert dialog.select_work(info["anim_work_id"])
-    assert _rows(dialog) == [("publish v001", "cache", "anim.abc")]
+    assert _rows(dialog) == [
+        ("LIVE (v001)", "cache", "anim.abc"),  # follows the publish's LIVE
+        ("publish v001", "cache", "anim.abc"),
+    ]
     assert dialog.path_text().endswith("/anim.abc") and dialog.use_button.isEnabled()
     assert dialog.path_label.toolTip() == dialog.path_text()
+    dialog.versions.setCurrentItem(dialog.versions.topLevelItem(1))
     dialog.use_button.click()
     assert dialog.chosen["kind"] == "publish_version" and dialog.chosen["role"] == "cache"
+    assert dialog.chosen["work_id"] == info["anim_work_id"] and dialog.chosen["publish_id"]
+
+    live = PickerDialog(api, "cache", ["abc"])
+    qtbot.addWidget(live)
+    live.select_work(info["anim_work_id"])
+    live.use_button.click()
+    assert (live.chosen["kind"], live.chosen["via"]) == ("publish", "live")
 
     scenes = PickerDialog(api, "scene", [".ma"])
     qtbot.addWidget(scenes)
@@ -62,10 +73,15 @@ def test_pick_a_publish_or_a_work_version(qtbot, api, project):
     assert [r[0] for r in rows] == [f"work v{n:03d}" for n in range(6, 0, -1)]
     assert {r[1] for r in rows} == {"scene"}
 
+    published = PickerDialog(api, "scene", [".ma"], published_only=True)
+    qtbot.addWidget(published)
+    published.select_work(info["anim_work_id"])
+    assert _rows(published) == []  # its scenes are work versions only
+
     frames = PickerDialog(api, "preview", [".jpg"])
     qtbot.addWidget(frames)
     frames.select_work(info["layout_work_id"])
-    assert _rows(frames) == [("publish v001", "preview", "persp.1001.jpg")]  # inside the bundle
+    assert _rows(frames)[-1] == ("publish v001", "preview", "persp.1001.jpg")  # in the bundle
 
     nothing = PickerDialog(api, "session", [".tr"])
     qtbot.addWidget(nothing)
@@ -143,3 +159,11 @@ def test_app_pick_prints_the_choice(qtbot, project, settings, monkeypatch, capsy
     assert capsys.readouterr().out == ""
     assert app.pick(None, "cache", "", settings=settings) == 1  # no project, none recent
     assert app.parse_args(["--pick", "guides", "--extensions", ".trg", "/p"]).pick == "guides"
+    assert app.parse_args(["--pick", "weights", "--published"]).published
+
+    seen = []
+    monkeypatch.setattr(
+        PickerDialog, "exec", lambda dialog: seen.append(dialog.published_only) or 0
+    )
+    app.pick(str(root), "cache", ".abc", settings=settings, published_only=True)
+    assert seen == [True]

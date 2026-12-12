@@ -1,14 +1,15 @@
 """Starting the hub.
 
 ``tik-hub [PROJECT_ROOT] [--focus ID] [--runtime-dir DIR] [--smoke] [--version]``
-``tik-hub --pick KIND [--extensions .tr,.trg] [PROJECT_ROOT]``
+``tik-hub --pick KIND [--extensions .tr,.trg] [--published] [PROJECT_ROOT]``
 ``tik-hub --dialog publish|increment --runtime-dir DIR [PROJECT_ROOT]``
 
 Also reads ``TIK_PROJECT_ROOT`` and ``TIK_FOCUS_ID``, which a DCC's shelf sets. With
 ``--runtime-dir`` the hub attaches to the DCC whose discovery file is there (the DCC's
 "Tik Manager" button passes it). Without a project the hub reopens the last one, or shows
 its project picker. ``--pick`` shows only the version picker (TM5-168) and prints the
-chosen version as one JSON line (``tik_bridge.picker``), exiting 1 when cancelled.
+chosen version as one JSON line (``tik_bridge.picker``), exiting 1 when cancelled;
+``--published`` offers only published versions (a field that only reads).
 ``--dialog`` is a DCC menu's Publish Scene or New Version: only that dialog of the hub,
 in front of the DCC, and the hub exits when it closes (``scene_dialogs``); the full hub
 opens instead when the DCC's scene is no work version. ``--smoke`` opens the project with
@@ -46,6 +47,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--dialog", choices=("publish", "increment"), help="show only this scene dialog"
     )
     parser.add_argument("--extensions", default="", help="with --pick: .tr,.trg (any if empty)")
+    parser.add_argument(
+        "--published", action="store_true", help="with --pick: published versions only"
+    )
     # Accepted for compatibility with launchers made for the earlier hub; unused.
     parser.add_argument("--python", help=argparse.SUPPRESS)
     parser.add_argument("--engine-path", help=argparse.SUPPRESS)
@@ -88,7 +92,13 @@ def smoke(project: str | None) -> int:
     return 0
 
 
-def pick(project: str | None, kind: str, extensions: str, settings=None) -> int:
+def pick(
+    project: str | None,
+    kind: str,
+    extensions: str,
+    settings=None,
+    published_only: bool = False,
+) -> int:
     """``--pick``: the version picker on ``project`` (else the last one opened); prints
     the chosen version as JSON. 0 when one was chosen, 1 otherwise."""
     import json
@@ -118,7 +128,12 @@ def pick(project: str | None, kind: str, extensions: str, settings=None) -> int:
     except HubError as exc:
         print(f"tik-hub: could not open {root}: {exc.message}", file=sys.stderr)
         return 1
-    dialog = PickerDialog(api, kind, [e.strip() for e in extensions.split(",") if e.strip()])
+    dialog = PickerDialog(
+        api,
+        kind,
+        [e.strip() for e in extensions.split(",") if e.strip()],
+        published_only=published_only,
+    )
     try:
         dialog.exec()
     finally:
@@ -141,7 +156,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.smoke:
         return smoke(project)
     if args.pick:
-        return pick(project, args.pick, args.extensions)
+        return pick(project, args.pick, args.extensions, published_only=args.published)
 
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QFont, QIcon

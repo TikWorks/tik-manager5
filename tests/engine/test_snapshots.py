@@ -85,6 +85,18 @@ def test_a_snapshot_publishes_a_file_as_it_is(engine, shot, tmp_path):
     assert (engine.project_root / element["path"]).read_bytes() == pdf.read_bytes()
 
 
+def test_a_snapshot_names_its_element_when_asked(engine, shot, tmp_path):
+    data = tmp_path / "body.trw"
+    data.write_bytes(b"weights")
+    _work, wv, _ = engine.create_work_from_file(shot["category"].id, "body", data, dcc="trigger3")
+    pv = engine.publish_snapshot(wv.id, "Body weights", role="weights")
+    (element,) = pv.body["elements"]
+    assert element["role"] == "weights" and pv.body["entry"] == "weights"
+    assert engine.locate(pv.id, "weights").path.read_bytes() == b"weights"
+    with pytest.raises(ValueError, match="needs a role"):
+        engine.publish_snapshot(wv.id, "Again", role=" ")
+
+
 def test_a_folder_snapshot_records_its_sequences(engine, shot, plates):
     _work, wv, _ = engine.create_work_from_file(shot["category"].id, "plate", plates)
     pv = engine.publish_snapshot(wv.id, "Plate v1")

@@ -3,10 +3,11 @@
 TM4's picker lived inside Trigger and was built from the main window's four trees, with
 the buttons that act on the scene hidden by hand. This one is the hub's own and has no
 scene-acting buttons at all: the project tree on the left (subprojects, tasks,
-categories, works), the chosen work's versions on the right (publish version elements,
-then work versions, newest first) as the engine resolves them (``pick.candidates``),
-filtered to the extensions the caller takes. **Use** returns the version: its id, kind,
-number, role and absolute path.
+categories, works), the chosen work's versions on the right (its publish's LIVE and
+PROMOTED, the publish version elements, then work versions, newest first) as the engine
+resolves them (``pick.candidates``), filtered to the extensions the caller takes; a
+caller that only reads asks for published versions only. **Use** returns the version:
+its id, kind, number, role, absolute path, and the work and publish it belongs to.
 """
 
 from __future__ import annotations
@@ -52,9 +53,12 @@ class PickerDialog(QDialog):
     """Pick a version of ``kind`` (a word for the title: "guides", "session") whose file
     has one of ``extensions``."""
 
-    def __init__(self, api: HubApi, kind: str = "", extensions=(), parent=None):
+    def __init__(
+        self, api: HubApi, kind: str = "", extensions=(), parent=None, published_only=False
+    ):
         super().__init__(parent)
         self.api = api
+        self.published_only = bool(published_only)
         self.kind = kind or "file"
         self.extensions = [e if e.startswith(".") else "." + e for e in extensions if e]
         self.chosen: dict[str, Any] | None = None
@@ -219,7 +223,10 @@ class PickerDialog(QDialog):
             return
         try:
             found = self.api.call(
-                "pick.candidates", work_id=node["id"], extensions=self.extensions
+                "pick.candidates",
+                work_id=node["id"],
+                extensions=self.extensions,
+                published_only=self.published_only,
             )["candidates"]
         except HubError as exc:
             self.path_label.setText(f"Could not read the versions: {exc.message}")
@@ -227,7 +234,10 @@ class PickerDialog(QDialog):
             return
         for candidate in found:
             number = f"v{int(candidate.get('number') or 0):03d}"
-            if candidate["kind"] == "publish_version":
+            if candidate["kind"] == "publish":
+                via = str(candidate.get("via") or "live").upper()
+                version, element = f"{via} ({number})", str(candidate.get("role") or "")
+            elif candidate["kind"] == "publish_version":
                 version, element = f"publish {number}", str(candidate.get("role") or "")
             else:
                 version, element = f"work {number}", "scene"

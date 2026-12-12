@@ -212,7 +212,11 @@ def test_every_plugin_loads(registry):
         "guides",
         "rig",
     }
-    assert {i.name for i in registry.plugins("ingestor", "trigger3")} == {"guides", "source"}
+    assert {i.name for i in registry.plugins("ingestor", "trigger3")} == {
+        "guides",
+        "source",
+        "as_built",
+    }
 
 
 def test_without_trigger_nothing_loads(monkeypatch):
@@ -258,18 +262,28 @@ def test_session_new_version_ingest_and_publish(trigger, project, registry):
     assert (bundle.parent / "_store" / "shared.bin").is_file()  # beside it, kept
     assert (root / elements["rig"]).suffix == ".mb"
 
-    # The picker offers what was published, then the work versions, newest first.
+    # The picker offers LIVE, what was published, then the work versions, newest first;
+    # every choice names its work and publish.
     work_id = created.work_version.parent_id
     found = pick_candidates(project["engine"], work_id, [".tr"])
     assert [(c["kind"], c["number"], c["role"]) for c in found] == [
+        ("publish", 1, "source"),
         ("publish_version", 1, "source"),
         ("work_version", 2, ""),
         ("work_version", 1, ""),
     ]
-    assert found[0]["path"].endswith(".tr") and str(bundle.as_posix()) in found[0]["path"]
+    publish_id = project["engine"].publish_of(work_id).id
+    assert found[0]["via"] == "live" and {c["publish_id"] for c in found} == {publish_id}
+    assert {c["work_id"] for c in found} == {work_id}
+    assert found[1]["path"].endswith(".tr") and str(bundle.as_posix()) in found[1]["path"]
+    assert found[0]["path"] == found[1]["path"]
+    published_only = pick_candidates(project["engine"], work_id, [".tr"], published_only=True)
+    assert [c["kind"] for c in published_only] == ["publish", "publish_version"]
     guides_only = pick_candidates(project["engine"], work_id, ["trg"])
     # The bundle folder offers the guides inside it too.
     assert {(c["kind"], c["role"]) for c in guides_only} == {
+        ("publish", "source"),
+        ("publish", "guides"),
         ("publish_version", "source"),
         ("publish_version", "guides"),
     }
@@ -311,28 +325,146 @@ def test_provider(trigger, project, monkeypatch):
     assert asked == [(str(project["root"]), "guides", [".trg"])]
     assert vcs.open(trigger.host) == path and trigger.host.session_path == path
 
-    made = Path(project["root"]) / "incoming" / "weights.json"
-    made.parent.mkdir()
-    made.write_text("{}")
-    vcs.publish_file("weights", made, trigger.host)
-    category_id = session.context().category_id
-    names = [w.body["name"] for w in project["engine"].children(category_id, "work")]
-    assert "anim_Animation_weights" in names, names
-
     stray = fake_trigger.Host()
     stray.session.file_path = Path(project["root"]).parent / "nowhere_v001.tr"
     assert vcs.new_version(stray) == ""
-    vcs.publish_file("weights", made, stray)
-    assert stray.feedback.errors == [
-        "The session is not a Tik Manager work.",
-        "The session is not a Tik Manager work.",
-    ]
+    assert stray.feedback.errors == ["The session is not a Tik Manager work."]
+    assert not hasattr(vcs, "publish_file")  # a stream is found by its reference
     launched = []
     from tik_bridge.trigger3_setup import launch
 
     monkeypatch.setattr(launch.ATTACH, "show_hub", lambda: launched.append(True))
     vcs.launch(trigger.host)
     assert launched == [True]
+
+
+def _stream(trigger, project, vcs, data=b"weights v1"):
+    """A session saved in the anim task, and a new ``body`` weights stream Capture wrote."""
+    session, created = _started(trigger, project)
+    ref = vcs.new_work("weights", "body")
+    path = vcs.resolve(fake_trigger.parse(ref)).path
+    assert path.read_bytes() == b""  # v001 is an empty file of the kind, for Capture
+    path.write_bytes(data)  # Capture writes the work version
+    return session, created, ref
+
+
+def test_provider_references(trigger, project, monkeypatch):
+    vcs = provider.register()()
+    parse = fake_trigger.parse
+    session, created, ref = _stream(trigger, project, vcs)
+    engine = project["engine"]
+    engine.refresh()
+    task = session.context().task_id
+    (data,) = [c for c in engine.children(task, "category") if engine.label(c.id) == "RigData"]
+    (work,) = engine.children(data.id, "work")
+    assert work.body == {"name": "anim_RigData_body", "dcc": "trigger3"}
+    assert ref == f"tik:{work.id}?role=weights&wv=1"
+    assert vcs.new_work("weights", "face").startswith("tik:")  # the category is reused
+    assert len([c for c in engine.children(task, "category")]) == 2
+
+    info = vcs.describe(parse(ref))
+    assert (info.label, info.policy, info.number, info.read_only) == (
+        "anim_RigData_body",
+        "work",
+        1,
+        False,
+    )
+    assert vcs.check(parse(ref)) == ""  # changed, but unpublished and ours: recorded
+    pinned = vcs.publish_data(parse(ref), "body weights")
+    engine.refresh()
+    publish = engine.publish_of(work.id)
+    assert pinned == f"tik:{publish.id}?role=weights&v=1"
+    (version,) = engine.index.publish_versions(publish.id)
+    assert [e["role"] for e in version.body["elements"]] == ["weights"]
+    assert vcs.publish_data(parse(ref), "again") == pinned  # unchanged: reused
+    resolved = vcs.resolve(parse(pinned))
+    assert resolved.path.read_bytes() == b"weights v1" and "publish" in str(resolved.path)
+    live = f"tik:{publish.id}?role=weights&via=live"
+    assert vcs.resolve(parse(live)).path == resolved.path
+    with pytest.raises(LookupError, match="no promoted publish version"):
+        vcs.resolve(parse(f"tik:{publish.id}?role=weights&via=promoted"))
+    with pytest.raises(LookupError, match="no work version v009"):
+        vcs.resolve(parse(f"tik:{work.id}?wv=9"))
+
+    # Capture over the published work version: it is frozen, so the publish is refused.
+    vcs.resolve(parse(ref)).path.write_bytes(b"weights v2")
+    assert "changed after it was saved, and it is published" in vcs.check(parse(ref))
+    made = vcs.new_data_version(parse(pinned))  # Create a work version of the publish
+    assert made == f"tik:{work.id}?role=weights&wv=2"
+    assert vcs.resolve(parse(made)).path.read_bytes() == b"weights v1"  # what was published
+    vcs.resolve(parse(made)).path.write_bytes(b"weights v3")
+    assert vcs.publish_data(parse(made), "v3") == f"tik:{publish.id}?role=weights&v=2"
+    assert vcs.pinned(parse(live)) == f"tik:{publish.id}?role=weights&v=2"
+
+    listed = [(i.policy, i.number, i.ref) for i in vcs.versions(parse(live))]
+    assert listed == [
+        ("live", 2, live),
+        ("pinned", 2, f"tik:{publish.id}?role=weights&v=2"),
+        ("pinned", 1, pinned),
+    ]
+    writable = [(i.policy, i.number) for i in vcs.versions(parse(live), writable=True)]
+    assert writable[-2:] == [("work", 2), ("work", 1)]
+    assert vcs.describe(parse(pinned)).newest == 2
+    assert vcs.input_ids([pinned, live, "plain/path.trw", made]) == [
+        version.id,
+        engine.resolve(publish.id).id,
+    ]
+
+    # The picker: published only unless the field is written; the choice becomes a reference.
+    asked = []
+
+    def pick(root, kind, extensions, published_only=False):
+        asked.append(published_only)
+        return chosen
+
+    monkeypatch.setattr(picker, "pick", pick)
+    chosen = {
+        "kind": "publish",
+        "via": "live",
+        "publish_id": publish.id,
+        "role": "weights",
+        "number": 2,
+        "work_id": work.id,
+        "path": "x",
+    }
+    assert vcs.pick("weights", [".trw"], False) == live
+    chosen = dict(chosen, kind="publish_version", number=1)
+    assert vcs.pick("weights", [".trw"], False) == pinned
+    chosen = {"kind": "work_version", "work_id": work.id, "number": 2, "role": "", "path": "x"}
+    assert vcs.pick("weights", [".trw"], True) == made
+    chosen = None
+    assert vcs.pick("weights", [".trw"], True) == ""
+    assert asked == [True, True, False, False]
+
+
+def test_a_stream_version_carries_what_trigger_keeps_beside_its_data_file(trigger, project):
+    vcs = provider.register()()
+    parse = fake_trigger.parse
+    _session, _created, ref = _stream(trigger, project, vcs)
+    data = vcs.resolve(parse(ref)).path
+    assert data.name == "body.trw" and data.parent.is_dir()  # the version is a folder
+    payloads = data.with_suffix("")  # where Trigger's weights keep their payloads
+    payloads.mkdir()
+    (payloads / "skinCluster1.twp").write_bytes(b"maps")
+    pinned = vcs.publish_data(parse(ref), "with payloads")
+    published = vcs.resolve(parse(pinned)).path
+    assert published.name == "body.trw" and published.read_bytes() == b"weights v1"
+    assert (published.with_suffix("") / "skinCluster1.twp").read_bytes() == b"maps"
+    made = vcs.resolve(parse(vcs.new_data_version(parse(pinned)))).path
+    assert (made.with_suffix("") / "skinCluster1.twp").read_bytes() == b"maps"
+    (data.parent / "body.trw").unlink()
+    (data.parent / "notes.txt").write_text("one file of another kind is read")
+    assert vcs.resolve(parse(ref)).path.name == "notes.txt"
+    (data.parent / "more.txt").write_text("two are not")
+    with pytest.raises(LookupError, match="holds no weights file"):
+        vcs.resolve(parse(ref))
+
+
+def test_references_need_a_project(trigger, project, monkeypatch):
+    vcs = provider.register()()
+    trigger.host.session.file_path = Path(project["root"]).parent / "nowhere_v001.tr"
+    with pytest.raises(LookupError, match="not in a Tik Manager project"):
+        vcs.resolve(fake_trigger.parse("tik:abc?via=live"))
 
 
 def test_tik_publish_action_delivers_trigger_s_publish_set(trigger, project, registry):
@@ -372,6 +504,81 @@ def test_tik_publish_action_delivers_trigger_s_publish_set(trigger, project, reg
     publish_set.artifacts = []
     with pytest.raises(fake_trigger.ActionExecutionError, match="tik_publish: "):
         action.deliver(publish_set, ctx)
+
+
+def test_tik_publish_publishes_the_data_first(trigger, project, registry):
+    vcs = provider.register()()
+    parse = fake_trigger.parse
+    session, created, work_ref = _stream(trigger, project, vcs)
+    face = vcs.new_work("weights", "face")
+    vcs.resolve(parse(face)).path.write_bytes(b"face")
+    face_pinned = vcs.publish_data(parse(face), "face")
+    face_live = face_pinned.replace("v=1", "via=live")
+    root = Path(project["root"])
+    built = root / "built.mb"
+    built.write_text("trigger's rig")
+    guides = _guides(root / "built.trg", ["spine"])
+    publish_set = fake_trigger.PublishSet(
+        trigger.host.session.file_path,
+        guides,
+        [fake_trigger.Artifact("guides", guides), fake_trigger.Artifact("rig", built)],
+        document={"body": work_ref, "face": face_live, "model": "plain/model.abc"},
+    )
+    logged = []
+    ctx = types.SimpleNamespace(session=trigger.host.session, log=logged.append)
+    action = publish.register()()
+    action.notes = "rig v1"
+    action.deliver(publish_set, ctx)
+
+    engine = project["engine"]
+    engine.refresh()
+    body = engine.publish_of(engine.get(parse(work_ref).item).id)
+    body_pinned = f"tik:{body.id}?role=weights&v=1"
+    # The published copy names the data pinned; LIVE stays LIVE; a plain path stays.
+    assert publish_set.document == {
+        "body": body_pinned,
+        "face": face_live,
+        "model": "plain/model.abc",
+    }
+    assert publish_set.inputs == [body_pinned, face_pinned]
+    assert logged[0] == f"body: published {work_ref} as {body_pinned}"
+    assert logged[-1] == "Published to Tik Manager: v001"
+    rig = engine.publish_of(created.work_version.parent_id)
+    (rig_version,) = engine.index.publish_versions(rig.id)
+    expected = [engine.resolve(body.id).id, engine.resolve(parse(face_pinned).item).id]
+    assert sorted(rig_version.body["inputs"]) == sorted(expected)
+
+    # Open as Built pins every reference back to what the rig read.
+    bundle = root / [e["path"] for e in rig_version.body["elements"] if e["role"] == "source"][0]
+    tr = sorted(bundle.glob("*.tr"))[0]
+    tr.write_text(json.dumps({"guides": [], "document": publish_set.document}))
+    vcs.resolve(parse(face)).path.write_bytes(b"face v2")
+    face_v2 = vcs.new_data_version(parse(face_live))
+    vcs.resolve(parse(face_v2)).path.write_bytes(b"face v2")
+    vcs.publish_data(parse(face_v2), "face v2")  # LIVE moves on to v002
+    handler = Trigger3Handler(trigger.host)
+    assert handler.open_as_built(str(bundle)) == 1
+    assert trigger.host.session.document["face"] == face_pinned
+    assert trigger.host.session.document["body"] == body_pinned
+    assert trigger.host.session.touched == 1
+    (as_built,) = [i for i in registry.plugins("ingestor", "trigger3") if i.name == "as_built"]
+    assert as_built.label == "Open as Built"
+
+
+def test_tik_publish_stops_before_publishing_anything(trigger, project):
+    vcs = provider.register()()
+    parse = fake_trigger.parse
+    session, created, work_ref = _stream(trigger, project, vcs)
+    vcs.publish_data(parse(work_ref), "first")
+    vcs.resolve(parse(work_ref)).path.write_bytes(b"changed after the publish")
+    publish_set = fake_trigger.PublishSet(
+        trigger.host.session.file_path, None, [], document={"body": work_ref}
+    )
+    ctx = types.SimpleNamespace(session=trigger.host.session, log=lambda _m: None)
+    with pytest.raises(fake_trigger.ActionExecutionError, match="tik_publish: nothing was"):
+        publish.register()().deliver(publish_set, ctx)
+    project["engine"].refresh()
+    assert project["engine"].publish_of(created.work_version.parent_id) is None
 
 
 # -- the installer ------------------------------------------------------------------------------
@@ -440,6 +647,11 @@ def test_pick_arguments_and_choice():
         "/p",
     ]
     assert picker.pick_arguments(None) == ["--pick", "file"]
+    assert picker.pick_arguments(None, "weights", published_only=True) == [
+        "--pick",
+        "weights",
+        "--published",
+    ]
     line = json.dumps({"id": "pv", "path": "/a/b.trg"})
     assert picker.read_choice("engine 1.0\n" + line + "\n") == {"id": "pv", "path": "/a/b.trg"}
     assert picker.read_choice("") is None

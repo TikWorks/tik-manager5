@@ -7,11 +7,13 @@ control host (``tik.trigger.vcs.host``): its session, ``save_as``, ``open``,
 so Trigger3 and the Maya integration live side by side in one Maya: nothing is
 re-initialised globally (TM4 re-initialised tik_manager4 for Trigger before every call).
 
-A publish is the session bundle (a folder: the ``.tr`` with its paths rewritten and its
-dependencies kept once under ``_store``), the guides (``.trg``) and the built rig (a Maya
-binary scene). When Trigger's own **Tik Publish** action runs, it hands its publish set
-over (``publish_set``) and the extracts copy from it instead of collecting or building
-again.
+A publish is the session bundle (a folder: the ``.tr`` as the rigger saved it, with the
+folder it was authored in, and a manifest listing every file it depends on with its
+sha256; nothing is copied, unless the publish action's *Self-contained copy* is ticked,
+when its paths are rewritten into ``_store`` beside it), the guides (``.trg``) and the
+built rig (a Maya binary scene). When Trigger's own **Tik Publish** action runs, it hands
+its publish set over (``publish_set``) and the extracts copy from it instead of collecting
+or building again.
 
 Ingest brings published guides into the session's guides; a published session bundle is
 opened (TM4's Open Trigger Session). Guides imported are stamped in
@@ -35,7 +37,8 @@ from tik_bridge.handlers.base import DccHandler
 __all__ = ["STAMPS_SUFFIX", "Trigger3Handler", "default_host", "session_file_in"]
 
 STAMPS_SUFFIX = ".tik.json"
-#: Where the bundle's shared dependencies go, beside it in the publish folder.
+#: Where a self-contained bundle's dependencies go, beside it in the publish folder (only
+#: when the publish action's Self-contained copy is ticked; a bundle copies none).
 STORE_DIR = "_store"
 
 
@@ -66,13 +69,22 @@ class Trigger3Handler(DccHandler):
     #: What it does (TM5-155; tests/bridge/test_capabilities.py keeps it true).
     CAPABILITIES = frozenset({"ingest"})
 
-    def __init__(self, host=None, publish_set=None, session_path: Optional[str] = None):
+    def __init__(
+        self,
+        host=None,
+        publish_set=None,
+        session_path: Optional[str] = None,
+        inputs=(),
+    ):
         #: Trigger's version control host (``tik.trigger.vcs.host`` unless given).
         self._host = host
         #: The publish set Trigger's Tik Publish action built, when it runs the publish.
         self.publish_set = publish_set
         #: Look at this session instead of the host's (the provider's ``context``).
         self.session_path = session_path
+        #: The publish version ids the published session reads (Tik Publish's data): the
+        #: Source element's ``inputs``, so the rig's publish version lists them.
+        self.inputs = list(inputs)
 
     @property
     def host(self):
@@ -145,8 +157,8 @@ class Trigger3Handler(DccHandler):
         return abs_path
 
     def write_bundle(self, abs_path: str) -> str:
-        """The session bundle: a folder with the ``.tr`` (its paths rewritten) and its
-        dependencies, kept once under ``_store`` beside it."""
+        """The session bundle: a folder with the ``.tr`` and its manifest (Trigger's
+        ``write_bundle``; ``_store`` beside it only for a self-contained copy)."""
         from tik.trigger.core.publish_set import PublishSet, write_bundle
 
         target = Path(abs_path)
@@ -267,6 +279,29 @@ class Trigger3Handler(DccHandler):
         """Forget the stamp; the guides stay in the session for the rigger to delete."""
         pending = self._pending()
         pending[:] = [s for s in pending if s.get("node") != node]
+
+    def open_as_built(self, abs_path: str) -> int:
+        """Open a published session bundle with every reference pinned to the version the
+        publish read (its manifest's ``inputs``): the rig as it was built, even where a
+        field follows LIVE. Returns how many fields were pinned. The opened session is
+        changed, not saved."""
+        session_file = Path(session_file_in(abs_path))
+        manifest = session_file.parent / "manifest.json"
+        inputs = []
+        if manifest.is_file():
+            found = json.loads(manifest.read_text(encoding="utf-8")).get("inputs")
+            inputs = [str(i) for i in found or () if isinstance(i, str)]
+        self.open(str(abs_path))
+        if not inputs:
+            return 0
+        from tik.trigger.core.publish_set import pin_to_inputs
+
+        session = self.session()
+        changed = pin_to_inputs(session.document, inputs)
+        if changed:
+            session.touch()
+            self.host.refresh()
+        return changed
 
     def ingest(self, abs_path: str, publish_version_id: str, number: int, mode: str = "import"):
         """Import published guides (``.trg``) into the session and stamp them; a session

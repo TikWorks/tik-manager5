@@ -771,10 +771,14 @@ class Engine:
         work_version_id: str,
         notes: str,
         validations: Iterable[Mapping[str, Any]] | None = None,
+        role: str = "snapshot",
     ) -> Record:
         """TM4's Publish Snapshot: publish the work version's file or folder as it is, with
         no DCC. Notes are required; the category's publish gates apply, and so do the
-        pre-publish hooks (TM5-170)."""
+        pre-publish hooks (TM5-170). ``role`` names the element (``snapshot``; Trigger's
+        data streams name their kind, ``weights``)."""
+        if not isinstance(role, str) or not role.strip():
+            raise ValueError("a snapshot's element needs a role")
         self._pre_hooks("publish_version", "publish", work_version_id, notes=notes)
         record = self.works.publish_snapshot(
             self.principal,
@@ -783,6 +787,7 @@ class Engine:
             notes,
             validations=validations,
             required=self._required(validations, work_version_id),
+            role=role.strip(),
         )
         self._after_publish(record)
         return record
