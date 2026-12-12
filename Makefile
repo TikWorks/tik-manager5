@@ -72,12 +72,13 @@ dcc-list: ## The DCCs found here and whether Tik Manager is in them
 	$(MAKE_PY) dcc-list
 
 .PHONY: dcc-install
-dcc-install: ## Put this checkout's Tik Manager into every DCC found
-	$(MAKE_PY) dcc-install
+# DCC=trigger3 (or maya,houdini) names the DCCs; Trigger is installed only when named.
+dcc-install: ## Put this checkout's Tik Manager into every DCC found (DCC=...)
+	$(MAKE_PY) dcc-install $(DCC)
 
 .PHONY: dcc-uninstall
-dcc-uninstall: ## Take it out of the DCCs again
-	$(MAKE_PY) dcc-uninstall
+dcc-uninstall: ## Take it out of the DCCs again (DCC=...)
+	$(MAKE_PY) dcc-uninstall $(DCC)
 
 .PHONY: docs-ref
 docs-ref: ## Regenerate docs/reference from the code

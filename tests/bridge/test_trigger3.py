@@ -405,10 +405,27 @@ def test_install_trigger_when_named(tmp_path):
     folder = trigger3_dir(host)
     assert folder == home / ".local" / "share" / "tik" / "trigger3"
     assert (folder / "plugins" / "tik_publish" / "tik_publish.py").is_file()
+    module = home / "maya" / "modules" / "tik_trigger3.mod"
+    assert str(module) in actions[0].paths
+    assert module.read_text().splitlines() == [
+        f"+ tik_trigger3 5.0.0 {folder.as_posix()}",
+        f"TRIGGER_PLUGIN_PATH+={(folder / 'plugins').as_posix()}",
+    ]
     fake = types.SimpleNamespace(dcc="trigger3", pref_version="")
     assert is_installed(host, fake)
     removed = uninstall(host, ["trigger3"], [], BRIDGE)
     assert [a.status for a in removed] == ["removed"] and not is_installed(host, fake)
+    assert not module.exists()
+
+
+def test_the_maya_module_is_removed_only_when_ours(tmp_path):
+    other = tmp_path / "tik_trigger3.mod"
+    other.write_text("+ somebody_else 1.0 /there\n")
+    assert trigger3_setup.uninstall_maya_module(str(tmp_path)) == [] and other.is_file()
+    written = trigger3_setup.install_maya_module(str(tmp_path / "modules"), "C:\\Tik\\trigger3")
+    assert Path(written).read_text() == (
+        "+ tik_trigger3 5.0.0 C:/Tik/trigger3\nTRIGGER_PLUGIN_PATH+=C:/Tik/trigger3/plugins\n"
+    )
 
 
 # -- the picker ---------------------------------------------------------------------------------

@@ -147,7 +147,7 @@ What it writes, all in your own user folders:
 | Cinema 4D | the `tik_manager5` plugin (`tik_manager5.pyp`) in the `plugins` folder of each version's preferences (`%APPDATA%\Maxon\Maxon Cinema 4D 2025_<id>`, macOS `~/Library/Preferences/Maxon/...`); start Cinema 4D once first, so that folder exists |
 | ZBrush | 2026 and newer only (2025 and older have no Python, so the install is skipped and says so): `tik_manager5.py` in `ZStartup\ZPlugs64` of ZBrush's asset folder `%APPDATA%\Maxon\Maxon ZBrush 2026_<id>` (ZBrush runs it on every start) and in `%LOCALAPPDATA%\Tik\zbrush` (macOS `~/Library/Application Support/Tik/zbrush`), which the hub adds to `ZBRUSH_PLUGIN_PATH` when it starts ZBrush |
 | Affinity | nothing in Affinity (it takes no plugins): the **Tik Manager Affinity** launcher in `%LOCALAPPDATA%\Tik\affinity` (macOS `~/Library/Application Support/Tik/affinity`) |
-| Trigger | only when named (`tik dcc install trigger3`): the `tik_manager` provider and `tik_publish` action under `plugins` in `%LOCALAPPDATA%\Tik\trigger3` (macOS `~/Library/Application Support/Tik/trigger3`, Linux `~/.local/share/tik/trigger3`); put that `plugins` folder on `TRIGGER_PLUGIN_PATH` |
+| Trigger | only when named (`tik dcc install trigger3`): the `tik_manager` provider and `tik_publish` action under `plugins` in `%LOCALAPPDATA%\Tik\trigger3` (macOS `~/Library/Application Support/Tik/trigger3`, Linux `~/.local/share/tik/trigger3`); and `tik_trigger3.mod` in Maya's user modules folder, which puts that `plugins` folder on `TRIGGER_PLUGIN_PATH` for every Maya |
 | Photoshop | the Tik Manager 5 panel, `tik_manager5.ccx` and the host launcher in `%LOCALAPPDATA%\Tik\photoshop` (macOS `~/Library/Application Support/Tik/photoshop`); the `.ccx` is added to Photoshop with Adobe's plugin installer when Creative Cloud has it |
 
 Restart the DCC afterwards.
@@ -368,9 +368,12 @@ Affinity to act, so they are not offered; export from Affinity and bring the fil
 ### Trigger
 
 Trigger (`tik.trigger`, the rigging tool, workflow v3) runs inside Maya, so there is no
-Trigger to detect: install it by name with `tik dcc install trigger3`, then add the
-`plugins` folder it names to `TRIGGER_PLUGIN_PATH` (Maya's `Maya.env`, or the studio's
-launcher). Trigger v1 is retired: works made for "trigger" open as Trigger3 works.
+Trigger to detect: install it by name with `tik dcc install trigger3` (from a checkout,
+`make dcc-install trigger3` on Windows, `make dcc-install DCC=trigger3` elsewhere). It
+writes the plugins and a `tik_trigger3.mod` into Maya's user modules folder that appends
+their folder to `TRIGGER_PLUGIN_PATH`, so Trigger finds them in every Maya after a
+restart, with no `Maya.env` edit. Trigger v1 is retired: works made for "trigger" open as
+Trigger3 works.
 
 - **Tik Manager** is Trigger's version control provider: Trigger's version control panel
   shows the work, the version and whether a newer one exists; **New Version** saves the

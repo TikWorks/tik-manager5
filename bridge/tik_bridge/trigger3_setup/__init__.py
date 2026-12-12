@@ -15,6 +15,10 @@ in:
 
 Trigger loads plugins from the folders ``TRIGGER_PLUGIN_PATH`` names (or
 ``tik.trigger.add_plugin_path``); :func:`plugin_folder` is the folder to add.
+:func:`install_maya_module` adds it for every Maya: a ``tik_trigger3.mod`` in Maya's user
+modules folder that appends the folder to ``TRIGGER_PLUGIN_PATH``, so nobody edits
+``Maya.env`` (one per Maya version, and its own settings, such as a renderer's, stay as
+they are).
 
 Python 3.9 syntax. Nothing here imports ``tik.trigger``.
 """
@@ -27,7 +31,15 @@ from typing import List, Optional
 
 from tik_bridge.maya_setup import _engine_arg, bridge_dir
 
-__all__ = ["install", "plugin_folder", "plugin_text", "uninstall"]
+__all__ = [
+    "install",
+    "install_maya_module",
+    "maya_module_text",
+    "plugin_folder",
+    "plugin_text",
+    "uninstall",
+    "uninstall_maya_module",
+]
 
 MARKER = "# Tik Manager 5 for Trigger: written by tik dcc install."
 #: Plugin name -> the bridge module whose ``register()`` it runs.
@@ -35,6 +47,9 @@ PLUGINS = {
     "tik_manager": "tik_bridge.trigger3_setup.provider",
     "tik_publish": "tik_bridge.trigger3_setup.publish",
 }
+#: The Maya module that puts the plugins on ``TRIGGER_PLUGIN_PATH``.
+MAYA_MODULE = "tik_trigger3"
+MAYA_MODULE_VERSION = "5.0.0"
 
 
 def plugin_folder(folder: str) -> str:
@@ -92,3 +107,37 @@ def uninstall(folder: str) -> List[str]:
             shutil.rmtree(target)
             removed.append(target)
     return removed
+
+
+def maya_module_text(folder: str) -> str:
+    """A Maya ``.mod`` rooted at ``folder`` that appends its plugins to
+    ``TRIGGER_PLUGIN_PATH`` (absolute paths take ``+=``)."""
+    lines = [
+        "+ %s %s %s" % (MAYA_MODULE, MAYA_MODULE_VERSION, folder),
+        "TRIGGER_PLUGIN_PATH+=%s" % plugin_folder(folder),
+    ]
+    return "\n".join(line.replace("\\", "/") for line in lines) + "\n"
+
+
+def install_maya_module(modules_dir: str, folder: str) -> str:
+    """Write ``tik_trigger3.mod`` into ``modules_dir`` (Maya's user modules folder) for
+    the plugins under ``folder``; return its path. Maya reads it on its next start."""
+    os.makedirs(modules_dir, exist_ok=True)
+    path = os.path.join(modules_dir, MAYA_MODULE + ".mod")
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(maya_module_text(folder))
+    return path
+
+
+def uninstall_maya_module(modules_dir: str) -> List[str]:
+    """Remove the ``tik_trigger3.mod`` :func:`install_maya_module` wrote (never another)."""
+    path = os.path.join(modules_dir, MAYA_MODULE + ".mod")
+    try:
+        with open(path, encoding="utf-8") as handle:
+            mine = handle.readline().startswith("+ %s " % MAYA_MODULE)
+    except OSError:
+        return []
+    if not mine:
+        return []
+    os.remove(path)
+    return [path]

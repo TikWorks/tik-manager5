@@ -38,8 +38,9 @@ running:
   (``%LOCALAPPDATA%\\Tik\\affinity``): Affinity runs no Python and takes no plugins, so
   Tik Manager drives it from outside (``tik_bridge.affinity_setup``).
 - Trigger: the ``tik_manager`` provider and ``tik_publish`` action plugins under
-  ``plugins`` in Tik Manager's Trigger folder (``%LOCALAPPDATA%\\Tik\\trigger3``), the
-  folder to put on ``TRIGGER_PLUGIN_PATH``. Trigger runs inside Maya, so nothing is
+  ``plugins`` in Tik Manager's Trigger folder (``%LOCALAPPDATA%\\Tik\\trigger3``), and a
+  ``tik_trigger3.mod`` in Maya's user modules folder that puts that folder on
+  ``TRIGGER_PLUGIN_PATH``. Trigger runs inside Maya, so nothing is
   detected: it is installed only when named (``tik dcc install trigger3``).
 - Photoshop: the Tik Manager 5 panel (UXP), its ``.ccx`` and the launcher of the host it
   talks to, in Tik Manager's Photoshop folder (``%LOCALAPPDATA%\\Tik\\photoshop``);
@@ -534,6 +535,9 @@ def _install_one(host: Host, target: Target, bridge: Path, engine_path: str) -> 
             paths = setup.install(folder, str(bridge), engine_path)
             if target.dcc == "zbrush":
                 _drop_zbrush_asset_root_copy(setup, target.folder)
+            if target.dcc == "trigger3":
+                modules = str(maya_app_dir(host) / "modules")
+                paths = [*paths, setup.install_maya_module(modules, folder)]
         elif target.dcc == "affinity":
             paths = list(setup.install(folder, str(bridge), engine_path))
         elif target.dcc == "photoshop":
@@ -640,6 +644,8 @@ def _uninstall_one(host: Host, target: Target, bridge: Path | None) -> Action:
             removed = list(setup.uninstall(str(folder)))
             if target.dcc == "zbrush":
                 removed += _drop_zbrush_asset_root_copy(setup, folder)
+            if target.dcc == "trigger3":
+                removed += setup.uninstall_maya_module(str(maya_app_dir(host) / "modules"))
         elif target.dcc == "katana":
             if bridge is None:
                 return Action(target.dcc, target.label, "skipped", note="no bridge to read")
