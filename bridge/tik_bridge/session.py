@@ -967,10 +967,15 @@ class Session:
 
     @_one_action
     def increment_version(self, notes: str = "", file_format: Optional[str] = None) -> ActionResult:
-        """TM4's Increment Version: save the next work version of the open work."""
+        """TM4's Increment Version: save the next work version of the open work. A scene
+        open read-only from a publish (or a publish's own file) is saved as the next
+        work version of the work it was published from (Arda, 13 Dec 2026: New Version
+        works on a publish too), which says where it came from."""
         ctx = self.context()
-        if ctx is None and self.read_only() is not None:
-            return self._refuse_read_only("increment_version")
+        if ctx is None:
+            published = self._open_publish_version()
+            if published is not None:
+                return self._quick_checks(self._version_of_publish(published, notes, file_format))
         if ctx is None:
             return ActionResult(
                 "increment_version",
@@ -979,13 +984,68 @@ class Session:
             )
         return self._quick_checks(self._increment_version(ctx, notes, file_format=file_format))
 
+    def _open_publish_version(self) -> Optional[str]:
+        """The publish version the open scene is: the one open read-only, or the one
+        whose element the scene file is; None for anything else."""
+        held = self.read_only()
+        if held is not None:
+            return str(held["publish_version_id"])
+        try:
+            scene = self.handler.get_scene_file()
+            found = self.engine.item_at(scene) if scene else None
+        except Exception as exc:  # a scene outside the project is no publish
+            LOG.debug("could not say what the open scene is: %s", exc)
+            return None
+        if found and found.get("kind") == "publish_version":
+            return str(found["id"])
+        return None
+
+    def _version_of_publish(
+        self, publish_version_id: str, notes: str, file_format: Optional[str]
+    ) -> ActionResult:
+        """The open scene saved as the next work version of the work the publish
+        version came from, derived from it."""
+        action = "increment_version"
+        try:
+            published = self.engine.get(publish_version_id)
+            source = self.engine.get(str(published.body.get("work_version_id") or ""))
+        except Exception as exc:
+            return _failed(action, exc)
+        work_id = source.parent_id or ""
+        refused = self._preflight_refusal(action, work_id, "increment")
+        if refused is not None:
+            return refused
+        project = self.set_project()
+        self._load_hooks()
+        try:
+            record = self.engine.new_work_version(
+                work_id,
+                self.handler,
+                notes,
+                derived_from=source.id,
+                file_format=file_format or self._file_format(None),
+                from_publish_version=publish_version_id,
+            )
+        except Exception as exc:
+            return _failed(action, exc)
+        self._forget_read_only()
+        self._track(record.parent_id, record.id)
+        return ActionResult(
+            action,
+            True,
+            "%s from publish v%03d."
+            % (_saved_text(record).rstrip("."), int(published.body.get("number", 0) or 0)),
+            work_version=record,
+            details=project + self._mismatches(work_id) + self._hook_lines(),
+        )
+
     def _refuse_read_only(self, action: str) -> ActionResult:
         held = self._read_only or {}
         return ActionResult(
             action,
             False,
-            "The scene is %s. Use Save New Work or Ingest Version to keep a copy as a "
-            "work version." % held.get("label", "read-only"),
+            "The scene is %s. Use New Version (or Save New Work, Ingest Version) to "
+            "keep a copy as a work version." % held.get("label", "read-only"),
         )
 
     @_one_action

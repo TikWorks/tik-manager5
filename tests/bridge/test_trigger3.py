@@ -377,6 +377,49 @@ def test_provider(trigger, project, monkeypatch):
     assert launched == [True]
 
 
+def test_new_version_of_a_publish_is_the_next_version_of_its_work(trigger, project, monkeypatch):
+    # Arda (13 Dec 2026): New Version works on a read-only publish in every tool: a
+    # session (or a Shape Author working file) opened from a publish is saved as the
+    # next version of the work it was published from, and writable there.
+    vcs = provider.register()()
+    session, created = _started(trigger, project)
+    _same_artist(project)
+    assert session.publish().ok
+    engine = project["engine"]
+    engine.refresh()
+    work_id = created.work_version.parent_id
+    (published,) = engine.index.publish_versions(engine.publish_of(work_id).id)
+    source = engine.locate(published.id, "source").path
+    trigger.host.open(str(source))
+    assert vcs.manages(str(source)).kind == "publish"
+    made = vcs.new_version(trigger.host)
+    assert made.endswith("_v002.tr") and trigger.host.session_path == made
+    engine.refresh()
+    newest = max(engine.index.work_versions(work_id), key=lambda v: v.body["number"])
+    assert newest.body["number"] == 2
+    assert newest.body["from_publish_version"] == published.id
+    assert vcs.manages(made).kind == "work" and not vcs.manages(made).frozen
+
+    from tik_bridge.trigger3_setup import shape_author
+
+    monkeypatch.setattr(shape_author, "_vcs", lambda: vcs)
+    store = shape_author.TikManagerStore()
+
+    def save(path):
+        Path(path).write_text("#usda 1.0")
+        return True
+
+    first = store.new_work("elf", save)
+    assert store.publish(first, "first").startswith("published ")
+    engine.refresh()
+    shapes = engine.publish_of(vcs.manages(first, "shape_author").ref.split("?")[0][4:])
+    (shapes_v1,) = engine.index.publish_versions(shapes.id)
+    opened = str(engine.locate(shapes_v1.id).path)
+    assert store.manages(opened) == "publish"
+    second = store.new_version(opened, save)
+    assert second.endswith("_v002.usda") and store.manages(second) == "work"
+
+
 def test_provider_save_saves_over_the_work_version_and_re_records_it(trigger, project):
     # Trigger's File > Save of a work (Arda's face_Rig_v006): over its own unpublished
     # version, and Tik Manager records the file, so a publish later finds it unchanged.

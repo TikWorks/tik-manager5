@@ -306,7 +306,10 @@ def provider_class():
 
         def new_version(self, host) -> str:
             session = session_for(host.session_path, Trigger3Handler(host))
-            if session is None or session.context() is None:
+            # A publish (opened read-only) makes the next version of its work too.
+            if session is None or (
+                session.context() is None and session._open_publish_version() is None
+            ):
                 _pop_error(
                     host,
                     "The session is not a Tik Manager work.",
@@ -802,12 +805,26 @@ def provider_class():
 
         def new_document_version(self, ref, write) -> str:
             """The next version of the document's work, the file ``write(path)`` saves;
-            its reference."""
+            its reference. ``ref`` may name a publish version (the document opened
+            read-only from it): the next version of the work it was published from,
+            derived from that publish (Arda: New Version works on a publish too)."""
             handler, extension = self._document(ref.role, write)
             engine = self._engine(ref)
-            work, version = self._work_version(engine, ref)
+            source = None
+            if ref.work_version is None and ref.version is not None:
+                _publish, published = self._publish_version(engine, ref)
+                version = engine.get(str(published.body.get("work_version_id") or ""))
+                work = engine.get(version.parent_id or "")
+                source = published.id
+            else:
+                work, version = self._work_version(engine, ref)
             record = engine.new_work_version(
-                work.id, handler, "", derived_from=version.id, file_format=extension
+                work.id,
+                handler,
+                "",
+                derived_from=version.id,
+                file_format=extension,
+                from_publish_version=source,
             )
             return reference(work.id, ref.role, wv=_number(record), **self._project_tag(engine))
 

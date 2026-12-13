@@ -73,7 +73,7 @@ def scene_text(state: dict[str, Any] | None) -> tuple[str, str]:
     if read_only:  # a publish element opened read-only (TM5-166)
         return (
             str(read_only.get("label") or "read-only publish") + modified,
-            "Saving is refused. Save New Work or Ingest Version keeps a copy as a work version.",
+            "Saving is refused. New Version keeps it as the next version of its work.",
         )
     scene = state.get("scene") or ""
     title = os.path.basename(scene) if scene else "Untitled scene"
@@ -165,9 +165,11 @@ class DccBar(QFrame):
         set_role(self.scene, "updates" if behind else "ghost")
         self.detail.setText(detail)
         is_work = bool(state and state.get("context"))
+        # A read-only publish increments too: into the next version of its work.
+        published = bool(state and not is_work and state.get("read_only"))
         self.scene.setEnabled(is_work)
         self.check.setEnabled(is_work and not busy)
-        self.increment.setEnabled(is_work and not busy)
+        self.increment.setEnabled((is_work or published) and not busy)
         self.preview.setEnabled(is_work and not busy)
         self.publish.setEnabled(is_work and not busy)
         updates = int((state or {}).get("updates") or 0)
@@ -185,7 +187,11 @@ class DccBar(QFrame):
         self.check.setToolTip(
             tip or "Compare the scene's fps, frame range and DCC version with the project."
         )
-        self.increment.setToolTip(tip or "Save the open scene as the next work version.")
+        self.increment.setToolTip(
+            "Save the read-only publish as the next work version of its work."
+            if published
+            else tip or "Save the open scene as the next work version."
+        )
         self.publish.setToolTip(tip or "Validate, extract and publish the open work version.")
         self.preview.setToolTip(
             tip or "Playblast the open scene into a preview of its work version (all are kept)."

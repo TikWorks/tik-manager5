@@ -113,10 +113,10 @@ def test_save_new_work_then_increment_then_publish(maya_window, dialogs, qtbot, 
     assert window.works_panel.tab == WorksPanel.PUBLISH
     published = window.works_panel.selected_version()
     assert published["kind"] == "publish_version" and published["number"] == 1
-    # The fix changed the scene, so it was saved as v003 and published from (TM5-106).
-    assert "saved the scene as v003 to publish from" in " ".join(publish_window.result["details"])
+    # The scene had changes, so it was saved over v002 and published from (decision 0017).
+    assert "saved the scene over v002 to publish from" in " ".join(publish_window.result["details"])
     shown = [label.text() for label in window.details.findChildren(QLabel)]
-    assert any(t.endswith("from work v003") for t in shown)
+    assert any(t.endswith("from work v002") for t in shown)
     assert "Forbidden Nodes" in shown and "Turtle Nodes" in shown
     assert any(t.startswith("ignored: Turtle is stripped") for t in shown)
 
@@ -371,7 +371,10 @@ def test_open_a_publish_read_only(maya_window, dialogs, qtbot):
     qtbot.waitUntil(lambda: "read-only" in window.dcc_bar.scene.text(), timeout=10000)
     assert window.dcc_bar.scene.text() == "read-only anim_Layout_main publish v001"
     assert "Saving is refused" in window.dcc_bar.detail.text()
-    assert not window.dcc_bar.increment.isEnabled()
+    # Arda (13 Dec 2026): New Version of a read-only publish is the next version of
+    # its work, as everywhere.
+    assert window.dcc_bar.increment.isEnabled()
+    assert "next work version of its work" in window.dcc_bar.increment.toolTip()
 
 
 def test_import_a_work_version_after_the_warning(maya_window, dialogs, qtbot):

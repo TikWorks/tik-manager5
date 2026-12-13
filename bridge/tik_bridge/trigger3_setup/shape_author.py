@@ -153,11 +153,13 @@ class TikManagerStore:
         return _path_of(active, made) if made else ""
 
     def new_version(self, path: str, save) -> str:
-        """The next version of the working file's work, written by ``save(path)``."""
+        """The next version of the working file's work, written by ``save(path)``; a
+        working file opened from a publish starts the next version of the work it was
+        published from."""
         active = _vcs()
         found = self._found(path)
-        if found is None or found.kind != "work":
-            raise ValueError("the working file is no Tik Manager work version")
+        if found is None or found.kind not in ("work", "publish"):
+            raise ValueError("the working file is no Tik Manager work or publish version")
         made = active.new_document_version(_parse(found.ref), save)
         return _path_of(active, made) if made else ""
 
