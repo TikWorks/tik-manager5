@@ -64,13 +64,13 @@ DATA_DCC = "trigger3"
 #: A publish version's element when a reference names no role.
 SNAPSHOT_ROLE = "snapshot"
 _NEW = "New version from Trigger"
-#: Tik Manager's shelf icons, shared with the Maya setup.
+#: Tik Manager's shelf icons (TM4's official ones), shared with the Maya setup. Save New
+#: Work has none of its own, as in TM4: the TIK logo already marks the row it sits on.
 _ICONS_DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "maya_setup", "icons"
 )
 _VERB_ICONS = {
     "provider": "tik_hub.png",
-    "new_work": "tik_hub.png",
     "new_version": "tik_new_version.png",
     "publish": "tik_publish.png",
 }
@@ -135,8 +135,13 @@ class _CopiedFrom:
 
     def save(self, path: str) -> None:
         if os.path.isdir(self.source):
-            shutil.rmtree(path, ignore_errors=True)
-            shutil.copytree(self.source, path)
+            from tik_manager5.engine.protect import remove_tree
+
+            if os.path.isdir(path):
+                remove_tree(path)  # it may be a copy of a read-only package
+            # copyfile, not copy2: a publish package is read-only (protect.py), and a
+            # work version made from it is for Capture to write
+            shutil.copytree(self.source, path, copy_function=shutil.copyfile)
         else:
             shutil.copyfile(self.source, path)
 
@@ -180,8 +185,8 @@ def provider_class():
         scheme = SCHEME
 
         def verb_icon(self, verb: str):
-            """Tik Manager's own shelf icons (the Maya setup's): T5 for the provider,
-            New Version and Publish for those verbs, T5 for Save New Work."""
+            """Tik Manager's own shelf icons (the Maya setup's, TM4's official ones): the
+            TIK logo for the provider, New Version and Publish for those verbs."""
             from pathlib import Path
 
             name = _VERB_ICONS.get(verb)

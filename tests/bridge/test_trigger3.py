@@ -21,6 +21,7 @@ from tik_bridge.session import Session
 from tik_bridge.trigger3_setup import provider, publish
 from tik_manager5.core.dccs import spec_for
 from tik_manager5.engine.pick import pick_candidates
+from tik_manager5.engine.protect import unprotect
 from tik_manager5.integrations import Host, detect
 from tik_manager5.integrations.install import install, is_installed, trigger3_dir, uninstall
 from tik_manager5.plugins import (
@@ -598,6 +599,7 @@ def test_tik_publish_publishes_the_data_first(trigger, project, registry):
     # Open as Built pins every reference back to what the rig read.
     bundle = root / [e["path"] for e in rig_version.body["elements"] if e["role"] == "source"][0]
     tr = sorted(bundle.glob("*.tr"))[0]
+    unprotect(tr)  # the package is read-only (protect.py); Windows refuses the write
     tr.write_text(json.dumps({"guides": [], "document": publish_set.document}))
     vcs.resolve(parse(face)).path.write_bytes(b"face v2")
     face_v2 = vcs.new_data_version(parse(face_live))
