@@ -16,6 +16,11 @@ and exits 0 (1, printing nothing, when cancelled). :func:`pick` runs it and retu
 dictionary, or None. The candidates come from the engine (``tik_manager5.engine.pick``,
 the sidecar's ``pick.candidates``), so every resolved path is the engine's.
 
+Inside a DCC whose Python runs the hub (3.11+ with PySide6: Maya 2025 and later) both
+dialogs open in the DCC's own process instead (:func:`in_dcc`,
+``tik_manager5_hub.in_dcc``): no second Python and Qt to start, and the project stays
+open between dialogs. Older DCC Pythons start the hub as above.
+
 Python 3.9 syntax.
 """
 
@@ -24,12 +29,20 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
-from tik_bridge.session import HUB_ENV, find_hub_command, hub_environment, split_command
+from tik_bridge.session import (
+    HUB_ENV,
+    _can_run_hub,
+    find_hub_command,
+    hub_environment,
+    split_command,
+)
 
 __all__ = [
     "ask_new_work",
+    "in_dcc",
     "new_work_arguments",
     "pick",
     "pick_arguments",
@@ -75,11 +88,41 @@ def _run(args: List[str], env: dict) -> subprocess.CompletedProcess:  # pragma: 
     return subprocess.run(args, env=env, capture_output=True, text=True)
 
 
+def in_dcc():
+    """``tik_manager5_hub.in_dcc`` when this process can show the hub's dialogs itself
+    (a DCC whose Python runs the hub, with its Qt application up, and the hub beside
+    this bridge), else None: then the dialogs start ``tik-hub``. ``TIK_HUB_COMMAND``
+    set, or ``TIK_HUB_IN_PROCESS=0``, always starts it."""
+    if os.environ.get(HUB_ENV) or os.environ.get("TIK_HUB_IN_PROCESS") == "0":
+        return None
+    if not _can_run_hub():
+        return None
+    try:
+        from PySide6.QtWidgets import QApplication
+    except ImportError:
+        return None
+    if QApplication.instance() is None:
+        return None
+    home = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    hub = os.path.join(home, "hub")
+    if not os.path.isdir(os.path.join(hub, "tik_manager5_hub")):
+        return None
+    if hub not in sys.path:
+        sys.path.append(hub)
+    try:
+        from tik_manager5_hub import in_dcc as found
+    except ImportError:
+        return None
+    return found
+
+
 def _hub(
     args: List[str], hub_command: Optional[List[str]], runner: Optional[Runner], doing: str
 ) -> Optional[str]:
     """Run the hub with ``args`` and wait: its standard output, or None (cancelled, or
-    no hub here)."""
+    no hub here). A hub that failed (a non-zero exit with something on its standard
+    error) raises RuntimeError with what it said, so the failure is never mistaken for
+    a cancel."""
     command = hub_command
     if command is None:
         override = os.environ.get(HUB_ENV)
@@ -94,6 +137,9 @@ def _hub(
     env.pop("TIK_FOCUS_ID", None)
     done = (runner or _run)(list(command) + args, env)
     if done.returncode != 0:
+        said = [line for line in (done.stderr or "").splitlines() if line.strip()]
+        if said:
+            raise RuntimeError("the Tik Manager hub failed: %s" % said[-1].strip())
         return None
     return done.stdout
 
@@ -108,6 +154,9 @@ def pick(
 ) -> Optional[Dict[str, Any]]:
     """Show the hub's picker on ``project_root`` and wait; the picked version, or None
     (cancelled, or no hub here). ``published_only`` offers published versions only."""
+    local = in_dcc() if hub_command is None and runner is None and project_root else None
+    if local is not None:
+        return local.pick(str(project_root), kind, list(extensions), published_only)
     args = pick_arguments(project_root, kind, extensions, published_only)
     output = _hub(args, hub_command, runner, "pick a version with")
     return None if output is None else read_choice(output)
@@ -150,6 +199,9 @@ def ask_new_work(
     ``name`` suggested (``tik-hub --new-work``): where the artist chose and the name and
     notes, or None (cancelled, or no hub here). It writes nothing, and it never makes a
     category: it offers the project's own."""
+    local = in_dcc() if hub_command is None and runner is None else None
+    if local is not None:
+        return local.ask_new_work(str(project_root), dcc, category_id, name)
     args = new_work_arguments(project_root, dcc, category_id, name)
     output = _hub(args, hub_command, runner, "save a new work with")
     return None if output is None else read_new_work(output)

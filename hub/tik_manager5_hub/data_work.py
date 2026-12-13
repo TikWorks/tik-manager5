@@ -33,8 +33,8 @@ __all__ = ["DataWorkDialogs", "run_new_work"]
 class DataWorkDialogs(QWidget, DccActions):
     """The never-shown parent of the dialog: holds the api and the project's tree."""
 
-    def __init__(self, api: HubApi, nodes: list[dict[str, Any]]):
-        super().__init__()
+    def __init__(self, api: HubApi, nodes: list[dict[str, Any]], parent: QWidget | None = None):
+        super().__init__(parent)
         self.api = api
         self.nodes = nodes
         self._by_id = {n["id"]: n for n in nodes}

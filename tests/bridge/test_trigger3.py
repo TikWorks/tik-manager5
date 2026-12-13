@@ -735,6 +735,14 @@ def test_pick_runs_the_hub(monkeypatch, capsys):
     assert "could not find the Tik Manager hub" in capsys.readouterr().out
 
 
+def test_the_provider_shows_tik_manager_s_icons(trigger):
+    vcs = provider.register()()
+    assert vcs.icon_path().name == "tik_hub.png" and vcs.icon_path().is_file()
+    assert vcs.verb_icon("new_version").name == "tik_new_version.png"
+    assert vcs.verb_icon("publish").name == "tik_publish.png"
+    assert vcs.verb_icon("something else") is None
+
+
 def test_ask_new_work_runs_the_hub_s_save_new_work(monkeypatch):
     calls = []
     answer = {"category_id": "cat", "name": "body", "notes": "n"}
@@ -772,3 +780,9 @@ def test_ask_new_work_runs_the_hub_s_save_new_work(monkeypatch):
     assert (
         picker.ask_new_work("/proj", "trigger3", "cat", runner=cancelled, hub_command=["h"]) is None
     )
+
+    def failed(args, env):
+        return subprocess.CompletedProcess(args, 1, "", "Traceback...\nKeyError: 'nodes'\n")
+
+    with pytest.raises(RuntimeError, match="hub failed: KeyError: 'nodes'"):
+        picker.ask_new_work("/proj", "trigger3", "cat", runner=failed, hub_command=["h"])

@@ -64,6 +64,16 @@ DATA_DCC = "trigger3"
 #: A publish version's element when a reference names no role.
 SNAPSHOT_ROLE = "snapshot"
 _NEW = "New version from Trigger"
+#: Tik Manager's shelf icons, shared with the Maya setup.
+_ICONS_DIR = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "maya_setup", "icons"
+)
+_VERB_ICONS = {
+    "provider": "tik_hub.png",
+    "new_work": "tik_hub.png",
+    "new_version": "tik_new_version.png",
+    "publish": "tik_publish.png",
+}
 _ENGINES: Dict[str, object] = {}
 
 
@@ -168,6 +178,20 @@ def provider_class():
         label = "Tik Manager"
         icon = "tik_manager"
         scheme = SCHEME
+
+        def verb_icon(self, verb: str):
+            """Tik Manager's own shelf icons (the Maya setup's): T5 for the provider,
+            New Version and Publish for those verbs, T5 for Save New Work."""
+            from pathlib import Path
+
+            name = _VERB_ICONS.get(verb)
+            if not name:
+                return None
+            path = Path(_ICONS_DIR) / name
+            return path if path.is_file() else None
+
+        def icon_path(self):
+            return self.verb_icon("provider")
 
         def available(self) -> bool:
             try:

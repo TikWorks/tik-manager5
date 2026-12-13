@@ -100,3 +100,32 @@ def test_app_new_work_prints_the_choice(qtbot, project, settings, monkeypatch, c
     assert app.new_work(None, "trigger3", "", "", settings) == 1  # no project
     args = app.parse_args(["--new-work", "trigger3", "--category", "c", "--name", "n", "/p"])
     assert (args.new_work, args.category, args.name, args.project) == ("trigger3", "c", "n", "/p")
+
+
+def test_in_a_dcc_the_dialogs_open_in_its_own_process(qtbot, project, monkeypatch):
+    from tik_bridge import picker
+    from tik_manager5_hub import in_dcc
+    from tik_manager5_hub.views.picker_dialog import PickerDialog
+
+    root, info = project
+    monkeypatch.delenv("TIK_HUB_COMMAND", raising=False)
+    monkeypatch.delenv("TIK_HUB_IN_PROCESS", raising=False)
+    monkeypatch.setattr(in_dcc, "_APIS", {})
+    assert picker.in_dcc() is in_dcc  # a Qt application is up and the hub is beside
+    styled = []
+    _answering(monkeypatch, styled)
+    chosen = picker.ask_new_work(str(root), "trigger3", info["anim_category_id"], "body")
+    assert chosen["category_id"] == info["anim_category_id"] and chosen["name"] == "body"
+
+    def choose(dialog):
+        assert dialog.styleSheet() == "" and dialog.parentWidget().styleSheet()  # the hub's look
+        dialog.select_work(info["anim_work_id"])
+        dialog._use()
+        return 1
+
+    monkeypatch.setattr(PickerDialog, "exec", choose)
+    found = picker.pick(str(root), "cache", [".abc"])
+    assert found["path"].endswith("anim.abc")
+    assert list(in_dcc._APIS) == [str(root)]  # one engine, kept for the next dialog
+    monkeypatch.setenv("TIK_HUB_IN_PROCESS", "0")
+    assert picker.in_dcc() is None

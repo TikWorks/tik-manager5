@@ -1,0 +1,98 @@
+"""The hub's small dialogs inside a DCC's own Qt, without starting a hub process.
+
+A DCC whose Python can run the hub (3.11+ with PySide6: Maya 2025 and later) shows the
+version picker and Save New Work for a file the DCC writes itself (Trigger's data) right
+in its own process: no new Python, no second Qt, no project opened from cold each time.
+The engine runs in process too (``api.local_api``), one per project, kept, so the second
+dialog on a project opens at once.
+
+The dialogs look like the hub's (``theme.apply_theme_to``), parented to the DCC's main
+window; the DCC keeps its own look. ``tik_bridge.picker`` uses this when it can and
+starts ``tik-hub --pick`` / ``--new-work`` otherwise (an older DCC Python).
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from PySide6.QtWidgets import QApplication, QDialog, QWidget
+
+from tik_manager5_hub.api import HubApi, local_api
+from tik_manager5_hub.data_work import DataWorkDialogs
+from tik_manager5_hub.settings import HubSettings
+from tik_manager5_hub.theme import apply_theme_to
+from tik_manager5_hub.views.picker_dialog import PickerDialog
+
+__all__ = ["ask_new_work", "main_window", "pick"]
+
+#: One in-process engine per project root, kept open.
+_APIS: dict[str, HubApi] = {}
+
+
+def _api(root: str) -> HubApi:
+    api = _APIS.get(root)
+    if api is None:
+        api = local_api()
+        api.hello()
+        api.open_project(root)
+        _APIS[root] = api
+    return api
+
+
+def main_window() -> QWidget | None:
+    """The DCC's main window: the widget named ``MayaWindow``, else the active window,
+    else the first visible top-level window."""
+    app = QApplication.instance()
+    if app is None:
+        return None
+    tops = [w for w in app.topLevelWidgets() if isinstance(w, QWidget)]
+    for widget in tops:
+        if widget.objectName() == "MayaWindow":
+            return widget
+    return app.activeWindow() or next((w for w in tops if w.isVisible()), None)
+
+
+def _host(parent: QWidget | None) -> QWidget:
+    """A hidden widget under the DCC's window that carries the hub's look to the dialogs
+    it parents."""
+    host = QWidget(parent if parent is not None else main_window())
+    host.hide()
+    apply_theme_to(host, HubSettings.load().theme)
+    return host
+
+
+def ask_new_work(
+    root: str, dcc: str, category_id: str, name: str = "", parent: QWidget | None = None
+) -> dict[str, Any] | None:
+    """Save New Work for a ``dcc`` file (``data_work``), in this process: where the
+    artist chose and the name and notes, or None when cancelled."""
+    api = _api(root)
+    host = _host(parent)
+    try:
+        nodes = api.call("project.tree")["nodes"]
+        dialogs = DataWorkDialogs(api, nodes, parent=host)
+        return dialogs.save_new_work(category_id, dcc, name)
+    finally:
+        host.deleteLater()
+
+
+def pick(
+    root: str,
+    kind: str = "",
+    extensions=(),
+    published_only: bool = False,
+    parent: QWidget | None = None,
+) -> dict[str, Any] | None:
+    """The version picker on ``root``, in this process: the chosen version (as
+    ``tik-hub --pick`` prints it), or None when cancelled."""
+    api = _api(root)
+    host = _host(parent)
+    try:
+        dialog = PickerDialog(
+            api, kind, list(extensions), parent=host, published_only=published_only
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted and not dialog.chosen:
+            return None
+        return dialog.chosen
+    finally:
+        host.deleteLater()
