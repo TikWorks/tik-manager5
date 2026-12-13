@@ -47,6 +47,10 @@ PLUGINS = {
     "tik_manager": "tik_bridge.trigger3_setup.provider",
     "tik_publish": "tik_bridge.trigger3_setup.publish",
 }
+#: Shape Author's plugin (its working files and packs in Tik Manager), in its own
+#: folder: Shape Author imports every ``<name>/<name>.py`` under
+#: ``TIK_SHAPE_AUTHOR_PLUGIN_PATH``.
+SHAPE_AUTHOR_PLUGINS = {"tik_manager": "tik_bridge.trigger3_setup.shape_author"}
 #: The Maya module that puts the plugins on ``TRIGGER_PLUGIN_PATH``.
 MAYA_MODULE = "tik_trigger3"
 MAYA_MODULE_VERSION = "5.0.0"
@@ -55,6 +59,19 @@ MAYA_MODULE_VERSION = "5.0.0"
 def plugin_folder(folder: str) -> str:
     """The folder to put on ``TRIGGER_PLUGIN_PATH``."""
     return os.path.join(folder, "plugins")
+
+
+def shape_author_folder(folder: str) -> str:
+    """The folder to put on ``TIK_SHAPE_AUTHOR_PLUGIN_PATH``."""
+    return os.path.join(folder, "shape_author_plugins")
+
+
+def _written_plugins(folder: str):
+    """``(plugin folder, name, module)`` of every plugin :func:`install` writes."""
+    for name, module in PLUGINS.items():
+        yield plugin_folder(folder), name, module
+    for name, module in SHAPE_AUTHOR_PLUGINS.items():
+        yield shape_author_folder(folder), name, module
 
 
 def plugin_text(module: str, bridge_path: str, engine_path: Optional[str] = None) -> str:
@@ -80,10 +97,11 @@ def plugin_text(module: str, bridge_path: str, engine_path: Optional[str] = None
 def install(
     folder: str, bridge_path: Optional[str] = None, engine_path: Optional[str] = None
 ) -> List[str]:
-    """Write both plugins under ``folder/plugins``; return the paths written."""
+    """Write Trigger's plugins under ``folder/plugins`` and Shape Author's under
+    ``folder/shape_author_plugins``; return the paths written."""
     written = []
-    for name, module in PLUGINS.items():
-        target = os.path.join(plugin_folder(folder), name)
+    for root, name, module in _written_plugins(folder):
+        target = os.path.join(root, name)
         os.makedirs(target, exist_ok=True)
         path = os.path.join(target, name + ".py")
         with open(path, "w", encoding="utf-8") as handle:
@@ -95,8 +113,8 @@ def install(
 def uninstall(folder: str) -> List[str]:
     """Remove the plugins :func:`install` wrote (never one of that name it did not write)."""
     removed = []
-    for name in PLUGINS:
-        target = os.path.join(plugin_folder(folder), name)
+    for root, name, _module in _written_plugins(folder):
+        target = os.path.join(root, name)
         path = os.path.join(target, name + ".py")
         try:
             with open(path, encoding="utf-8") as handle:
@@ -115,6 +133,7 @@ def maya_module_text(folder: str) -> str:
     lines = [
         "+ %s %s %s" % (MAYA_MODULE, MAYA_MODULE_VERSION, folder),
         "TRIGGER_PLUGIN_PATH+=%s" % plugin_folder(folder),
+        "TIK_SHAPE_AUTHOR_PLUGIN_PATH+=%s" % shape_author_folder(folder),
     ]
     return "\n".join(line.replace("\\", "/") for line in lines) + "\n"
 

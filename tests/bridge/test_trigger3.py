@@ -681,19 +681,22 @@ def test_tik_publish_stops_before_publishing_anything(trigger, project):
 # -- the installer ------------------------------------------------------------------------------
 
 
-def test_install_writes_the_two_plugins(tmp_path):
+def test_install_writes_the_trigger_and_shape_author_plugins(tmp_path):
     written = trigger3_setup.install(str(tmp_path), str(BRIDGE), "/engine")
     assert [Path(p).relative_to(tmp_path).as_posix() for p in written] == [
         "plugins/tik_manager/tik_manager.py",
         "plugins/tik_publish/tik_publish.py",
+        "shape_author_plugins/tik_manager/tik_manager.py",
     ]
+    shapes = Path(written[2]).read_text()
+    assert "from tik_bridge.trigger3_setup.shape_author import register" in shapes
     text = Path(written[0]).read_text()
     ast.parse(text, feature_version=(3, 9))
     assert "from tik_bridge.trigger3_setup.provider import register" in text
     assert "'/engine'" in text
     assert trigger3_setup.plugin_folder(str(tmp_path)) == str(tmp_path / "plugins")
     removed = trigger3_setup.uninstall(str(tmp_path))
-    assert len(removed) == 2 and not (tmp_path / "plugins" / "tik_manager").exists()
+    assert len(removed) == 3 and not (tmp_path / "plugins" / "tik_manager").exists()
     mine = tmp_path / "plugins" / "tik_manager" / "tik_manager.py"
     mine.parent.mkdir(parents=True)
     mine.write_text("# someone else's\n")
@@ -714,6 +717,7 @@ def test_install_trigger_when_named(tmp_path):
     assert module.read_text().splitlines() == [
         f"+ tik_trigger3 5.0.0 {folder.as_posix()}",
         f"TRIGGER_PLUGIN_PATH+={(folder / 'plugins').as_posix()}",
+        f"TIK_SHAPE_AUTHOR_PLUGIN_PATH+={(folder / 'shape_author_plugins').as_posix()}",
     ]
     fake = types.SimpleNamespace(dcc="trigger3", pref_version="")
     assert is_installed(host, fake)
@@ -729,6 +733,7 @@ def test_the_maya_module_is_removed_only_when_ours(tmp_path):
     written = trigger3_setup.install_maya_module(str(tmp_path / "modules"), "C:\\Tik\\trigger3")
     assert Path(written).read_text() == (
         "+ tik_trigger3 5.0.0 C:/Tik/trigger3\nTRIGGER_PLUGIN_PATH+=C:/Tik/trigger3/plugins\n"
+        "TIK_SHAPE_AUTHOR_PLUGIN_PATH+=C:/Tik/trigger3/shape_author_plugins\n"
     )
 
 
@@ -873,3 +878,32 @@ def test_a_new_stream_starts_at_the_scene_s_work_without_a_session(trigger, proj
     monkeypatch.setattr(provider, "scene_path", lambda: saved)  # the rig's scene
     made = vcs.new_work("face_scheme", "face")
     assert made and trigger.new_work_asked[-1] == ("trigger3", scene.category_id, "face")
+
+
+def test_shape_author_keeps_its_working_file_and_pack_in_tik_manager(trigger, project, monkeypatch):
+    from tik_bridge.trigger3_setup import shape_author
+
+    vcs = provider.register()()
+    monkeypatch.setattr(shape_author, "_vcs", lambda: vcs)
+    _started(trigger, project)
+    store = shape_author.TikManagerStore()
+    first = store.new_work("elf")
+    assert trigger.new_work_asked[-1][1:] == (project["category"].id, "elf")
+    assert store.manages(first) == "work"
+    Path(first).write_text("#usda 1.0")
+    second = store.new_version(first)
+    assert second != first and store.manages(second) == "work"
+    Path(second).write_text("#usda 1.0")
+    assert store.publish(second, "first").startswith("published ")
+    assert store.manages(second) == "frozen"
+    assert store.manages(str(project["root"] / "by_hand.usda")) == "project"
+
+    destination = shape_author.TikManagerDestination()
+    request = types.SimpleNamespace(name="elf_pack", neutral="head", mesh="head_geo")
+    pack = destination.paths(request)["usd"]
+    Path(pack).write_text("#usda 1.0")
+    destination.written({"usd": pack})
+    assert vcs.manages(pack).frozen  # published as it was written
+    again = destination.paths(request)["usd"]
+    assert again != pack  # the same pack's next version, no second work
+    assert len(trigger.new_work_asked) == 2
