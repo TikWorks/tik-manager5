@@ -6,12 +6,14 @@ with no scene-acting buttons at all: a caller (Trigger's file fields, a DCC tool
 what it takes (a kind for the title, the file extensions, published only) and gets the
 chosen version back.
 
-The studio browser layout: the project and its tree on the left (subprojects, tasks,
-categories, works; **Everything below** under it, as in the main window), the chosen
-work's versions in the middle (its publish's LIVE and PROMOTED, the publish version
-elements, then work versions, newest first, as the engine resolves them,
-``pick.candidates``), the chosen version's details on the right. Every pane and column
-resizes, the columns sort, and both are remembered (``layout_store``). A caller may name
+The main window's layout (Arda, 13 Dec 2026): the project and its tree on the left
+(subprojects, tasks and categories; **Everything below** under it), and on the right the
+works the selection shows (drawn as the main window draws them, ``work_list``) above the
+chosen work's versions (its publish's LIVE and PROMOTED, the publish version elements and
+a bundle's pieces, then work versions, newest first, as the engine resolves them,
+``pick.candidates``), then the chosen version's details. Only works with a version the
+field can take are listed. Every pane and column resizes, the columns sort, and both are
+remembered (``layout_store``). A caller may name
 the version it holds now (``current``): the picker starts on it and marks it *in field*.
 Another project than the caller's may be picked from, under a warning. **Use** returns
 the version: its id, kind, number, role, absolute path, the work and publish it belongs
@@ -37,6 +39,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QListWidgetItem,
     QPushButton,
     QSizePolicy,
     QSplitter,
@@ -49,19 +52,24 @@ from PySide6.QtWidgets import (
 
 from tik_manager5_hub import theme
 from tik_manager5_hub.api import HubApi, HubError
+from tik_manager5_hub.browse import categories_for
+from tik_manager5_hub.dccs import normalise_dcc
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.display import author_name, human_size, local_time
 from tik_manager5_hub.views.node_icons import node_icon
+from tik_manager5_hub.views.works_panel import ITEM_ROLE, work_list, work_tip
 
 __all__ = ["PickerDialog", "layout_store", "tree_rows"]
 
 NODE_ROLE = Qt.ItemDataRole.UserRole + 1
 #: What a version column sorts by (the engine's order, bytes, the ISO time).
 SORT_ROLE = Qt.ItemDataRole.UserRole + 2
-_KINDS = ("project", "subproject", "task", "category", "work")
-#: The versions' columns; Work shows only when Everything below lists several works.
-COLUMNS = ("Version", "Element", "File", "Size", "By", "When", "Work")
-_WORK_COLUMN = COLUMNS.index("Work")
+#: The structure's kinds: the picker's tree (its works are the list beside it).
+STRUCTURE = ("project", "subproject", "task", "category")
+#: The structure down to works (Quick Save's tree, where a work is a place to save).
+WITH_WORKS = (*STRUCTURE, "work")
+#: The versions' columns (one work's: the works list says which).
+COLUMNS = ("Version", "Element", "File", "Size", "By", "When")
 #: The kind filters over the versions: (label, candidate kinds).
 FILTERS = (
     ("LIVE / PROMOTED", ("publish",)),
@@ -70,11 +78,15 @@ FILTERS = (
 )
 
 
-def tree_rows(nodes: list[dict[str, Any]]) -> dict[str | None, list[dict[str, Any]]]:
-    """``{parent id: [child nodes, by label]}`` of the live structure, project down to works."""
+def tree_rows(
+    nodes: list[dict[str, Any]], kinds: tuple[str, ...] = WITH_WORKS
+) -> dict[str | None, list[dict[str, Any]]]:
+    """``{parent id: [child nodes, by label]}`` of the live structure, of ``kinds``
+    (project down to works by default; the picker's tree stops at categories, its works
+    are listed beside the tree as in the main window)."""
     by_parent: dict[str | None, list[dict[str, Any]]] = {}
     for node in nodes:
-        if node.get("kind") in _KINDS and not node.get("deleted"):
+        if node.get("kind") in kinds and not node.get("deleted"):
             by_parent.setdefault(node.get("parent_id"), []).append(node)
     for children in by_parent.values():
         children.sort(key=lambda node: str(node.get("label") or "").lower())
@@ -212,16 +224,25 @@ class PickerDialog(QDialog):
         self.split.setObjectName("picker:split")
         self.split.setChildrenCollapsible(False)
         self.split.addWidget(self._build_tree_pane())
-        self.split.addWidget(self._build_versions_pane())
+        # Works above their versions, as the main window's middle pane.
+        self.right = QSplitter(Qt.Orientation.Vertical, self.split)
+        self.right.setObjectName("picker:right")
+        self.right.setChildrenCollapsible(False)
+        self.right.addWidget(self._build_works_pane())
+        self.right.addWidget(self._build_versions_pane())
+        self.right.setStretchFactor(0, 0)
+        self.right.setStretchFactor(1, 1)
+        self.right.setSizes([220, 380])
+        self.split.addWidget(self.right)
         self.split.addWidget(self._build_details_pane())
         self.split.setStretchFactor(0, 0)
         self.split.setStretchFactor(1, 1)
         self.split.setStretchFactor(2, 0)
-        self.split.setSizes([340, 620, 280])
+        self.split.setSizes([300, 660, 280])
         layout.addWidget(self.split, 1)
 
         bottom = QHBoxLayout()
-        self.path_label = QLabel("Pick a work, then one of its versions.", self)
+        self.path_label = QLabel("Pick a category, a work, then one of its versions.", self)
         self.path_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         # A long path never widens the dialog: it is elided at the front (the file name
         # stays readable) and the tooltip shows it whole.
@@ -244,6 +265,8 @@ class PickerDialog(QDialog):
         self._load_tree()
         if self.current and self.current.get("work_id"):
             self.select_work(str(self.current["work_id"]))
+        else:
+            self._preselect()
 
     # -- building --------------------------------------------------------------------------
 
@@ -272,7 +295,7 @@ class PickerDialog(QDialog):
         row.addWidget(self.reload_button)
         column.addLayout(row)
         self.filter = QLineEdit(pane)
-        self.filter.setPlaceholderText("Filter works, tasks and folders")
+        self.filter.setPlaceholderText("Filter subprojects, tasks and categories")
         self.filter.setClearButtonEnabled(True)
         self.filter.textChanged.connect(self._apply_filter)
         column.addWidget(self.filter)
@@ -283,35 +306,52 @@ class PickerDialog(QDialog):
         self.tree.setUniformRowHeights(True)
         self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self.tree.header().setStretchLastSection(False)
-        # Reading a work's versions stats each one's files, so moving across works only
-        # reads the work the artist stops on.
+        # Reading a selection's versions stats each one's files, so moving across the
+        # tree only reads the node the artist stops on.
         self._show_timer = QTimer(self)
         self._show_timer.setSingleShot(True)
         self._show_timer.setInterval(200)
-        self._show_timer.timeout.connect(self._show_work)
-        self.tree.currentItemChanged.connect(lambda _now, _before: self._work_changed())
+        self._show_timer.timeout.connect(self._show_node)
+        self.tree.currentItemChanged.connect(lambda _now, _before: self._node_changed())
         column.addWidget(self.tree, 1)
         # At the bottom of the tree, as in the main window.
         self.everything_below = QCheckBox("Everything below", pane)
         self.everything_below.setToolTip(
-            "A selected subproject, task or category lists the versions of every work "
-            "under it, not only a work's own (TM4's Get Tasks Recursively)."
+            "A selected subproject lists the works of every task under it, not only of "
+            "its own tasks (TM4's Get Tasks Recursively)."
         )
-        self.everything_below.toggled.connect(lambda _on: self._work_changed())
+        self.everything_below.toggled.connect(lambda _on: self._node_changed())
         column.addWidget(self.everything_below)
+        return pane
+
+    def _build_works_pane(self) -> QWidget:
+        pane = QWidget(self)
+        column = QVBoxLayout(pane)
+        column.setContentsMargins(0, 0, 0, 0)
+        self.breadcrumb = QLabel("", pane)
+        set_role(self.breadcrumb, "muted")
+        column.addWidget(self.breadcrumb)
+        self.node_title = QLabel("", pane)
+        set_role(self.node_title, "title")
+        column.addWidget(self.node_title)
+        self.works_title = QLabel("Works", pane)
+        set_role(self.works_title, "section")
+        column.addWidget(self.works_title)
+        self.works = work_list(pane)
+        self.works.setObjectName("picker:works")
+        self.works.currentItemChanged.connect(lambda _now, _before: self._show_work())
+        column.addWidget(self.works, 1)
         return pane
 
     def _build_versions_pane(self) -> QWidget:
         pane = QWidget(self)
         column = QVBoxLayout(pane)
         column.setContentsMargins(0, 0, 0, 0)
-        self.work_title = QLabel("", pane)
-        set_role(self.work_title, "title")
+        self.work_title = QLabel("Versions", pane)
+        set_role(self.work_title, "section")
         column.addWidget(self.work_title)
         row = QHBoxLayout()
-        self.breadcrumb = QLabel("", pane)
-        set_role(self.breadcrumb, "muted")
-        row.addWidget(self.breadcrumb, 1)
+        row.addStretch(1)
         self.filter_buttons: dict[str, QPushButton] = {}
         for label, kinds in FILTERS:
             if self.published_only and "work_version" in kinds:
@@ -338,10 +378,8 @@ class PickerDialog(QDialog):
         header.setStretchLastSection(False)
         for index in range(len(COLUMNS)):
             header.setSectionResizeMode(index, QHeaderView.ResizeMode.Interactive)
-        for index, width in enumerate((150, 80, 130, 70, 70, 100, 150)):
+        for index, width in enumerate((150, 110, 150, 70, 70, 110)):
             header.resizeSection(index, width)
-        header.moveSection(header.visualIndex(_WORK_COLUMN), 0)  # which work, first
-        self.versions.setColumnHidden(_WORK_COLUMN, True)
         self.versions.setSortingEnabled(True)
         self.versions.sortByColumn(0, Qt.SortOrder.AscendingOrder)
         self.versions.currentItemChanged.connect(lambda _now, _before: self._refresh())
@@ -401,18 +439,22 @@ class PickerDialog(QDialog):
 
     def _restore_layout(self) -> None:
         store = layout_store()
-        split = store.value("split")
-        if split is not None:
-            self.split.restoreState(split)
-        columns = store.value("columns")
-        if columns is not None:
-            self.versions.header().restoreState(columns)
-            self.versions.setColumnHidden(_WORK_COLUMN, True)
+        # The keys are the main-window layout's (its panes and columns differ from the
+        # earlier works-in-the-tree picker's, whose sizes would not fit).
+        for key, restore in (
+            ("panes/split", self.split.restoreState),
+            ("panes/right", self.right.restoreState),
+            ("panes/columns", self.versions.header().restoreState),
+        ):
+            value = store.value(key)
+            if value is not None:
+                restore(value)
 
     def _save_layout(self) -> None:
         store = layout_store()
-        store.setValue("split", self.split.saveState())
-        store.setValue("columns", self.versions.header().saveState())
+        store.setValue("panes/split", self.split.saveState())
+        store.setValue("panes/right", self.right.saveState())
+        store.setValue("panes/columns", self.versions.header().saveState())
         store.sync()
 
     # -- the project -----------------------------------------------------------------------
@@ -454,34 +496,39 @@ class PickerDialog(QDialog):
         self._load_tree()
 
     def _reload(self) -> None:
-        work = self._current_node()
+        work = self.selected_work()
+        node = self._current_node()
         self._load_tree()
         if work is not None:
             self.select_work(str(work.get("id")))
+        elif node is not None:
+            self._select_node(str(node.get("id")))
 
     # -- the tree --------------------------------------------------------------------------
 
     def _load_tree(self) -> None:
         self._show_timer.stop()
         self.versions.clear()
-        self.work_title.setText("")
+        self.works.clear()
+        self.node_title.setText("")
         self.breadcrumb.setText("")
         self.count_label.setText("")
         self.tree.clear()
+        self._nodes: dict[str, dict[str, Any]] = {}
+        self._candidates: dict[str, list[dict[str, Any]]] = {}
         self._refresh()
         try:
             nodes = self.api.call("project.tree")["nodes"]
         except HubError as exc:
             self._say(f"Could not read the project: {exc.message}", "danger")
             return
-        rows = tree_rows(nodes)
+        self._nodes = {str(node["id"]): node for node in nodes if not node.get("deleted")}
+        rows = tree_rows(nodes, STRUCTURE)
         ratio = self.tree.devicePixelRatioF()
 
         def add(parent_item, parent_id) -> None:
             for node in rows.get(parent_id, ()):
                 label = str(node.get("label") or node.get("name") or "")
-                if node["kind"] == "work" and node.get("latest_number"):
-                    label = f"{label}  (v{int(node['latest_number']):03d})"
                 item = QTreeWidgetItem([label])
                 item.setData(0, NODE_ROLE, node)
                 icon = node_icon(node, ratio)
@@ -524,12 +571,10 @@ class PickerDialog(QDialog):
 
     # -- the versions ----------------------------------------------------------------------
 
-    def select_work(self, work_id: str) -> bool:
-        """Select the work ``work_id`` in the tree (a caller's starting point)."""
-
+    def _find_item(self, node_id: str) -> QTreeWidgetItem | None:
         def find(item: QTreeWidgetItem):
             node = item.data(0, NODE_ROLE) or {}
-            if node.get("id") == work_id:
+            if node.get("id") == node_id:
                 return item
             for index in range(item.childCount()):
                 found = find(item.child(index))
@@ -540,73 +585,189 @@ class PickerDialog(QDialog):
         for index in range(self.tree.topLevelItemCount()):
             found = find(self.tree.topLevelItem(index))
             if found is not None:
-                self.tree.setCurrentItem(found)
-                self.tree.scrollToItem(found)
-                self._show_timer.stop()
-                self._show_work()
+                return found
+        return None
+
+    def _select_node(self, node_id: str) -> bool:
+        """Select ``node_id`` in the tree and list its works now."""
+        found = self._find_item(node_id)
+        if found is None:
+            return False
+        self.tree.setCurrentItem(found)
+        self.tree.scrollToItem(found)
+        self._show_node()
+        return True
+
+    def select_work(self, work_id: str) -> bool:
+        """Select the work ``work_id``: its category in the tree, then it in the works
+        list (a caller's starting point)."""
+        work = self._nodes.get(work_id)
+        if work is None or not self._select_node(str(work.get("parent_id") or "")):
+            return False
+        return self._select_in_works(work_id)
+
+    def _select_in_works(self, work_id: str) -> bool:
+        for index in range(self.works.count()):
+            item = self.works.item(index)
+            if (item.data(ITEM_ROLE) or {}).get("id") == work_id:
+                self.works.setCurrentItem(item)
                 return True
         return False
 
-    def _lists_below(self, node: dict[str, Any] | None) -> bool:
-        return bool(node) and node.get("kind") != "work" and self.everything_below.isChecked()
+    def _preselect(self) -> None:
+        """With nothing in the field, start on the project's first category, so the works
+        list shows something to pick from."""
 
-    def _work_changed(self) -> None:
-        node = self._current_node()
-        if not node or (node.get("kind") != "work" and not self._lists_below(node)):
-            self._show_work()  # nothing to read
-            return
-        # The previous work's versions go at once, so Use cannot return one of them.
+        def first(item: QTreeWidgetItem) -> QTreeWidgetItem | None:
+            if (item.data(0, NODE_ROLE) or {}).get("kind") == "category":
+                return item
+            for index in range(item.childCount()):
+                found = first(item.child(index))
+                if found is not None:
+                    return found
+            return None
+
+        for index in range(self.tree.topLevelItemCount()):
+            found = first(self.tree.topLevelItem(index))
+            if found is not None:
+                self._select_node(str((found.data(0, NODE_ROLE) or {}).get("id")))
+                return
+
+    def _node_changed(self) -> None:
+        # The previous selection's works and versions go at once, so Use cannot return
+        # one of them.
+        self.works.blockSignals(True)
+        self.works.clear()
+        self.works.blockSignals(False)
         self.versions.blockSignals(True)
         self.versions.clear()
         self.versions.blockSignals(False)
         self.use_button.setEnabled(False)
         self._path_text = ""
-        self._say("Reading versions...")
+        node = self._current_node()
+        if node:
+            self._say("Reading works...")
         self._show_timer.start()
 
-    def _works_below(self, item: QTreeWidgetItem) -> list[dict[str, Any]]:
-        found = []
-        for index in range(item.childCount()):
-            child = item.child(index)
-            node = child.data(0, NODE_ROLE) or {}
-            if node.get("kind") == "work":
-                found.append(node)
-            found.extend(self._works_below(child))
-        return found
+    def _works_of(self, node: dict[str, Any]) -> list[dict[str, Any]]:
+        """The works the selected node shows, as the main window chooses them: a
+        category's, a task's categories', a subproject's own tasks' (every task below
+        it with Everything below); as rows the works list draws."""
+        below = self.everything_below.isChecked()
+        categories = {c["id"]: c for c in categories_for(self._nodes, [node], below)}
+        several = len({c.get("parent_id") for c in categories.values()}) > 1
+        publishes = {
+            n.get("parent_id"): n for n in self._nodes.values() if n.get("kind") == "publish"
+        }
+        works = []
+        for work in self._nodes.values():
+            category = categories.get(work.get("parent_id"))
+            if work.get("kind") != "work" or category is None:
+                continue
+            label = self._where(category, node) if several else ""
+            if not several and node.get("kind") != "category":
+                label = str(category.get("label", ""))
+            works.append(
+                {
+                    **work,
+                    "dcc": normalise_dcc(work.get("type")) or work.get("type"),
+                    "category_label": label,
+                    "publish_id": (publishes.get(work["id"]) or {}).get("id"),
+                }
+            )
+        works.sort(key=lambda work: str(work.get("label") or "").casefold())
+        return works
 
-    def _show_work(self) -> None:
+    def _where(self, category: dict[str, Any], top: dict[str, Any]) -> str:
+        """``Hero / model / Model``: the names from under ``top`` down to ``category``, so
+        two works of one name under Everything below say which is which."""
+        names = []
+        here: dict[str, Any] | None = category
+        while here is not None and here.get("id") != top.get("id"):
+            names.append(str(here.get("label") or ""))
+            here = self._nodes.get(str(here.get("parent_id") or ""))
+        return " / ".join(reversed(names))
+
+    def _show_node(self) -> None:
+        """List the selected node's works that have a version the field can take."""
         self._show_timer.stop()
-        self.versions.clear()
         item = self.tree.currentItem()
         node = self._current_node()
-        self.work_title.setText(str((node or {}).get("label") or ""))
+        self.node_title.setText(str((node or {}).get("label") or ""))
         self.breadcrumb.setText(self._breadcrumb(item))
+        self.works.blockSignals(True)
+        self.works.clear()
+        self.works.blockSignals(False)
+        self.versions.clear()
+        self._listed = 0
         if not node:
+            self._show_titles(0, 0)
             self._refresh()
             return
-        if node.get("kind") == "work":
-            works = [node]
-        elif self._lists_below(node):
-            works = self._works_below(item)
-        else:
-            self._refresh()
-            return
-        self.versions.setColumnHidden(_WORK_COLUMN, node["kind"] == "work")
-        found: list[dict[str, Any]] = []
+        works = self._works_of(node)
+        offered = []
         for work in works:
+            candidates = self._candidates_of(work)
+            if candidates is None:
+                return  # said why
+            if candidates:
+                offered.append({**work, "version_count": len(candidates)})
+        self.works.blockSignals(True)
+        for work in offered:
+            row = QListWidgetItem()
+            row.setData(ITEM_ROLE, work)
+            row.setToolTip(work_tip(work))
+            self.works.addItem(row)
+        self.works.blockSignals(False)
+        self._listed = len(works)
+        self._show_titles(len(offered), len(works))
+        held = str((self.current or {}).get("work_id") or "")
+        if not (held and self._select_in_works(held)) and self.works.count():
+            self.works.setCurrentRow(0)
+        if not self.works.count():
+            self._show_work()
+
+    def _candidates_of(self, work: dict[str, Any]) -> list[dict[str, Any]] | None:
+        """What the picker offers of ``work`` (read once per tree load); None when the
+        project could not say (the bottom line says why)."""
+        work_id = str(work["id"])
+        if work_id not in self._candidates:
             try:
-                candidates = self.api.call(
+                found = self.api.call(
                     "pick.candidates",
-                    work_id=work["id"],
+                    work_id=work_id,
                     extensions=self.extensions,
                     published_only=self.published_only,
                     roles=self.roles,
                 )["candidates"]
             except HubError as exc:
                 self._say(f"Could not read the versions: {exc.message}", "danger")
-                return
+                return None
             label = str(work.get("label") or "")
-            found.extend({**candidate, "work_label": label} for candidate in candidates)
+            self._candidates[work_id] = [{**found_one, "work_label": label} for found_one in found]
+        return self._candidates[work_id]
+
+    def _show_titles(self, offered: int, total: int) -> None:
+        if total and offered != total:
+            self.works_title.setText(f"Works ({offered} of {total} have a fitting version)")
+        else:
+            self.works_title.setText(f"Works ({offered})" if total else "Works")
+
+    def selected_work(self) -> dict[str, Any] | None:
+        item = self.works.currentItem()
+        return item.data(ITEM_ROLE) if item is not None else None
+
+    def _show_work(self) -> None:
+        """The selected work's versions, from what was read for the works list."""
+        self.versions.clear()
+        work = self.selected_work()
+        self.work_title.setText(
+            f"Versions of {work.get('label')}" if work is not None else "Versions"
+        )
+        if work is None:
+            self._refresh()
+            return
+        found = self._candidates.get(str(work["id"])) or []
         self.versions.setSortingEnabled(False)
         pick = None
         for order, candidate in enumerate(found):
@@ -649,7 +810,6 @@ class PickerDialog(QDialog):
                 human_size(size) if size is not None else "",
                 author_name(str(candidate.get("created_by") or "")),
                 local_time(when),
-                str(candidate.get("work_label") or ""),
             ]
         )
         row.setData(0, NODE_ROLE, candidate)
@@ -715,23 +875,23 @@ class PickerDialog(QDialog):
         self._show_details(candidate)
         if candidate is not None:
             self._show_path(str(candidate["path"]))
-        elif self.versions.topLevelItemCount() == 0 and self.tree.currentItem() is not None:
+        elif self.works.count() == 0 and self.tree.currentItem() is not None:
             node = self._current_node() or {}
             takes = ", ".join(self.extensions) if self.extensions else "a file"
-            if node.get("kind") == "work":
+            label = node.get("label") or "this"
+            if getattr(self, "_listed", 0):
+                self.path_label.setText(f"No work in {label} has a version with {takes}.")
+            elif node.get("kind") in ("subproject", "project") and not (
+                self.everything_below.isChecked()
+            ):
                 self.path_label.setText(
-                    f"{node.get('label', 'This work')} has no version with {takes}."
-                )
-            elif self._lists_below(node):
-                self.path_label.setText(
-                    f"No work under {node.get('label')} has a version with {takes}."
+                    f"No tasks directly in {label}: tick Everything below to list the "
+                    "works of the tasks under it."
                 )
             else:
-                self.path_label.setText(
-                    "Pick a work, then one of its versions (or tick Everything below)."
-                )
+                self.path_label.setText(f"No works in {label}.")
         elif self.versions.topLevelItemCount() == 0:
-            self.path_label.setText("Pick a work, then one of its versions.")
+            self.path_label.setText("Pick a category, a work, then one of its versions.")
         else:
             self.path_label.setText("Pick one of the versions.")
         self.use_button.setEnabled(candidate is not None)

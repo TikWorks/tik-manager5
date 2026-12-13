@@ -193,9 +193,13 @@ def test_the_tree_shows_the_main_window_s_icons(qtbot, api, project):
             node = item.data(0, NODE_ROLE)
             seen.setdefault(node["kind"], []).append(not item.icon(0).isNull())
             stack += [item.child(index) for index in range(item.childCount())]
-        # a subproject's TM4 icon, a task's box, a category's ring, a work's DCC logo
-        for kind in ("subproject", "task", "category", "work"):
+        # a subproject's TM4 icon, a task's box, a category's ring, a work's DCC logo;
+        # the picker's works are the list beside its tree, as in the main window
+        kinds = ("subproject", "task", "category", "work")
+        for kind in kinds if tree is dialog.tree else kinds[:-1]:
             assert seen.get(kind) and all(seen[kind]), kind
+        if tree is picker.tree:
+            assert "work" not in seen
 
 
 def test_a_task_s_box_takes_its_type_s_colour_and_a_check_when_done(qapp):

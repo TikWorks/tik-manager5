@@ -55,7 +55,7 @@ from tik_manager5_hub.views.task_bar import TaskBar
 from tik_manager5_hub.views.thumbnail_tools import ANIMATED, is_animated
 from tik_manager5_hub.views.thumbs import thumbnails
 
-__all__ = ["WorksPanel", "ITEM_ROLE"]
+__all__ = ["WorksPanel", "ITEM_ROLE", "work_list"]
 
 ITEM_ROLE = Qt.ItemDataRole.UserRole + 2
 THUMB_W, THUMB_H = 112, 64
@@ -396,6 +396,16 @@ def _list(delegate) -> QListWidget:
     view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
     view.setSpacing(0)
+    return view
+
+
+def work_list(parent=None) -> QListWidget:
+    """A works list drawn as the main window's (DCC tile, name, category, count), for
+    another view of works (the version picker); rows hold the work under ``ITEM_ROLE``
+    and take :func:`work_tip` as their tooltip."""
+    view = _list(_WorkDelegate())
+    if parent is not None:
+        view.setParent(parent)
     return view
 
 

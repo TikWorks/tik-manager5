@@ -10,7 +10,13 @@ import pytest
 from PySide6.QtCore import Qt
 
 from tik_manager5_hub import app
-from tik_manager5_hub.views.picker_dialog import NODE_ROLE, PickerDialog, tree_rows
+from tik_manager5_hub.views.picker_dialog import (
+    NODE_ROLE,
+    STRUCTURE,
+    PickerDialog,
+    tree_rows,
+)
+from tik_manager5_hub.views.works_panel import ITEM_ROLE
 
 
 @pytest.fixture
@@ -42,6 +48,9 @@ def test_tree_rows_keep_the_live_structure():
     ]
     rows = tree_rows(nodes)
     assert [n["id"] for n in rows["p"]] == ["a", "b"] and "b" not in rows
+    nodes.append({"id": "w", "kind": "work", "parent_id": "a", "label": "w"})
+    assert [n["id"] for n in tree_rows(nodes)["a"]] == ["w"]  # Quick Save's tree
+    assert "a" not in tree_rows(nodes, STRUCTURE)  # the picker's
 
 
 def test_pick_a_publish_or_a_work_version(qtbot, api, project):
@@ -87,8 +96,10 @@ def test_pick_a_publish_or_a_work_version(qtbot, api, project):
 
     nothing = PickerDialog(api, "session", [".tr"])
     qtbot.addWidget(nothing)
-    nothing.select_work(info["anim_work_id"])
-    assert _rows(nothing) == [] and nothing.path_label.text().endswith("has no version with .tr.")
+    # A work with no version the field takes is not listed at all.
+    assert not nothing.select_work(info["anim_work_id"])
+    assert _rows(nothing) == [] and nothing.works.count() == 0
+    assert nothing.path_label.text().endswith("has a version with .tr.")
     assert not nothing.select_work("no-such-work")
 
 
@@ -101,7 +112,36 @@ def _tree_item(dialog, node_id):
     return find(dialog.tree.topLevelItem(0))
 
 
-def test_moving_across_works_reads_only_the_one_stopped_on(qtbot, api, project):
+def _category_of(info, api, work_id):
+    nodes = {n["id"]: n for n in api.call("project.tree")["nodes"]}
+    return nodes[work_id]["parent_id"]
+
+
+def test_the_tree_holds_the_structure_and_the_works_are_beside_it(qtbot, api, project):
+    # Arda (13 Dec 2026): the main window's layout. The tree stops at categories; the
+    # selection's works are listed on the right above the chosen work's versions.
+    _root, info = project
+    dialog = PickerDialog(api, "file")
+    qtbot.addWidget(dialog)
+    kinds = set()
+
+    def visit(item):
+        kinds.add((item.data(0, NODE_ROLE) or {}).get("kind"))
+        for i in range(item.childCount()):
+            visit(item.child(i))
+
+    visit(dialog.tree.topLevelItem(0))
+    assert "work" not in kinds and "category" in kinds
+    assert dialog.select_work(info["anim_work_id"])
+    category = _category_of(info, api, info["anim_work_id"])
+    assert dialog._current_node()["id"] == category
+    assert dialog.selected_work()["id"] == info["anim_work_id"]
+    assert dialog.works_title.text().startswith("Works (")
+    assert dialog.work_title.text().endswith(dialog.selected_work()["label"])
+    assert dialog.use_button.isEnabled()
+
+
+def test_moving_across_the_tree_reads_only_the_node_stopped_on(qtbot, api, project):
     _root, info = project
     dialog = PickerDialog(api, "file")
     qtbot.addWidget(dialog)
@@ -114,16 +154,24 @@ def test_moving_across_works_reads_only_the_one_stopped_on(qtbot, api, project):
         return real_call(method, **kwargs)
 
     dialog.api.call = counting
-    dialog.select_work(info["anim_work_id"])
-    assert calls == [info["anim_work_id"]] and dialog.use_button.isEnabled()  # at once
-    dialog.tree.setCurrentItem(_tree_item(dialog, info["layout_work_id"]))
-    dialog.tree.setCurrentItem(_tree_item(dialog, info["anim_work_id"]))
-    dialog.tree.setCurrentItem(_tree_item(dialog, info["layout_work_id"]))
-    assert len(calls) == 1 and _rows(dialog) == [] and not dialog.use_button.isEnabled()
-    assert dialog.path_label.text() == "Reading versions..."
-    qtbot.waitUntil(lambda: len(calls) == 2)
-    assert calls[-1] == info["layout_work_id"] and _rows(dialog)
+    anim = _category_of(info, api, info["anim_work_id"])
+    layout = _category_of(info, api, info["layout_work_id"])
+    assert anim != layout
+    dialog.tree.setCurrentItem(_tree_item(dialog, layout))
+    dialog.tree.setCurrentItem(_tree_item(dialog, anim))
+    dialog.tree.setCurrentItem(_tree_item(dialog, layout))
+    assert dialog.works.count() == 0 and _rows(dialog) == []
+    assert not dialog.use_button.isEnabled()
+    assert dialog.path_label.text() == "Reading works..."
+    qtbot.waitUntil(lambda: dialog.works.count() > 0)
+    assert info["layout_work_id"] in calls and info["anim_work_id"] not in calls
     assert dialog.use_button.isEnabled() and dialog.path_text()
+    # Each work is read once: going back and across reads nothing again.
+    dialog.tree.setCurrentItem(_tree_item(dialog, anim))
+    qtbot.waitUntil(lambda: dialog.works.count() > 0)
+    dialog.tree.setCurrentItem(_tree_item(dialog, layout))
+    qtbot.waitUntil(lambda: dialog.works.count() > 0)
+    assert info["anim_work_id"] in calls and len(calls) == len(set(calls))
 
 
 def test_filter_hides_what_does_not_match(qtbot, api):
@@ -188,7 +236,6 @@ def test_kind_filters_sorting_and_everything_below(qtbot, api, project):
     dialog = PickerDialog(api, "scene", [".ma"])
     qtbot.addWidget(dialog)
     dialog.select_work(info["anim_work_id"])
-    assert dialog.versions.isColumnHidden(6)  # one work: no Work column
     dialog.filter_buttons["Work"].setChecked(False)
     assert dialog.count_label.text() == "0 of 6 versions" and dialog.selected() is None
     assert not dialog.use_button.isEnabled()
@@ -198,19 +245,24 @@ def test_kind_filters_sorting_and_everything_below(qtbot, api, project):
     dialog.versions.sortByColumn(0, Qt.SortOrder.AscendingOrder)
     assert dialog.versions.topLevelItem(0).text(0) == "work v006"
 
-    task = _tree_item(dialog, info["anim_work_id"]).parent()
-    while (task.data(0, NODE_ROLE) or {}).get("kind") not in ("task", "subproject"):
-        task = task.parent()
-    dialog.tree.setCurrentItem(task)
-    dialog._show_work()
-    assert dialog.versions.topLevelItemCount() == 0  # a task lists nothing by itself
+    branch = dialog.tree.topLevelItem(0)  # the project: no tasks of its own
+    dialog.tree.setCurrentItem(branch)
+    dialog._show_node()
+    assert dialog.works.count() == 0  # the project lists only its own tasks' works
+    assert "Everything below" in dialog.path_label.text()
     dialog.everything_below.setChecked(True)
-    dialog._show_work()
-    assert not dialog.versions.isColumnHidden(6)
-    works = {
-        dialog.versions.topLevelItem(i).text(6) for i in range(dialog.versions.topLevelItemCount())
-    }
-    assert works and all(works)
+    dialog._show_node()
+    listed = {dialog.works.item(i).data(ITEM_ROLE)["id"] for i in range(dialog.works.count())}
+    assert info["anim_work_id"] in listed
+    # Two works of one name under Everything below say where each is.
+    lines = [dialog.works.item(i).data(ITEM_ROLE) for i in range(dialog.works.count())]
+    by_name = {}
+    for work in lines:
+        by_name.setdefault(work["label"], []).append(work["category_label"])
+    assert all(len(set(places)) == len(places) for places in by_name.values())
+    assert all(
+        dialog.works.item(i).data(ITEM_ROLE)["category_label"] for i in range(dialog.works.count())
+    )
 
 
 def test_another_project_warns_and_is_returned(qtbot, api, project, sample_template, tmp_path):
@@ -255,9 +307,12 @@ def test_pane_and_column_sizes_are_remembered(qtbot, api):
     qtbot.addWidget(dialog)
     dialog.versions.header().resizeSection(2, 333)
     dialog.split.setSizes([200, 700, 300])
+    dialog.right.setSizes([150, 450])
     wanted = dialog.split.sizes()
+    wanted_right = dialog.right.sizes()
     dialog.reject()
     again = PickerDialog(api, "file")
     qtbot.addWidget(again)
     assert again.versions.header().sectionSize(2) == 333
     assert again.split.sizes() == wanted
+    assert again.right.sizes() == wanted_right
