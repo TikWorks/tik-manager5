@@ -137,16 +137,28 @@ def pick(
     except HubError as exc:
         print(f"tik-hub: could not open {root}: {exc.message}", file=sys.stderr)
         return 1
+    opened = [api]
+
+    def open_project(other: str):
+        found = local_api()
+        found.hello()
+        found.open_project(other)
+        opened.append(found)
+        return found
+
     dialog = PickerDialog(
         api,
         kind,
-        [e.strip() for e in extensions.split(",") if e.strip()],
+        [extension.strip() for extension in extensions.split(",") if extension.strip()],
         published_only=published_only,
+        projects=settings.recent_projects,
+        open_project=open_project,
     )
     try:
         dialog.exec()
     finally:
-        api.close_project()
+        for each in opened:
+            each.close_project()
     if not dialog.chosen:
         return 1
     print(json.dumps(dialog.chosen, sort_keys=True), flush=True)

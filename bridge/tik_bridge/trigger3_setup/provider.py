@@ -78,6 +78,51 @@ def project_root(path: Optional[str]) -> Optional[str]:
     return find_project_root(path) or os.environ.get("TIK_PROJECT_ROOT") or None
 
 
+#: Other projects' roots by project id, learnt when a field picks from one (``project=``).
+_PROJECT_ROOTS: Dict[str, str] = {}
+
+
+def _same_root(first: str, second: str) -> bool:
+    return os.path.normcase(os.path.normpath(first)) == os.path.normcase(os.path.normpath(second))
+
+
+def _candidate_roots(project_id: str) -> List[str]:
+    """Where the project ``project_id`` may be: a root learnt from a pick, then the
+    roots the hub knows (by id first, then its recent projects)."""
+    roots = [_PROJECT_ROOTS[project_id]] if project_id in _PROJECT_ROOTS else []
+    try:
+        from tik_manager5_hub.settings import HubSettings
+    except ImportError:
+        return roots
+    try:
+        settings = HubSettings.load()
+    except (OSError, ValueError):
+        return roots
+    roots += [root for root, known in settings.project_ids.items() if known == project_id]
+    return roots + list(settings.recent_projects)
+
+
+def engine_of_project(project_id: str):
+    """The engine of the project ``project_id``, wherever this machine knows it, or None."""
+    for root in _candidate_roots(project_id):
+        try:
+            engine = engine_for(root)
+        except EngineUnavailable:
+            continue
+        if engine is not None and engine.ctx.project_id() == project_id:
+            _PROJECT_ROOTS[project_id] = engine_root(engine)
+            return engine
+    return None
+
+
+def engine_root(engine) -> str:
+    """The root folder of the project ``engine`` has open."""
+    for root, known in _ENGINES.items():
+        if known is engine:
+            return root
+    return ""
+
+
 def engine_for(path: Optional[str]):
     """The engine of the project ``path`` is in (one per project, kept), or None."""
     root = project_root(path)
@@ -174,6 +219,11 @@ def provider_class():
         found.update((k, str(v)) for k, v in query.items() if v is not None)
         return ItemRef(SCHEME, item, found).text()
 
+    def _tag(ref) -> Dict[str, Optional[str]]:
+        """The project a reference names (``project=<id>``), for the references made
+        from it; nothing for the session's own project."""
+        return {"project": ref.query.get("project") or None}
+
     class TikManagerProvider(VersionControl):
         """Works, work versions and publishes of a Tik Manager project."""
 
@@ -246,10 +296,20 @@ def provider_class():
 
         # -- what a reference names ----------------------------------------------------
 
-        def _engine(self):
+        def _engine(self, ref=None):
+            """The session's project's engine; for a reference into another project
+            (``project=<id>``, picked from there), that project's."""
             from tik.trigger import vcs
 
             engine = engine_for(vcs.host.session_path)
+            other = str(ref.query.get("project") or "") if ref is not None else ""
+            if other and (engine is None or engine.ctx.project_id() != other):
+                engine = engine_of_project(other)
+                if engine is None:
+                    raise LookupError(
+                        "%s is in another Tik Manager project (%s) this machine does not "
+                        "know: open that project once in Tik Manager" % (ref.text(), other)
+                    )
             if engine is None:
                 raise LookupError(
                     "the session is not in a Tik Manager project (save it in one, or set "
@@ -293,7 +353,7 @@ def provider_class():
             return ref.role if ref.role and ref.role in roles else None
 
         def resolve(self, ref):
-            engine = self._engine()
+            engine = self._engine(ref)
             if ref.work_version is not None:
                 _work, version = self._work_version(engine, ref)
                 where = engine.locate(version.id)
@@ -308,7 +368,7 @@ def provider_class():
             return Resolved(path, info.log_line() if info is not None else "")
 
         def describe(self, ref):
-            engine = self._engine()
+            engine = self._engine(ref)
             work, publish = self._streams(engine, ref)
             label = engine.label(work.id)
             if ref.work_version is not None:
@@ -336,7 +396,7 @@ def provider_class():
             )
 
         def versions(self, ref, writable: bool = False) -> list:
-            engine = self._engine()
+            engine = self._engine(ref)
             work, publish = self._streams(engine, ref)
             label = engine.label(work.id)
             role = ref.role
@@ -351,7 +411,7 @@ def provider_class():
                                 kind=role,
                                 policy=via,
                                 number=_number(pointed),
-                                ref=reference(publish.id, role, via=via),
+                                ref=reference(publish.id, role, via=via, **_tag(ref)),
                             )
                         )
                 published = [
@@ -366,7 +426,7 @@ def provider_class():
                             kind=role,
                             policy="pinned",
                             number=_number(version),
-                            ref=reference(publish.id, role, v=_number(version)),
+                            ref=reference(publish.id, role, v=_number(version), **_tag(ref)),
                         )
                     )
             if writable:
@@ -381,28 +441,63 @@ def provider_class():
                             policy="work",
                             number=_number(version),
                             read_only=False,
-                            ref=reference(work.id, role, wv=_number(version)),
+                            ref=reference(work.id, role, wv=_number(version), **_tag(ref)),
                         )
                     )
             return out
 
-        def pick(self, kind: str, extensions: list, writable: bool) -> str:
+        def pick(self, kind: str, extensions: list, writable: bool, current: str = "") -> str:
+            """TM5's picker, filtered to ``kind``'s ``extensions`` (published versions
+            only unless ``writable``), starting on and marking ``current``, the
+            reference the field holds. A version from another project than the
+            session's keeps that project in its reference (``project=<id>``)."""
             from tik.trigger import vcs
 
+            home = project_root(vcs.host.session_path)
             chosen = picker.pick(
-                project_root(vcs.host.session_path),
+                home,
                 kind,
                 extensions,
                 published_only=not writable,
+                current=self._held(current),
             )
             if not chosen:
                 return ""
+            where = str(chosen.get("project_root") or "")
+            tag = {}
+            if where and home and not _same_root(where, home) and chosen.get("project_id"):
+                tag = {"project": str(chosen["project_id"])}
+                _PROJECT_ROOTS[tag["project"]] = where
             if chosen.get("kind") == "work_version":
-                return reference(str(chosen["work_id"]), kind, wv=int(chosen["number"]))
+                return reference(str(chosen["work_id"]), kind, wv=int(chosen["number"]), **tag)
             role = str(chosen.get("role") or "") or kind
             if chosen.get("kind") == "publish":
-                return reference(str(chosen["publish_id"]), role, via=chosen.get("via"))
-            return reference(str(chosen["publish_id"]), role, v=int(chosen["number"]))
+                return reference(str(chosen["publish_id"]), role, via=chosen.get("via"), **tag)
+            return reference(str(chosen["publish_id"]), role, v=int(chosen["number"]), **tag)
+
+        def _held(self, current: str) -> Optional[Dict[str, object]]:
+            """What the picker matches the field's reference by: ``work_id``, ``kind``
+            (as ``pick.candidates`` names it), ``number``, ``via``; None for anything
+            else (a path, another provider's reference, one that does not resolve)."""
+            from tik.trigger.core import references
+
+            from tik_manager5.core.errors import TikError
+
+            if not current or not references.is_reference(current):
+                return None
+            ref = references.parse(current)
+            if ref.scheme != SCHEME:
+                return None
+            try:
+                engine = self._engine(ref)
+                work, _publish = self._streams(engine, ref)
+            except (LookupError, EngineUnavailable, TikError):
+                return None  # a stale reference only loses the marker
+            if ref.work_version is not None:
+                return {"work_id": work.id, "kind": "work_version", "number": ref.work_version}
+            if ref.version is not None:
+                return {"work_id": work.id, "kind": "publish_version", "number": ref.version}
+            return {"work_id": work.id, "kind": "publish", "via": ref.via or "live"}
 
         # -- making versions -----------------------------------------------------------
 
@@ -410,11 +505,14 @@ def provider_class():
             """The next work version of the stream, a copy of what ``ref`` names: a work
             version's file as it is, or a publish version's element as it was published
             (the work version it came from may have changed since)."""
-            engine = self._engine()
+            engine = self._engine(ref)
             if ref.work_version is not None:
                 work, version = self._work_version(engine, ref)
                 return reference(
-                    work.id, ref.role, wv=_number(engine.continue_from(version.id, _NEW))
+                    work.id,
+                    ref.role,
+                    wv=_number(engine.continue_from(version.id, _NEW)),
+                    **_tag(ref),
                 )
             _publish, published = self._publish_version(engine, ref)
             where = engine.locate(published.id, self._role(published, ref))
@@ -423,7 +521,7 @@ def provider_class():
             source = engine.get(str(published.body.get("work_version_id") or ""))
             made = engine.continue_from(source.id, _NEW)
             engine.save(made.id, _CopiedFrom(where.path))
-            return reference(source.parent_id, ref.role, wv=_number(made))
+            return reference(source.parent_id, ref.role, wv=_number(made), **_tag(ref))
 
         def new_work(self, kind: str, name: str) -> str:
             """Save New Work: a new data stream where the artist says (the hub's Save New
@@ -493,7 +591,7 @@ def provider_class():
             someone else's) cannot be published: its record says otherwise."""
             if ref.work_version is None:
                 return ""
-            engine = self._engine()
+            engine = self._engine(ref)
             _work, version = self._work_version(engine, ref)
             if engine.locate(version.id).path is None:
                 return engine.locate(version.id).reason
@@ -513,26 +611,25 @@ def provider_class():
         def publish_data(self, ref, notes: str) -> str:
             """Publish the work version (its file as Capture left it: the new hash is
             recorded first); an unchanged one keeps the publish version it has."""
-            engine = self._engine()
+            engine = self._engine(ref)
             _work, version = self._work_version(engine, ref)
             role = ref.role or SNAPSHOT_ROLE
             changed = engine.scene_changed(version.id)
             done = engine.index.publish_versions_of_work_version(version.id)
             if done and not changed:
                 newest = max(done, key=_number)
-                return reference(newest.parent_id, ref.role, v=_number(newest))
+                return reference(newest.parent_id, ref.role, v=_number(newest), **_tag(ref))
             if changed:
                 engine.save(version.id, _Recorded())
             published = engine.publish_snapshot(
                 version.id, notes or "Published from Trigger", role=role
             )
-            return reference(published.parent_id, ref.role, v=_number(published))
+            return reference(published.parent_id, ref.role, v=_number(published), **_tag(ref))
 
         def input_ids(self, values) -> List[str]:
             """The publish version ids of pinned references (a publish's inputs)."""
             from tik.trigger.core import references
 
-            engine = self._engine()
             found: List[str] = []
             for value in values:
                 if not references.is_reference(value):
@@ -540,6 +637,7 @@ def provider_class():
                 ref = references.parse(value)
                 if ref.scheme != SCHEME or ref.work_version is not None:
                     continue
+                engine = self._engine(ref)
                 _publish, version = self._publish_version(engine, ref)
                 if version.id not in found:
                     found.append(version.id)

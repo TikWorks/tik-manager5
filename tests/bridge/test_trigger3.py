@@ -39,8 +39,14 @@ BRIDGE = Path(__file__).resolve().parents[2] / "bridge"
 
 
 @pytest.fixture
-def trigger(monkeypatch):
+def trigger(monkeypatch, tmp_path_factory):
     monkeypatch.delenv("TIK_PROJECT_ROOT", raising=False)
+    # The hub's recent projects (where another project's references are looked for) are
+    # a test's own, never this machine's.
+    home = tmp_path_factory.mktemp("hub-home")
+    monkeypatch.setenv("APPDATA", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home))
+    monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(provider, "_ENGINES", {})
     fake = fake_trigger.install(monkeypatch)
     # The hub's Save New Work dialog (``tik-hub --new-work``): the artist keeps where it
@@ -439,8 +445,11 @@ def test_provider_references(trigger, project, monkeypatch):
     # The picker: published only unless the field is written; the choice becomes a reference.
     asked = []
 
-    def pick(root, kind, extensions, published_only=False):
+    held = []
+
+    def pick(root, kind, extensions, published_only=False, current=None):
         asked.append(published_only)
+        held.append(current)
         return chosen
 
     monkeypatch.setattr(picker, "pick", pick)
@@ -461,6 +470,45 @@ def test_provider_references(trigger, project, monkeypatch):
     chosen = None
     assert vcs.pick("weights", [".trw"], True) == ""
     assert asked == [True, True, False, False]
+    assert held == [None] * 4
+
+    # The field's reference tells the picker where to start and what to mark.
+    chosen = None
+    vcs.pick("weights", [".trw"], False, current=pinned)
+    vcs.pick("weights", [".trw"], True, current=made)
+    vcs.pick("weights", [".trw"], False, current=live)
+    vcs.pick("weights", [".trw"], False, current="plain/path.trw")
+    assert held[4:] == [
+        {"work_id": work.id, "kind": "publish_version", "number": 1},
+        {"work_id": work.id, "kind": "work_version", "number": 2},
+        {"work_id": work.id, "kind": "publish", "via": "live"},
+        None,
+    ]
+
+    # A version from another project keeps that project in its reference, and what is
+    # made from it keeps it too; one this machine does not know says so.
+    chosen = dict(
+        chosen or {},
+        kind="publish_version",
+        publish_id=publish.id,
+        role="weights",
+        number=1,
+        work_id=work.id,
+        project_root=str(project["root"].parent / "elsewhere"),
+        project_id="0190aaaa-0000-7000-8000-000000000000",
+    )
+    away = vcs.pick("weights", [".trw"], False)
+    assert away == f"{pinned}&project=0190aaaa-0000-7000-8000-000000000000"
+    provider._PROJECT_ROOTS.clear()
+    with pytest.raises(LookupError, match="another Tik Manager project"):
+        vcs.resolve(parse(away))
+    own = f"{pinned}&project={engine.ctx.project_id()}"
+    assert vcs.resolve(parse(own)).path == vcs.resolve(parse(pinned)).path
+    assert all(
+        i.ref.endswith(f"project={engine.ctx.project_id()}") for i in vcs.versions(parse(own))
+    )
+    chosen = dict(chosen, project_root=str(project["root"]))
+    assert vcs.pick("weights", [".trw"], False) == pinned  # the session's own: no tag
 
 
 def test_a_stream_version_carries_what_trigger_keeps_beside_its_data_file(trigger, project):

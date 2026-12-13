@@ -4,8 +4,10 @@ versions and prints the one picked as JSON; nothing is opened."""
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
+from PySide6.QtCore import Qt
 
 from tik_manager5_hub import app
 from tik_manager5_hub.views.picker_dialog import NODE_ROLE, PickerDialog, tree_rows
@@ -167,3 +169,95 @@ def test_app_pick_prints_the_choice(qtbot, project, settings, monkeypatch, capsy
     )
     app.pick(str(root), "cache", ".abc", settings=settings, published_only=True)
     assert seen == [True]
+
+
+def test_it_starts_on_the_field_s_version_and_marks_it(qtbot, api, project):
+    _root, info = project
+    held = {"work_id": info["anim_work_id"], "kind": "publish_version", "number": 1}
+    dialog = PickerDialog(api, "cache", ["abc"], current=held)
+    qtbot.addWidget(dialog)
+    assert dialog.selected()["kind"] == "publish_version"  # not the first row, LIVE
+    assert dialog.versions.currentItem().text(0) == "publish v001 · in field"
+    assert dialog.details_title.text() == "publish v001 · in field"
+    assert dialog.details["Element"].text() == "cache" and dialog.details_path.text()
+    assert dialog.use_button.text() == "Use publish v001"
+
+
+def test_kind_filters_sorting_and_everything_below(qtbot, api, project):
+    _root, info = project
+    dialog = PickerDialog(api, "scene", [".ma"])
+    qtbot.addWidget(dialog)
+    dialog.select_work(info["anim_work_id"])
+    assert dialog.versions.isColumnHidden(6)  # one work: no Work column
+    dialog.filter_buttons["Work"].setChecked(False)
+    assert dialog.count_label.text() == "0 of 6 versions" and dialog.selected() is None
+    assert not dialog.use_button.isEnabled()
+    dialog.filter_buttons["Work"].setChecked(True)
+    dialog.versions.sortByColumn(0, Qt.SortOrder.DescendingOrder)  # the engine's order, reversed
+    assert dialog.versions.topLevelItem(0).text(0) == "work v001"
+    dialog.versions.sortByColumn(0, Qt.SortOrder.AscendingOrder)
+    assert dialog.versions.topLevelItem(0).text(0) == "work v006"
+
+    task = _tree_item(dialog, info["anim_work_id"]).parent()
+    while (task.data(0, NODE_ROLE) or {}).get("kind") not in ("task", "subproject"):
+        task = task.parent()
+    dialog.tree.setCurrentItem(task)
+    dialog._show_work()
+    assert dialog.versions.topLevelItemCount() == 0  # a task lists nothing by itself
+    dialog.everything_below.setChecked(True)
+    dialog._show_work()
+    assert not dialog.versions.isColumnHidden(6)
+    works = {
+        dialog.versions.topLevelItem(i).text(6) for i in range(dialog.versions.topLevelItemCount())
+    }
+    assert works and all(works)
+
+
+def test_another_project_warns_and_is_returned(qtbot, api, project, sample_template, tmp_path):
+    import shutil
+
+    from tik_manager5_hub.api import local_api
+
+    other = tmp_path / "other"
+    shutil.copytree(sample_template[0], other)
+    opened = []
+
+    def open_project(root):
+        found = local_api()
+        found.hello()
+        found.open_project(root)
+        opened.append(found)
+        return found
+
+    dialog = PickerDialog(api, "file", projects=[str(other)], open_project=open_project)
+    qtbot.addWidget(dialog)
+    assert dialog.project_combo.count() == 2 and dialog.project_combo.isEnabled()
+    assert dialog.banner.isHidden()
+    dialog.project_combo.setCurrentIndex(1)
+    assert opened and dialog.api is opened[0] and not dialog.banner.isHidden()
+    assert "Not advised" in dialog.banner_label.text()
+    dialog.select_work(project[1]["anim_work_id"])
+    dialog._use()
+    assert Path(dialog.chosen["project_root"]) == other and dialog.chosen["project_id"]
+    dialog.project_combo.setCurrentIndex(0)
+    assert dialog.banner.isHidden()
+    assert dialog.versions.topLevelItemCount() == 0  # the other project's rows went
+    assert dialog.path_text() == "" and not dialog.use_button.isEnabled()
+    for each in opened:
+        each.close_project()
+    alone = PickerDialog(api, "file")
+    qtbot.addWidget(alone)
+    assert not alone.project_combo.isEnabled()
+
+
+def test_pane_and_column_sizes_are_remembered(qtbot, api):
+    dialog = PickerDialog(api, "file")
+    qtbot.addWidget(dialog)
+    dialog.versions.header().resizeSection(2, 333)
+    dialog.split.setSizes([200, 700, 300])
+    wanted = dialog.split.sizes()
+    dialog.reject()
+    again = PickerDialog(api, "file")
+    qtbot.addWidget(again)
+    assert again.versions.header().sectionSize(2) == 333
+    assert again.split.sizes() == wanted

@@ -151,12 +151,17 @@ def pick(
     hub_command: Optional[List[str]] = None,
     runner: Optional[Runner] = None,
     published_only: bool = False,
+    current: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Show the hub's picker on ``project_root`` and wait; the picked version, or None
-    (cancelled, or no hub here). ``published_only`` offers published versions only."""
+    (cancelled, or no hub here). ``published_only`` offers published versions only;
+    ``current`` (``work_id``, ``kind``, ``number``, ``via``) is the version the field
+    holds now, which the picker starts on and marks (in a DCC's own process)."""
     local = in_dcc() if hub_command is None and runner is None and project_root else None
     if local is not None:
-        return local.pick(str(project_root), kind, list(extensions), published_only)
+        return local.pick(
+            str(project_root), kind, list(extensions), published_only, current=current
+        )
     args = pick_arguments(project_root, kind, extensions, published_only)
     output = _hub(args, hub_command, runner, "pick a version with")
     return None if output is None else read_choice(output)

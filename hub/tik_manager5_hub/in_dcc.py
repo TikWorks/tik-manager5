@@ -82,14 +82,23 @@ def pick(
     extensions=(),
     published_only: bool = False,
     parent: QWidget | None = None,
+    current: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """The version picker on ``root``, in this process: the chosen version (as
-    ``tik-hub --pick`` prints it), or None when cancelled."""
+    ``tik-hub --pick`` prints it), or None when cancelled. ``current`` is the version
+    the caller holds now; the hub's recent projects can be picked from too."""
     api = _api(root)
     host = _host(parent)
     try:
         dialog = PickerDialog(
-            api, kind, list(extensions), parent=host, published_only=published_only
+            api,
+            kind,
+            list(extensions),
+            parent=host,
+            published_only=published_only,
+            current=current,
+            projects=HubSettings.load().recent_projects,
+            open_project=_api,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted and not dialog.chosen:
             return None

@@ -84,10 +84,21 @@ def _elements(engine: Any, version: Any, wanted: tuple[str, ...]):
             yield str(element.get("role") or ""), found
 
 
+def _about(version: Any) -> dict[str, Any]:
+    """Who saved ``version``, when, and its notes, for a picker's columns and details."""
+    body = version.body
+    return {
+        "created_by": str(body.get("author") or version.created_by or ""),
+        "created_at": version.created_at,
+        "notes": str(body.get("notes") or ""),
+    }
+
+
 def pick_candidates(
     engine: Any, work_id: str, extensions: Iterable[str] = (), published_only: bool = False
 ) -> list[dict[str, Any]]:
-    """``[{id, kind, number, role, label, path, work_id, publish_id, via}]`` for the work's
+    """``[{id, kind, number, role, label, path, work_id, publish_id, via, created_by,
+    created_at, notes}]`` for the work's
     versions whose file (or element) fits ``extensions``: the LIVE and PROMOTED pointers
     (``kind`` ``publish``, ``id`` the publish version each resolves to), then the publish
     versions, then the work versions (none with ``published_only``), newest first in
@@ -116,6 +127,7 @@ def pick_candidates(
                         "path": found.as_posix(),
                         "work_id": work_id,
                         "publish_id": publish.id,
+                        **_about(pointed),
                     }
                 )
         versions = index.publish_versions(publish.id)
@@ -134,6 +146,7 @@ def pick_candidates(
                         "path": found.as_posix(),
                         "work_id": work_id,
                         "publish_id": publish.id,
+                        **_about(version),
                     }
                 )
     if published_only:
@@ -158,6 +171,7 @@ def pick_candidates(
                 "path": found.as_posix(),
                 "work_id": work_id,
                 "publish_id": publish.id if publish is not None else None,
+                **_about(version),
             }
         )
     return out

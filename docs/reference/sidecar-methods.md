@@ -746,7 +746,7 @@ Result: `{id, kind, label, link, folder, abs_folder, file, abs_file, metadata_ro
 
 ### `pick.candidates`
 
-A version picker's choices for one work (TM5-168): its LIVE and PROMOTED pointers, its publish versions' elements and its work versions whose file fits the extensions (a bundle folder offers the first fitting file inside), newest first, each with its resolved absolute path and the work and publish it belongs to. Nothing is loaded.
+A version picker's choices for one work (TM5-168): its LIVE and PROMOTED pointers, its publish versions' elements and its work versions whose file fits the extensions (a bundle folder offers the first fitting file inside), newest first, each with its resolved absolute path, the work and publish it belongs to, and who saved it, when and its notes. Nothing is loaded.
 
 Params:
 
