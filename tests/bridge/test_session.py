@@ -180,26 +180,52 @@ def test_publish_scene_copy(session, project, handler):
     assert publish.parent_id == session.context().work_id
 
 
-def test_publish_saves_unsaved_changes_as_a_new_work_version(session, project, handler):
-    # TM5-106: never overwrite the work version a publish points at; seal a new one.
+def test_publish_saves_unsaved_changes_over_the_work_version_it_publishes(
+    session, project, handler
+):
+    # Decision 0012, amended 2026-12-13: publishing says "this is the version I approve",
+    # so unsaved changes are saved over the open work version (its author's, unpublished)
+    # and the publish comes from it; no work version is made on top.
+    from tik_manager5.engine.publishing import recorded_scene_sha256
+
     first = start(session, project).work_version
     handler.modified = True
     result = session.publish("lighting fixes")
     assert result.ok
     assert result.details == [
+        "The scene had unsaved changes; saved the scene over v001 to publish from."
+    ]
+    assert result.message.endswith("from work version v001. v001 holds the unsaved changes.")
+    sealed = session.context()
+    assert sealed.number == 1 and sealed.work_version_id == first.id
+    engine = project["engine"]
+    engine.refresh()
+    assert [v.body["number"] for v in engine.index.work_versions(sealed.work_id)] == [1]
+    assert not engine.scene_changed(sealed.work_version_id)
+    body = result.publish_version.body
+    assert body["work_version_id"] == first.id
+    assert body["work_version_sha256"] == recorded_scene_sha256(engine.ctx, engine.get(first.id))
+
+
+def test_publish_with_unsaved_changes_on_a_published_version_seals_a_new_one(
+    session, project, handler
+):
+    # A published work version is frozen: its unsaved changes go in the next version.
+    start(session, project)
+    assert session.publish().ok
+    handler.modified = True
+    result = session.publish("lighting fixes")
+    assert result.ok, result.message
+    assert result.details == [
         "The scene had unsaved changes; saved the scene as v002 to publish from."
     ]
-    assert result.message.endswith("from work version v002. v002 holds the unsaved changes.")
     sealed = session.context()
-    assert sealed.number == 2 and sealed.work_version_id != first.id
-    engine = project["engine"]
-    assert engine.get(sealed.work_version_id).body["notes"] == "lighting fixes"
-    body = result.publish_version.body
-    assert body["work_version_id"] == sealed.work_version_id
-    assert body["work_version_sha256"] == engine.get(sealed.work_version_id).body["scene_sha256"]
+    assert sealed.number == 2
+    assert project["engine"].get(sealed.work_version_id).body["notes"] == "lighting fixes"
+    assert result.publish_version.body["work_version_id"] == sealed.work_version_id
 
 
-def test_publish_from_a_scene_changed_on_disk_seals_a_new_version(session, project, handler):
+def test_publish_from_a_scene_changed_on_disk_saves_over_it(session, project, handler):
     start(session, project)
     ctx = session.context()
     scene = Path(project["engine"].project_root) / ctx.scene_path
@@ -207,9 +233,10 @@ def test_publish_from_a_scene_changed_on_disk_seals_a_new_version(session, proje
     result = session.publish()
     assert result.ok, result.message
     assert result.details[0] == (
-        "The file of v001 changed after it was saved; saved the scene as v002 to publish from."
+        "The file of v001 changed after it was saved; saved the scene over v001 to publish from."
     )
-    assert result.publish_version.body["work_version_id"] == session.context().work_version_id
+    assert result.publish_version.body["work_version_id"] == ctx.work_version_id
+    assert session.context().number == 1
 
 
 def test_a_save_over_keeps_the_work_version_sealed(session, project, handler):
@@ -1095,21 +1122,23 @@ def test_extracted_elements_name_their_extractor_and_keep_colliding_roles(tmp_pa
 
 
 def test_a_validator_fix_is_saved_before_extracting(wf_session, project):
-    # TM5-106: the fix lands in a new work version and the publish points at it.
+    # TM5-106 and decision 0012 (amended 2026-12-13): the fix is saved over the open work
+    # version and the publish points at it.
     WF_STATE["ngons_fix"] = True
     result = wf_session.publish("fixed ngons")
     assert result.ok, (result.message, result.details)
     assert (
-        "The validators' fixes changed the scene; saved the scene as v002 to publish from."
+        "The validators' fixes changed the scene; saved the scene over v001 to publish from."
         in result.details
     )
-    assert result.message.endswith("from work version v002. v002 holds the validators' fixes.")
+    assert result.message.endswith("from work version v001. v001 holds the validators' fixes.")
     sealed = project["engine"].get(result.publish_version.body["work_version_id"])
-    assert sealed.body["number"] == 2 and sealed.body["notes"] == "fixed ngons"
+    assert sealed.body["number"] == 1
     # The scene extractor saw the fixed scene.
     root = Path(project["engine"].project_root)
     (scene,) = [e for e in result.publish_version.body["elements"] if e["role"] == "scene"]
-    assert (root / scene["path"]).read_text() == "triangulated"
+    # The scene extractor saw the fixed scene (the fake's in-place save marks it).
+    assert (root / scene["path"]).read_text() == "triangulated (saved)"
 
 
 def _preview_registry(seen):

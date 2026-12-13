@@ -1152,14 +1152,22 @@ def test_a_session_kept_elsewhere_is_never_recorded_as_the_version(trigger, proj
     assert [v.body["number"] for v in engine.index.work_versions(work.id)] == [1]
 
 
-def test_tik_publish_with_unsaved_changes_publishes_the_version_it_saved(
-    trigger, project, registry
-):
-    # Arda's v006: the session has unsaved changes when Tik Publish runs, so the publish
-    # saves it as the next version first. It must publish from that new version, not the
-    # one the session was (whose file it found changed), and say its number.
+def _same_artist(project):
+    """The provider's engine for the project is the test's: one artist, as in Maya (the
+    publish action opens its own, as the machine's user, otherwise)."""
+    from tik_bridge.trigger3_setup.provider import project_root
+
+    root = project_root(str(project["root"] / "x.tr")) or str(project["root"])
+    provider._ENGINES[root] = project["engine"]
+
+
+def test_tik_publish_with_unsaved_changes_publishes_the_open_version(trigger, project, registry):
+    # Arda's v006: saved over by hand behind Tik Manager's back, then the publish list
+    # edited, then Tik Publish. It saves the session over the open version (decision 0017),
+    # publishes that one and stays on it: no version on top.
     action = publish.register()()
     session, created = _started(trigger, project)
+    _same_artist(project)
     logged = []
     ctx = types.SimpleNamespace(session=trigger.host.session, log=logged.append)
     root = Path(project["root"])
@@ -1171,15 +1179,47 @@ def test_tik_publish_with_unsaved_changes_publishes_the_version_it_saved(
         guides,
         [fake_trigger.Artifact("guides", guides), fake_trigger.Artifact("rig", built)],
     )
-    # Saved by hand over v001 (its recorded hash is stale), then changed again.
-    Path(trigger.host.session_path).write_text(json.dumps({"guides": ["by hand"]}))
+    opened = trigger.host.session_path
+    Path(opened).write_text(json.dumps({"guides": ["by hand"]}))
     trigger.host.is_modified = True
     action.deliver(publish_set, ctx)
     assert logged == ["Published to Tik Manager: v001"]
+    assert trigger.host.session_path == opened
+    engine = project["engine"]
+    engine.refresh()
+    work_id = created.work_version.parent_id
+    assert [v.body["number"] for v in engine.index.work_versions(work_id)] == [1]
+    (published,) = engine.index.publish_versions(engine.publish_of(work_id).id)
+    assert published.body["work_version_id"] == created.work_version.id
+    assert not engine.scene_changed(created.work_version.id)
+
+
+def test_tik_publish_of_a_published_version_with_changes_publishes_the_next(
+    trigger, project, registry
+):
+    # A published version is frozen: the changes become the next version, the publish
+    # comes from it and the session moves there (it is that file now).
+    action = publish.register()()
+    session, created = _started(trigger, project)
+    _same_artist(project)
+    assert session.publish().ok
+    logged = []
+    ctx = types.SimpleNamespace(session=trigger.host.session, log=logged.append)
+    root = Path(project["root"])
+    built = root / "built.mb"
+    built.write_text("trigger's rig")
+    guides = _guides(root / "built.trg", ["spine"])
+    publish_set = fake_trigger.PublishSet(
+        trigger.host.session.file_path,
+        guides,
+        [fake_trigger.Artifact("guides", guides), fake_trigger.Artifact("rig", built)],
+    )
+    trigger.host.is_modified = True
+    action.deliver(publish_set, ctx)
+    assert logged == ["Published to Tik Manager: v002"]
     assert trigger.host.session_path.endswith("_v002.tr")
     engine = project["engine"]
     engine.refresh()
     work_id = created.work_version.parent_id
-    (published,) = engine.index.publish_versions(engine.publish_of(work_id).id)
-    source = engine.get(published.body["work_version_id"])
-    assert source.body["number"] == 2  # the version the publish saved
+    newest = engine.index.publish_versions(engine.publish_of(work_id).id)[-1]
+    assert engine.get(newest.body["work_version_id"]).body["number"] == 2

@@ -1544,8 +1544,9 @@ class Session:
         """TM4's Publish Scene: add a publish version of the open work version to its work's
         publish. A publish always comes from a sealed work version (TM5-106): unsaved
         changes, a scene file changed outside Tik Manager, or a validator's fix are saved
-        as a new work version first (with the publish notes), and the publish comes from
-        that one, so its backlink is exact.
+        over the open work version first (decision 0017; a published or someone else's
+        work version has them saved as a new one, with the publish notes), and the publish
+        comes from that one, so its backlink is exact.
 
         ``ignore`` is ``{validator: reason}``: the failed validators the artist chose to
         ignore, and why. The engine refuses an ignore without a reason, and records every
@@ -1654,6 +1655,22 @@ class Session:
                 return ctx, None
             why = "The file of v%03d changed after it was saved" % ctx.number
             held = "the scene as it is on disk"
+        # Publishing says "this is the version I approve" (decision 0017): the changes are
+        # saved over the open work version, which the engine re-records, and the publish
+        # comes from it. Only a version the engine will not let change (published, someone
+        # else's, on another machine) has them saved as the next one.
+        self._load_hooks()
+        try:
+            self.engine.save(ctx.work_version_id, self.handler)
+        except _increment_version_required():
+            pass
+        except Exception as exc:
+            return None, _failed("publish", exc)
+        else:
+            out.append("%s; saved the scene over v%03d to publish from." % (why, ctx.number))
+            self._sealed.append("v%03d holds %s." % (ctx.number, held))
+            self._verified_scene = ctx.work_version_id
+            return ctx, None
         saved = self._increment_version(ctx, notes, action="publish")
         if not saved.ok:
             return None, saved
