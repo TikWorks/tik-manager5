@@ -3,8 +3,9 @@
 Shape Author (tikworks' ``tik.tools.shape_author``) never imports a pipeline: it
 loads plugins from ``TIK_SHAPE_AUTHOR_PLUGIN_PATH``, which the Trigger Maya module
 appends to, and this module's :func:`register` (run by that plugin) hands it a
-**store**: the working file kept as a Tik Manager data stream of kind
-``shape_author`` (Open from, Save New Work, New Version), whose Publish is one
+**store**: the working file kept as an ordinary Tik Manager work of the
+``shape_author`` tool, each version one ``.usda`` file Shape Author writes itself
+(``tik_bridge.documents``; Open from, Save New Work, New Version), whose Publish is one
 publish with two elements, the working file (``shapes``) and the pack (``pack``),
 which the morph action picks. Shape Author also poses on a rig publish's ``joints``
 element (:meth:`TikManagerStore.pick_joints`).
@@ -106,17 +107,20 @@ class TikManagerStore:
         """The Joints file a reference names now."""
         return _path_of(_vcs(), value)
 
-    def new_work(self, name: str) -> str:
+    def new_work(self, name: str, save) -> str:
+        """A new Shape Author work (the quick Save New Work): its v001 is the working
+        file ``save(path)`` writes while Tik Manager makes the version; its path."""
         active = _vcs()
-        made = active.new_work(WORKING_KIND, name)
+        made = active.new_document_work(WORKING_KIND, name, save)
         return _path_of(active, made) if made else ""
 
-    def new_version(self, path: str) -> str:
+    def new_version(self, path: str, save) -> str:
+        """The next version of the working file's work, written by ``save(path)``."""
         active = _vcs()
         found = self._found(path)
         if found is None or found.kind != "work":
             raise ValueError("the working file is no Tik Manager work version")
-        made = active.new_data_version(_parse(found.ref))
+        made = active.new_document_version(_parse(found.ref), save)
         return _path_of(active, made) if made else ""
 
     def _work(self, path: str):

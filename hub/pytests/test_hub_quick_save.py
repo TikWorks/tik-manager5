@@ -22,8 +22,10 @@ def api(project):
     found.close_project()
 
 
-def _dialog(qtbot, api, dcc="trigger3", category_id="", name="weights", **options):
-    dialog = QuickSaveDialog(api, dcc, category_id, name, ".trw", **options)
+def _dialog(
+    qtbot, api, dcc="trigger3", category_id="", name="weights", file_format=".trw", **options
+):
+    dialog = QuickSaveDialog(api, dcc, category_id, name, file_format, **options)
     qtbot.addWidget(dialog)
     return dialog
 
@@ -62,7 +64,9 @@ def test_a_task_alone_cannot_be_saved_into(qtbot, api, project):
 
 def test_picking_a_work_saves_its_next_version(qtbot, api, project):
     _root, info = project
-    dialog = _dialog(qtbot, api, dcc="maya", category_id=info["anim_category_id"])
+    dialog = _dialog(
+        qtbot, api, dcc="maya", category_id=info["anim_category_id"], file_format=".mb"
+    )
     work = _item(dialog, info["anim_work_id"])
     dialog.tree.setCurrentItem(work)
     field = dialog.fields["name"]
@@ -81,13 +85,37 @@ def test_picking_a_work_saves_its_next_version(qtbot, api, project):
 
 def test_typing_an_existing_work_s_name_saves_its_next_version(qtbot, api, project):
     _root, info = project
-    dialog = _dialog(qtbot, api, dcc="maya", category_id=info["anim_category_id"])
+    dialog = _dialog(
+        qtbot, api, dcc="maya", category_id=info["anim_category_id"], file_format=".mb"
+    )
     work = _item(dialog, info["anim_work_id"])
     dialog.tree.setCurrentItem(work)
     typed = dialog.fields["name"].text()
     dialog.tree.setCurrentItem(_item(dialog, info["anim_category_id"]))
     dialog.fields["name"].setText(typed)
     assert dialog.ok_button.text() == "Save Version"
+
+
+def test_a_work_of_another_kind_is_refused_with_the_window_open(qtbot, api, project):
+    # Arda's case: the picked (or typed) work's versions are not what this saves (a
+    # Maya scene work for a folder of data): Save is disabled, saying why, and the
+    # window stays for another pick instead of closing on a refusal.
+    _root, info = project
+    dialog = _dialog(qtbot, api, dcc="maya", category_id=info["anim_category_id"], file_format="")
+    work = _item(dialog, info["anim_work_id"])
+    dialog.tree.setCurrentItem(work)
+    assert not dialog.ok_button.isEnabled()
+    assert "a folder" in dialog.ok_button.toolTip()
+    assert dialog.isVisible() or not dialog.result_value  # nothing chosen
+    typed = dialog.fields["name"].text()
+    dialog.tree.setCurrentItem(_item(dialog, info["anim_category_id"]))
+    assert dialog.ok_button.isEnabled()  # a new work is fine
+    dialog.fields["name"].setText(typed)  # typing the name hits the same check
+    assert not dialog.ok_button.isEnabled()
+    # A Maya .ma work still takes a .mb version, as in TM4.
+    other = _dialog(qtbot, api, dcc="maya", category_id=info["anim_category_id"], file_format=".ma")
+    other.tree.setCurrentItem(_item(other, info["anim_work_id"]))
+    assert other.ok_button.isEnabled()
 
 
 def test_a_work_of_another_application_is_listed_but_never_picked(qtbot, api, project):

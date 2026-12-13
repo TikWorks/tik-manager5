@@ -105,6 +105,7 @@ class QuickSaveDialog(FormDialog):
         self.api = api
         self.home = api.project_root
         self.dcc = dcc
+        self.file_format = file_format
         self.open_project = open_project
         self.chosen: dict[str, Any] | None = None
         self._typed = name
@@ -457,7 +458,10 @@ class QuickSaveDialog(FormDialog):
                     category_id=category["id"],
                     name=typed,
                     dcc=self.dcc,
-                    file_format=None,
+                    # what will be saved: a work of another kind (a folder stream
+                    # for a .tr session) is refused here, with the window open
+                    file_format=self.file_format or None,
+                    check_format=True,
                 )
             except HubError as exc:
                 self._plan = {"ok": False, "problem": exc.message}

@@ -45,7 +45,7 @@ import shutil
 import tempfile
 from typing import Dict, List, Optional, Tuple
 
-from tik_bridge import icons, picker
+from tik_bridge import documents, icons, picker
 from tik_bridge.handlers.trigger3 import Trigger3Handler
 from tik_bridge.session import EngineUnavailable, Session, find_project_root, open_engine
 
@@ -75,6 +75,9 @@ _VERB_ICONS = {
     "publish": icons.PUBLISH,
 }
 _ENGINES: Dict[str, object] = {}
+#: A Tik tool's document kinds and the tool their works are of (``TOOL_SPECS``): each
+#: version is the document's own file, written by the tool (``documents``).
+DOCUMENT_DCCS = {"shape_author": "shape_author", "face_scheme": "face_designer"}
 
 
 def project_root(path: Optional[str]) -> Optional[str]:
@@ -541,10 +544,11 @@ def provider_class():
             session_home = project_root(vcs.host.session_path)
             if (
                 where
-                and session_home
-                and not _same_root(where, session_home)
                 and chosen.get("project_id")
+                and not (session_home and _same_root(where, session_home))
             ):
+                # Another project than the session's, or no session project: the
+                # reference says which project, so it resolves without a session.
                 tag = {"project": str(chosen["project_id"])}
                 _PROJECT_ROOTS[tag["project"]] = where
             if chosen.get("kind") == "work_version":
@@ -657,7 +661,6 @@ def provider_class():
         def manages(self, path: str, kind: str = ""):
             """What ``path`` is in its Tik Manager project (``Engine.item_at``): a work
             version's file, a publish's, or only inside the project; None outside."""
-            from tik.trigger import vcs
 
             if not find_project_root(path):
                 return None
@@ -670,10 +673,7 @@ def provider_class():
             if found["kind"] == "project":
                 return Managed(PROJECT)
             role = kind or kinds.kind_for([os.path.splitext(path)[1]])
-            home = project_root(vcs.host.session_path)
-            tag = {}
-            if home and not _same_root(home, engine_root(engine)):
-                tag = {"project": engine.ctx.project_id()}
+            tag = self._project_tag(engine)
             label = engine.label(found["work_id"])
             number = int(found["number"])
             if found["kind"] == "publish_version":
@@ -694,18 +694,42 @@ def provider_class():
                 status=f"Tik Manager work: {label} v{number:03d}{said}",
             )
 
-        def _new_stream(self, kind: str, name: str, fill, notes: str) -> str:
-            """A work where the Save New Work dialog says, whose v001 is a folder ``fill``
-            writes. The dialog offers the project's categories: none is ever made here."""
+        def _project_tag(self, engine) -> Dict[str, str]:
+            """``{"project": <id>}`` when a reference into ``engine``'s project would not
+            resolve from the session alone: the session is in another project, or in
+            none (a designer or Shape Author used without a saved Trigger session)."""
             from tik.trigger import vcs
 
+            root = engine_root(engine) or str(engine.project_root)
+            home = project_root(vcs.host.session_path)
+            if home and _same_root(home, root):
+                return {}
+            project_id = engine.ctx.project_id()
+            _PROJECT_ROOTS[project_id] = root
+            return {"project": project_id}
+
+        def _document(self, kind: str, write):
+            dcc = DOCUMENT_DCCS.get(kind)
+            if dcc is None:
+                raise LookupError("%s is not a document Tik Manager keeps as files" % kind)
+            formats = kinds.EXTENSIONS.get(kind) or ()
+            return documents.DocumentHandler(dcc, formats, write), (formats or ("",))[0]
+
+        def new_document_work(self, kind: str, name: str, write) -> str:
+            """Save New Work for a tool's document (Shape Author's working file, a Face
+            Designer scheme): an ordinary work of the tool, its version one file of the
+            document's format that ``write(path)`` saves while the version is made.
+            Where it goes is the quick Save New Work's answer; a name the category has
+            for this tool is that work's next version. Its reference, ``""`` when
+            cancelled."""
+            handler, extension = self._document(kind, write)
             home, ctx = self._home()
             chosen = picker.ask_new_work(
                 home,
-                DATA_DCC,
+                handler.name,
                 ctx.category_id if ctx is not None else "",
                 name.strip(),
-                file_format=(kinds.EXTENSIONS.get(kind) or ("",))[0],
+                file_format=extension,
             )
             if not chosen:
                 return ""
@@ -713,13 +737,51 @@ def provider_class():
             engine = engine_for(root)
             if engine is None:
                 raise LookupError("%s is no Tik Manager project" % root)
-            tag = {}
-            session_home = project_root(vcs.host.session_path)
-            if session_home and not _same_root(root, session_home):
-                # Another project than the session's, picked in the dialog: the work goes
-                # there, and its reference says which project (as a pick from there does).
-                tag = {"project": engine.ctx.project_id()}
-                _PROJECT_ROOTS[tag["project"]] = root
+            category_id = str(chosen["category_id"])
+            work_name = str(chosen.get("name") or "").strip()
+            work = documents.find_work(engine, category_id, work_name, handler.name)
+            if work is None:
+                work = engine.create_work(category_id, work_name, handler.name)
+            record = engine.new_work_version(
+                work.id,
+                handler,
+                str(chosen.get("notes") or "").strip(),
+                file_format=extension,
+            )
+            return reference(work.id, kind, wv=_number(record), **self._project_tag(engine))
+
+        def new_document_version(self, ref, write) -> str:
+            """The next version of the document's work, the file ``write(path)`` saves;
+            its reference."""
+            handler, extension = self._document(ref.role, write)
+            engine = self._engine(ref)
+            work, version = self._work_version(engine, ref)
+            record = engine.new_work_version(
+                work.id, handler, "", derived_from=version.id, file_format=extension
+            )
+            return reference(work.id, ref.role, wv=_number(record), **self._project_tag(engine))
+
+        def _new_stream(self, kind: str, name: str, fill, notes: str) -> str:
+            """A work where the Save New Work dialog says, whose v001 is a folder ``fill``
+            writes. The dialog offers the project's categories: none is ever made here."""
+
+            home, ctx = self._home()
+            chosen = picker.ask_new_work(
+                home,
+                DATA_DCC,
+                ctx.category_id if ctx is not None else "",
+                name.strip(),
+                file_format="",  # a data stream's version is a folder
+            )
+            if not chosen:
+                return ""
+            root = str(chosen.get("root") or "") or home
+            engine = engine_for(root)
+            if engine is None:
+                raise LookupError("%s is no Tik Manager project" % root)
+            # Another project than the session's (or no session project): the reference
+            # says which project, as a pick from there does.
+            tag = self._project_tag(engine)
             work_name = str(chosen.get("name") or "").strip()
             scratch = tempfile.mkdtemp(prefix="tik_trigger_")
             try:

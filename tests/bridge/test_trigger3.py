@@ -895,29 +895,47 @@ def test_shape_author_keeps_its_working_file_and_pack_in_tik_manager(trigger, pr
     monkeypatch.setattr(shape_author, "_vcs", lambda: vcs)
     _started(trigger, project)
     store = shape_author.TikManagerStore()
-    first = store.new_work("elf")
-    assert trigger.new_work_asked[-1][1:] == (project["category"].id, "elf")
+
+    def writes(text):
+        def save(path):
+            Path(path).write_text(text)
+            return True
+
+        return save
+
+    first = store.new_work("elf", writes("#usda 1.0 first"))
+    # A work of Shape Author's own, asked for as such, starting on the scene's category.
+    assert trigger.new_work_asked[-1] == ("shape_author", project["category"].id, "elf")
     assert store.manages(first) == "work"
-    Path(first).write_text("#usda 1.0")
-    second = store.new_version(first)
+    # Its version is one .usda file, in the work's usual place, holding what Shape
+    # Author wrote (never a folder with an empty placeholder, never under trigger3).
+    first_path = Path(first)
+    assert first_path.is_file() and first_path.read_text() == "#usda 1.0 first"
+    assert first_path.name.endswith("_elf_v001.usda")
+    assert "shape_author" in first_path.parts and "trigger3" not in first_path.parts
+    engine = project["engine"]
+    engine.refresh()
+    work = engine.get(fake_trigger.parse(vcs.manages(first, "shape_author").ref).item)
+    assert work.body["dcc"] == "shape_author"
+    (version,) = engine.index.work_versions(work.id)
+    assert not version.body.get("folder") and version.body["file_format"] == ".usda"
+    assert version.body["scene_sha256"]  # the real file's hash, recorded as it was saved
+    second = store.new_version(first, writes("#usda 1.0"))
     assert second != first and store.manages(second) == "work"
-    Path(second).write_text("#usda 1.0")
+    assert Path(second).read_text() == "#usda 1.0"
     assert store.publish(second, "first").startswith("published ")
     assert store.manages(second) == "frozen"
     assert store.manages(str(project["root"] / "by_hand.usda")) == "project"
 
     # Publish: one publish of a version, the working file and its pack together.
-    third = store.new_version(second)
-    Path(third).write_text("#usda 1.0 shapes")
+    third = store.new_version(second, writes("#usda 1.0 shapes"))
     pack = store.pack_path(third)
     assert str(project["root"]) not in pack  # written outside the project first
     Path(pack).write_text("#usda 1.0 pack")
     said = store.publish_pack(third, pack, "with the pack")
     assert said.startswith("published ") and "with its pack" in said
     assert store.manages(third) == "frozen" and not Path(pack).parent.exists()
-    engine = project["engine"]
     engine.refresh()
-    work = engine.get(fake_trigger.parse(vcs.manages(third, "shape_author").ref).item)
     newest = max(
         engine.index.publish_versions(engine.publish_of(work.id).id),
         key=lambda version: version.body["number"],
@@ -1075,3 +1093,46 @@ def test_save_new_work_outside_a_project_never_refuses(
     trigger.new_work_answer = {}
     assert vcs.save_new_work(trigger.host) == ""
     assert trigger.new_work_roots[-1] == ""
+
+
+def test_shape_author_needs_no_trigger_session(trigger, project, monkeypatch):
+    # Arda's case: Shape Author on a file saved before any project, no Trigger session:
+    # Save New Work, then the working file is found and published, never "the session
+    # is not in a Tik Manager project".
+    from tik_bridge.trigger3_setup import shape_author
+
+    vcs = provider.register()()
+    monkeypatch.setattr(shape_author, "_vcs", lambda: vcs)
+    root = str(project["engine"].project_root)
+    monkeypatch.setattr(picker, "in_dcc", lambda: types.SimpleNamespace(last_project=lambda: root))
+    trigger.host.session = None
+    assert trigger.host.session_path == ""
+    trigger.new_work_answer = {
+        "root": root,
+        "category_id": project["category"].id,
+        "name": "Shapes",
+        "notes": "",
+    }
+    store = shape_author.TikManagerStore()
+
+    def save(path):
+        Path(path).write_text("#usda 1.0")
+        return True
+
+    first = store.new_work("Shapes", save)
+    assert Path(first).is_file() and store.manages(first) == "work"
+    assert "project=" in vcs.manages(first, "shape_author").ref  # resolves on its own
+    second = store.new_version(first, save)
+    assert store.publish(second, "n").startswith("published ")
+
+
+def test_a_document_save_that_fails_makes_no_version(trigger, project, monkeypatch):
+    vcs = provider.register()()
+    _started(trigger, project)
+    with pytest.raises(RuntimeError, match="not saved"):
+        vcs.new_document_work("shape_author", "elf", lambda path: False)
+    engine = project["engine"]
+    engine.refresh()
+    works = [w for w in engine.children(project["category"].id, "work")]
+    shape = [w for w in works if w.body["dcc"] == "shape_author"]
+    assert all(not engine.index.work_versions(w.id) for w in shape)

@@ -17,6 +17,7 @@ from dataclasses import dataclass
 
 __all__ = [
     "DCC_SPECS",
+    "TOOL_SPECS",
     "DccSpec",
     "dcc_ids",
     "display_name",
@@ -149,7 +150,17 @@ DCC_SPECS: tuple[DccSpec, ...] = (
     ),
 )
 
-_BY_ID: dict[str, DccSpec] = {s.id: s for s in DCC_SPECS}
+#: Tik tools whose documents are works of their own (a work's ``dcc`` is the tool): a
+#: Shape Author working file is a ``.usda`` work, a Face Designer scheme a ``.trf`` one.
+#: Each version is the tool's own file, saved by the tool. They are not applications:
+#: nothing detects or installs them, and they claim no extension (a ``.usda`` brought
+#: in from elsewhere is not a Shape Author file), so only the tool makes their works.
+TOOL_SPECS: tuple[DccSpec, ...] = (
+    DccSpec("shape_author", "Shape Author", (".usda",)),
+    DccSpec("face_designer", "Face Designer", (".trf",)),
+)
+
+_BY_ID: dict[str, DccSpec] = {s.id: s for s in DCC_SPECS + TOOL_SPECS}
 _BY_NAME: dict[str, DccSpec] = dict(_BY_ID)
 for _spec in DCC_SPECS:
     for _alias in _spec.aliases:
@@ -158,7 +169,8 @@ _BY_EXTENSION: dict[str, DccSpec] = {ext: spec for spec in DCC_SPECS for ext in 
 
 
 def dcc_ids() -> tuple[str, ...]:
-    return tuple(_BY_ID)
+    """The applications' ids (never a tool's: :data:`TOOL_SPECS`)."""
+    return tuple(spec.id for spec in DCC_SPECS)
 
 
 def spec_for(name: str | None) -> DccSpec | None:

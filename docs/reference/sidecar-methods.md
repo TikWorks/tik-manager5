@@ -2196,6 +2196,7 @@ Params:
 - `name` (string, required)
 - `dcc` (string, required)
 - `file_format` (string, optional, default `null`, may be null)
+- `check_format` (boolean, optional, default `false`)
 
 Result: `{ok, problem, work_name, folder, file_name, path, abs_folder, abs_path, number, existing_work_id?}`
 
