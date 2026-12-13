@@ -1281,9 +1281,17 @@ TM4_CATEGORY_PLUGINS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
 }
 
 
-def default_categories() -> dict[str, dict[str, Any]]:
+#: Where TM5's default categories differ from TM4's: the extracts. Rig publishes Trigger's
+#: rig (``.mb``) and Rig Extras bundle (guides, Shape Joints, manifest) beside the session
+#: (Arda, 2026-12-13); a DCC without those extractors leaves them out and says so.
+TM5_CATEGORY_EXTRACTS: dict[str, tuple[str, ...]] = {
+    "Rig": ("source", "rig", "rig_extras"),
+}
+
+
+def tm4_default_categories() -> dict[str, dict[str, Any]]:
     """TM4's ``defaults/category_definitions.json``: its order, types, validations and
-    extracts, and ``Garbage`` archived."""
+    extracts, and ``Garbage`` archived (what a TM4 commons is compared to on import)."""
     out: dict[str, dict[str, Any]] = {}
     for name, kind in TM4_CATEGORIES.items():
         validations, extracts = TM4_CATEGORY_PLUGINS.get(name, ((), ()))
@@ -1293,6 +1301,15 @@ def default_categories() -> dict[str, dict[str, Any]]:
             "validations": list(validations),
             "extracts": list(extracts),
         }
+    return out
+
+
+def default_categories() -> dict[str, dict[str, Any]]:
+    """TM5's default categories: TM4's (:func:`tm4_default_categories`), with the extracts
+    of :data:`TM5_CATEGORY_EXTRACTS` instead where TM5 differs."""
+    out = tm4_default_categories()
+    for name, extracts in TM5_CATEGORY_EXTRACTS.items():
+        out[name]["extracts"] = list(extracts)
     return out
 
 
