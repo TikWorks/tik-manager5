@@ -75,7 +75,27 @@ _ENGINES: Dict[str, object] = {}
 
 
 def project_root(path: Optional[str]) -> Optional[str]:
-    return find_project_root(path) or os.environ.get("TIK_PROJECT_ROOT") or None
+    """The project ``path`` is in, else ``TIK_PROJECT_ROOT``'s, else the open DCC
+    scene's (a Face Designer scheme or a Shape Author file made in an unsaved Trigger
+    session belongs to the scene's project)."""
+    return (
+        find_project_root(path)
+        or os.environ.get("TIK_PROJECT_ROOT")
+        or find_project_root(scene_path())
+        or None
+    )
+
+
+def scene_path() -> str:
+    """The open Maya scene's file, or ``""`` (no Maya, or an untitled scene)."""
+    try:
+        from maya import cmds
+    except ImportError:
+        return ""
+    try:
+        return str(cmds.file(query=True, sceneName=True) or "")
+    except RuntimeError:
+        return ""
 
 
 #: Other projects' roots by project id, learnt when a field picks from one (``project=``).
@@ -211,7 +231,15 @@ def provider_class():
     """The provider class, built on Trigger's ``VersionControl``."""
     from tik.trigger.core.references import ItemRef, Resolved
     from tik.trigger.vcs import kinds
-    from tik.trigger.vcs.provider import Context, ItemInfo, VersionControl
+    from tik.trigger.vcs.provider import (
+        PROJECT,
+        PUBLISH,
+        WORK,
+        Context,
+        ItemInfo,
+        Managed,
+        VersionControl,
+    )
 
     def reference(item: str, role: str = "", **query) -> str:
         """``tik:<item>?role=<role>&<query>`` (role first, as Trigger's ``pinned`` keeps it)."""
@@ -552,17 +580,77 @@ def provider_class():
 
             return self._new_stream(kind, name, fill, "%s from Trigger" % os.path.basename(source))
 
+        def _home(self):
+            """``(session, context or None)`` of where a new stream starts: the Trigger
+            session's work, else the open scene's (the asset task's rig category, when
+            the scene is the rig's work); a session on the project with no context
+            when neither is a work."""
+            from tik.trigger import vcs
+
+            fallback = None
+            for path in (vcs.host.session_path, scene_path()):
+                if not path:
+                    continue
+                session = session_for(path, Trigger3Handler(session_path=path))
+                if session is None:
+                    continue
+                ctx = session.context()
+                if ctx is not None:
+                    return session, ctx
+                fallback = fallback or session
+            if fallback is None:
+                fallback = session_for(None, Trigger3Handler(session_path=""))
+            if fallback is None:
+                raise LookupError(
+                    "neither the session nor the scene is in a Tik Manager project (save "
+                    "one in a project, or set TIK_PROJECT_ROOT)"
+                )
+            return fallback, None
+
+        def manages(self, path: str, kind: str = ""):
+            """What ``path`` is in its Tik Manager project (``Engine.item_at``): a work
+            version's file, a publish's, or only inside the project; None outside."""
+            from tik.trigger import vcs
+
+            if not find_project_root(path):
+                return None
+            engine = engine_for(path)
+            if engine is None:
+                return None
+            found = engine.item_at(path)
+            if found is None:
+                return None
+            if found["kind"] == "project":
+                return Managed(PROJECT)
+            role = kind or kinds.kind_for([os.path.splitext(path)[1]])
+            home = project_root(vcs.host.session_path)
+            tag = {}
+            if home and not _same_root(home, engine_root(engine)):
+                tag = {"project": engine.ctx.project_id()}
+            label = engine.label(found["work_id"])
+            if found["kind"] == "publish_version":
+                return Managed(
+                    PUBLISH,
+                    reference(found["publish_id"], role, v=found["number"], **tag),
+                    label,
+                    frozen=True,
+                )
+            return Managed(
+                WORK,
+                reference(found["work_id"], role, wv=found["number"], **tag),
+                label,
+                frozen=bool(found["frozen"]),
+            )
+
         def _new_stream(self, kind: str, name: str, fill, notes: str) -> str:
             """A work where the Save New Work dialog says, whose v001 is a folder ``fill``
             writes. The dialog offers the project's categories: none is ever made here."""
-            from tik.trigger import vcs
-
-            session = session_for(vcs.host.session_path, Trigger3Handler(vcs.host))
-            ctx = session.context() if session is not None else None
-            if ctx is None:
-                raise LookupError("the session is not a Tik Manager work")
+            session, ctx = self._home()
             chosen = picker.ask_new_work(
-                session.engine.project_root, DATA_DCC, ctx.category_id, name.strip()
+                session.engine.project_root,
+                DATA_DCC,
+                ctx.category_id if ctx is not None else "",
+                name.strip(),
             )
             if not chosen:
                 return ""

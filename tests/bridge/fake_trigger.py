@@ -229,6 +229,23 @@ class Context:
         self.label, self.version, self.is_latest, self.detail = label, version, is_latest, detail
 
 
+class Managed:
+    def __init__(self, kind, ref="", label="", frozen=False):
+        self.kind, self.ref, self.label, self.frozen = kind, ref, label, frozen
+
+    @property
+    def is_item(self):
+        return self.kind in ("work", "publish")
+
+
+def kind_for(extensions, declared=""):
+    if declared:
+        return declared
+    wanted = {e if e.startswith(".") else "." + e for e in extensions}
+    known = {".trw": "weights", ".json": "face_scheme", ".usda": "shape_author", ".tr": "session"}
+    return next((known[e] for e in wanted if e in known), "file")
+
+
 class VersionControl:
     name = ""
 
@@ -323,11 +340,21 @@ def install(monkeypatch, version="3.1.0"):
     vcs.host = host
     vcs.register_provider = register_provider
     vcs.kinds = types.SimpleNamespace(
-        SESSION="session", GUIDES="guides", EXTENSIONS={"weights": (".trw",)}
+        SESSION="session",
+        GUIDES="guides",
+        FACE_SCHEME="face_scheme",
+        SHAPE_AUTHOR="shape_author",
+        EXTENSIONS={
+            "weights": (".trw",),
+            "face_scheme": (".json",),
+            "shape_author": (".usda",),
+        },
+        kind_for=kind_for,
     )
     provider = types.ModuleType("tik.trigger.vcs.provider")
     provider.Context, provider.VersionControl = Context, VersionControl
-    provider.ItemInfo = ItemInfo
+    provider.ItemInfo, provider.Managed = ItemInfo, Managed
+    provider.WORK, provider.PUBLISH, provider.PROJECT = "work", "publish", "project"
     references = types.ModuleType("tik.trigger.core.references")
     references.ItemRef, references.Resolved = ItemRef, Resolved
     references.is_reference, references.parse = is_reference, parse

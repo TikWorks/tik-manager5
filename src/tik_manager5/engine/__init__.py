@@ -18,7 +18,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
 from datetime import timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from tik_manager5.cache.local import LocalCache
@@ -1385,6 +1385,47 @@ class Engine:
         return work_versions.context_for_rel(
             mapped, self.principal, refresh=refresh and rel is None
         )
+
+    def item_at(self, abs_path: str | os.PathLike[str]) -> dict[str, Any] | None:
+        """What Tik Manager item the file ``abs_path`` belongs to: ``{kind, id, work_id,
+        publish_id, number, frozen}``, ``kind`` ``work_version`` (its scene, or a file inside
+        a work version saved as a folder) or ``publish_version`` (one of its elements, or a
+        file inside one); ``{kind: "project"}`` for any other path inside the project; None
+        outside it. For a tool that writes files by its own naming (an increment, a Save
+        As), so it never leaves a file beside a work or inside a publish."""
+        rel = self.work_versions.rel_for_path(abs_path)
+        if rel is None:
+            return None
+        refreshed = False
+        for candidate in [rel] + [p.as_posix() for p in PurePosixPath(rel).parents][:-1]:
+            opened = self.work_versions.context_for_rel(
+                candidate, self.principal, refresh=not refreshed
+            )
+            refreshed = True
+            if opened is not None:
+                return {
+                    "kind": "work_version",
+                    "id": opened.work_version_id,
+                    "work_id": opened.work_id,
+                    "publish_id": None,
+                    "number": opened.number,
+                    "frozen": self.is_frozen(opened.work_version_id),
+                }
+        from tik_manager5.engine.publishing import inputs_from_paths
+
+        published = inputs_from_paths(self.ctx, [str(abs_path)])
+        if published:
+            version = self.index.get(published[0])
+            publish = self.index.get(version.parent_id or "")
+            return {
+                "kind": "publish_version",
+                "id": version.id,
+                "work_id": publish.parent_id,
+                "publish_id": publish.id,
+                "number": int(version.body.get("number", 0)),
+                "frozen": True,
+            }
+        return {"kind": "project"}
 
     def root_map(self) -> RootMap:
         """The projects root on each OS (the ``paths`` settings), for this machine."""

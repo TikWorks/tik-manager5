@@ -841,3 +841,35 @@ def test_ask_new_work_runs_the_hub_s_save_new_work(monkeypatch):
 
     with pytest.raises(RuntimeError, match="hub failed: KeyError: 'nodes'"):
         picker.ask_new_work("/proj", "trigger3", "cat", runner=failed, hub_command=["h"])
+
+
+def test_the_provider_says_what_a_file_is(trigger, project):
+    vcs = provider.register()()
+    parse = fake_trigger.parse
+    session, _created, ref = _stream(trigger, project, vcs)
+    path = vcs.resolve(parse(ref)).path
+    found = vcs.manages(str(path))
+    assert (found.kind, found.ref, found.frozen) == ("work", ref, False)
+    assert found.label == "anim_Animation_body"
+    beside = path.parent.parent / "body_v002.trw"  # Trigger's own _v### beside the work
+    assert vcs.manages(str(beside)).kind == "project"
+    assert vcs.manages(str(project["root"].parent / "elsewhere.trw")) is None
+    pinned = vcs.publish_data(parse(ref), "body weights")
+    published = vcs.resolve(parse(pinned)).path
+    found = vcs.manages(str(published))
+    assert (found.kind, found.ref, found.frozen) == ("publish", pinned, True)
+    assert vcs.manages(str(path)).frozen  # its work version is published now
+    # the kind a designer reads it as goes into the reference
+    assert vcs.manages(str(path), "face_scheme").ref.startswith(f"tik:{parse(ref).item}?role=face")
+
+
+def test_a_new_stream_starts_at_the_scene_s_work_without_a_session(trigger, project, monkeypatch):
+    vcs = provider.register()()
+    session, _created = _started(trigger, project)
+    scene = session.context()
+    saved = trigger.host.session_path
+    trigger.host.session = None  # a Face Designer scheme with no Trigger session
+    assert trigger.host.session_path == ""
+    monkeypatch.setattr(provider, "scene_path", lambda: saved)  # the rig's scene
+    made = vcs.new_work("face_scheme", "face")
+    assert made and trigger.new_work_asked[-1] == ("trigger3", scene.category_id, "face")
