@@ -51,6 +51,7 @@ from tik_manager5_hub import theme
 from tik_manager5_hub.api import HubApi, HubError
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.display import author_name, human_size, local_time
+from tik_manager5_hub.views.node_icons import node_icon
 
 __all__ = ["PickerDialog", "layout_store", "tree_rows"]
 
@@ -472,6 +473,7 @@ class PickerDialog(QDialog):
             self._say(f"Could not read the project: {exc.message}", "danger")
             return
         rows = tree_rows(nodes)
+        ratio = self.tree.devicePixelRatioF()
 
         def add(parent_item, parent_id) -> None:
             for node in rows.get(parent_id, ()):
@@ -480,6 +482,9 @@ class PickerDialog(QDialog):
                     label = f"{label}  (v{int(node['latest_number']):03d})"
                 item = QTreeWidgetItem([label])
                 item.setData(0, NODE_ROLE, node)
+                icon = node_icon(node, ratio)
+                if icon is not None:
+                    item.setIcon(0, icon)
                 if parent_item is None:
                     self.tree.addTopLevelItem(item)
                 else:

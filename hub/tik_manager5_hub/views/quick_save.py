@@ -45,6 +45,7 @@ from PySide6.QtWidgets import (
 from tik_manager5_hub.api import HubApi, HubError
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.dialogs import FormDialog
+from tik_manager5_hub.views.node_icons import node_icon
 from tik_manager5_hub.views.picker_dialog import (
     NODE_ROLE,
     _project_of,
@@ -309,6 +310,7 @@ class QuickSaveDialog(FormDialog):
             return
         self._nodes = {node["id"]: node for node in nodes}
         rows = tree_rows(nodes)
+        ratio = self.tree.devicePixelRatioF()
 
         def add(parent_item, parent_id) -> None:
             for node in rows.get(parent_id, ()):
@@ -320,6 +322,9 @@ class QuickSaveDialog(FormDialog):
                     continue
                 item = QTreeWidgetItem([self._row_text(node)])
                 item.setData(0, NODE_ROLE, node)
+                icon = node_icon(node, ratio)
+                if icon is not None:
+                    item.setIcon(0, icon)
                 if node["kind"] == "work" and not self._ours(node):
                     # Another application's work: never this file's next version.
                     item.setForeground(0, QBrush(_DIM))

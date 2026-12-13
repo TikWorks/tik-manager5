@@ -148,3 +148,23 @@ def test_short_name():
     assert short_name("face_Rig_weights", "face", "Rig") == "weights"
     assert short_name("face_Rig", "face", "Rig") == ""
     assert short_name("other", "face", "Rig") == "other"
+
+
+def test_the_tree_shows_the_main_window_s_icons(qtbot, api, project):
+    from tik_manager5_hub.views.picker_dialog import NODE_ROLE, PickerDialog
+
+    _root, info = project
+    dialog = _dialog(qtbot, api, category_id=info["anim_category_id"])
+    picker = PickerDialog(api, "cache", ["abc"])
+    qtbot.addWidget(picker)
+    for tree in (dialog.tree, picker.tree):
+        seen = {}
+        stack = [tree.topLevelItem(index) for index in range(tree.topLevelItemCount())]
+        while stack:
+            item = stack.pop()
+            node = item.data(0, NODE_ROLE)
+            seen.setdefault(node["kind"], []).append(not item.icon(0).isNull())
+            stack += [item.child(index) for index in range(item.childCount())]
+        # a subproject's TM4 icon, a category's ring, a work's DCC logo
+        for kind in ("subproject", "category", "work"):
+            assert seen.get(kind) and all(seen[kind]), kind
