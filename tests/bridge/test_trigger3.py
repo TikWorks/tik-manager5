@@ -857,6 +857,7 @@ def test_the_provider_says_what_a_file_is(trigger, project):
     found = vcs.manages(str(path))
     assert (found.kind, found.ref, found.frozen) == ("work", ref, False)
     assert found.label == "anim_Animation_body"
+    assert found.status == "Tik Manager work: anim_Animation_body v001"  # the footer's
     beside = path.parent.parent / "body_v002.trw"  # Trigger's own _v### beside the work
     assert vcs.manages(str(beside)).kind == "project"
     assert vcs.manages(str(project["root"].parent / "elsewhere.trw")) is None
@@ -864,7 +865,9 @@ def test_the_provider_says_what_a_file_is(trigger, project):
     published = vcs.resolve(parse(pinned)).path
     found = vcs.manages(str(published))
     assert (found.kind, found.ref, found.frozen) == ("publish", pinned, True)
+    assert found.status == "Tik Manager publish: anim_Animation_body v001, read-only"
     assert vcs.manages(str(path)).frozen  # its work version is published now
+    assert "make a New Version" in vcs.manages(str(path)).status
     # the kind a designer reads it as goes into the reference
     assert vcs.manages(str(path), "face_scheme").ref.startswith(f"tik:{parse(ref).item}?role=face")
 

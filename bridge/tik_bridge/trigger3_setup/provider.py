@@ -633,18 +633,23 @@ def provider_class():
             if home and not _same_root(home, engine_root(engine)):
                 tag = {"project": engine.ctx.project_id()}
             label = engine.label(found["work_id"])
+            number = int(found["number"])
             if found["kind"] == "publish_version":
                 return Managed(
                     PUBLISH,
-                    reference(found["publish_id"], role, v=found["number"], **tag),
+                    reference(found["publish_id"], role, v=number, **tag),
                     label,
                     frozen=True,
+                    status=f"Tik Manager publish: {label} v{number:03d}, read-only",
                 )
+            frozen = bool(found["frozen"])
+            said = ", published: make a New Version to change it" if frozen else ""
             return Managed(
                 WORK,
-                reference(found["work_id"], role, wv=found["number"], **tag),
+                reference(found["work_id"], role, wv=number, **tag),
                 label,
-                frozen=bool(found["frozen"]),
+                frozen=frozen,
+                status=f"Tik Manager work: {label} v{number:03d}{said}",
             )
 
         def _new_stream(self, kind: str, name: str, fill, notes: str) -> str:

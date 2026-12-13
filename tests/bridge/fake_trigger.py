@@ -230,8 +230,9 @@ class Context:
 
 
 class Managed:
-    def __init__(self, kind, ref="", label="", frozen=False):
+    def __init__(self, kind, ref="", label="", frozen=False, status=""):
         self.kind, self.ref, self.label, self.frozen = kind, ref, label, frozen
+        self.status = status
 
     @property
     def is_item(self):
