@@ -42,6 +42,7 @@ from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.conflict_dialog import CONFLICT_HINT, field_name
 from tik_manager5_hub.views.display import deleted_text, omitted_text, resized
 from tik_manager5_hub.views.icons import subproject_pixmap
+from tik_manager5_hub.views.node_icons import task_icon_of
 from tik_manager5_hub.views.task_status import (
     STATUS_LABELS,
     STATUSES,
@@ -113,8 +114,9 @@ def _task_tooltip(node: dict[str, Any]) -> str:
 
 
 class _NodeDelegate(QStyledItemDelegate):
-    """Draws a subproject's TM4 icon in its TM4 colour, or a category's glyph (a task has
-    none), the label, and a task's status glyph once it has one."""
+    """Draws a subproject's TM4 icon in its TM4 colour, a task's box in its type's colour
+    (checked when done), or a category's glyph, the label, and a task's status glyph once
+    it has one."""
 
     #: The compact density: shorter rows.
     compact = False
@@ -156,7 +158,11 @@ class _NodeDelegate(QStyledItemDelegate):
             icon = subproject_pixmap(node.get("type"), _ICON, dimmed, ratio)
             painter.drawPixmap(cx - _ICON // 2, cy - _ICON // 2, icon)
         elif kind == "task":
-            pass  # a task needs no glyph: it is the row without an icon
+            # Arda's task box in its type's colour, checked once the task is done.
+            ratio = opt.widget.devicePixelRatioF() if opt.widget else 1.0
+            icon = task_icon_of(node, ratio, dimmed)
+            if icon is not None:
+                painter.drawPixmap(cx - _ICON // 2, cy - _ICON // 2, icon)
         else:
             painter.setPen(QPen(accent, 1.4))
             painter.setBrush(Qt.BrushStyle.NoBrush)

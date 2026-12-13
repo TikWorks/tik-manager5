@@ -165,6 +165,26 @@ def test_the_tree_shows_the_main_window_s_icons(qtbot, api, project):
             node = item.data(0, NODE_ROLE)
             seen.setdefault(node["kind"], []).append(not item.icon(0).isNull())
             stack += [item.child(index) for index in range(item.childCount())]
-        # a subproject's TM4 icon, a category's ring, a work's DCC logo
-        for kind in ("subproject", "category", "work"):
+        # a subproject's TM4 icon, a task's box, a category's ring, a work's DCC logo
+        for kind in ("subproject", "task", "category", "work"):
             assert seen.get(kind) and all(seen[kind]), kind
+
+
+def test_a_task_s_box_takes_its_type_s_colour_and_a_check_when_done(qapp):
+    from PySide6.QtGui import QColor
+
+    from tik_manager5_hub.views import node_icons
+    from tik_manager5_hub.views.icons import ICON_COLORS
+
+    shot = {"kind": "task", "task_kind": "shot", "task_status": "in_progress"}
+    box = node_icons.task_icon_of(shot).toImage()
+    done = node_icons.task_icon_of(dict(shot, task_status="done")).toImage()
+    assert box != done  # the check mark
+    colours = {
+        box.pixelColor(x, y).name()
+        for x in range(box.width())
+        for y in range(box.height())
+        if box.pixelColor(x, y).alpha() == 255
+    }
+    assert colours == {QColor(ICON_COLORS["shot"]).name()}  # tinted, nothing else
+    assert node_icons.task_colour({"task_kind": "character"}) == ICON_COLORS["asset"]

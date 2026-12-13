@@ -6,7 +6,7 @@ icon changed in this folder changes everywhere at once. Nothing keeps a copy: a 
 that needs a variable rather than a path (Houdini's shelf file) gets this folder from
 :data:`ENV`, which its package sets.
 
-Today these are TM4's official images (TIK, New Version, Publish).
+TM4's official images (TIK, New Version, Publish), and the task box.
 
 Python 3.9 syntax, standard library only.
 """
@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import os
 
-__all__ = ["ENV", "FOLDER", "HUB", "NEW_VERSION", "PUBLISH", "path"]
+__all__ = ["ENV", "FOLDER", "HUB", "NEW_VERSION", "PUBLISH", "TASK", "TASK_DONE", "path"]
 
 #: This folder.
 FOLDER = os.path.dirname(os.path.abspath(__file__))
@@ -28,6 +28,10 @@ HUB = "tik_hub.png"
 NEW_VERSION = "tik_new_version.png"
 #: Publish.
 PUBLISH = "tik_publish.png"
+#: A task in a project tree: a box, drawn white for the tree to tint with the task's
+#: type colour (Arda's design), and the same box checked once the task is done.
+TASK = "tik_task.svg"
+TASK_DONE = "tik_task_done.svg"
 
 
 def path(name: str) -> str:

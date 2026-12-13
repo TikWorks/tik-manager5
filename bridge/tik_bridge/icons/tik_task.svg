@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <!-- A task: a small box. Drawn white; the tree tints it with the colour of the
+       task's type (asset, shot, global), as its subproject's icon is. -->
+  <rect x="5" y="5" width="14" height="14" rx="2.5" ry="2.5"
+        fill="none" stroke="#ffffff" stroke-width="2.4"/>
+</svg>

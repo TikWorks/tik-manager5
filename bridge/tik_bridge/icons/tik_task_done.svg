@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <!-- A task that is done: the task box with a check mark inside. Drawn white;
+       the tree tints it with the colour of the task's type. -->
+  <rect x="5" y="5" width="14" height="14" rx="2.5" ry="2.5"
+        fill="none" stroke="#ffffff" stroke-width="2.4"/>
+  <path d="M8.4 12.3 L11 14.9 L15.8 9.4"
+        fill="none" stroke="#ffffff" stroke-width="2.4"
+        stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
