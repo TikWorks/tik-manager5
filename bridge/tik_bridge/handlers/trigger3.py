@@ -114,6 +114,14 @@ class Trigger3Handler(DccHandler):
 
     def _save_as(self, abs_path: str) -> str:
         written = str(self.host.save_as(abs_path) or abs_path)
+        if os.path.normcase(os.path.abspath(written)) != os.path.normcase(
+            os.path.abspath(abs_path)
+        ):
+            # Trigger kept the session elsewhere (an older Trigger whose Save As was
+            # cancelled): never record that other file as this version.
+            raise RuntimeError(
+                "Trigger did not save the session at %s (it is still %s)" % (abs_path, written)
+            )
         self._write_stamps(written)
         return written
 

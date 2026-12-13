@@ -1136,3 +1136,17 @@ def test_a_document_save_that_fails_makes_no_version(trigger, project, monkeypat
     works = [w for w in engine.children(project["category"].id, "work")]
     shape = [w for w in works if w.body["dcc"] == "shape_author"]
     assert all(not engine.index.work_versions(w.id) for w in shape)
+
+
+def test_a_session_kept_elsewhere_is_never_recorded_as_the_version(trigger, project, monkeypatch):
+    # An older Trigger whose Save As was cancelled answered the old session path; Tik
+    # Manager recorded face_Rig_v001.tr as v002 and v003. It now refuses the version.
+    session, _created = _started(trigger, project)
+    first = trigger.host.session_path
+    monkeypatch.setattr(trigger.host, "save_as", lambda path: Path(first))
+    result = session.increment_version("again")
+    assert not result.ok and "did not save" in result.message
+    engine = project["engine"]
+    engine.refresh()
+    (work,) = engine.children(project["category"].id, "work")
+    assert [v.body["number"] for v in engine.index.work_versions(work.id)] == [1]
