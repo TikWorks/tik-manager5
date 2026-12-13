@@ -754,7 +754,7 @@ Params:
 - `work_id` (string, required)
 - `extensions` (array, optional, default `[]`): [".tr"]; [] any
 - `published_only` (boolean, optional, default `false`): Leave the work versions out (a field that only reads).
-- `roles` (array, optional, default `[]`): Elements of these roles only (["joints"]), and no work version.
+- `roles` (array, optional, default `[]`): Elements of these roles only (["rig_extras"]), and no work version. A bundle that names its pieces offers each fitting piece (`piece`).
 
 Result: `{candidates: PickCandidate[]}`
 

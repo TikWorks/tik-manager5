@@ -82,15 +82,47 @@ def role_fits(role: str, roles: tuple[str, ...]) -> bool:
 
 
 def _elements(engine: Any, version: Any, wanted: tuple[str, ...], roles: tuple[str, ...] = ()):
-    """``(role, path)`` of each of a publish version's elements that fits ``wanted`` (and
-    ``roles``)."""
+    """``(role, path, piece)`` of each of a publish version's elements that fits ``wanted``
+    (and ``roles``). A bundle that names its pieces offers each piece that fits, by name
+    (one mesh's Shape Joints in a rig's extras); any other offers its first fitting file,
+    with no piece."""
     for element in version.body.get("elements") or ():
-        if not role_fits(str(element.get("role") or ""), roles):
+        role = str(element.get("role") or "")
+        if not role_fits(role, roles):
             continue
         rel = str(element.get("path") or "")
-        found = _resolve(engine.ctx.file_path(version, rel), wanted) if rel else None
+        if not rel:
+            continue
+        where = engine.ctx.file_path(version, rel)
+        pieces = element.get("pieces") if isinstance(element.get("pieces"), dict) else None
+        offered = _file_pieces(where, pieces, wanted) if wanted and pieces else []
+        if offered:
+            for name, found in offered:
+                yield role, found, name
+            continue
+        found = _resolve(where, wanted)
         if found is not None:
-            yield str(element.get("role") or ""), found
+            yield role, found, ""
+
+
+def _file_pieces(where: Path, pieces: dict, wanted: tuple[str, ...]) -> list:
+    """``[(name, file)]`` of a bundle's pieces that are one file with a ``wanted``
+    extension, by name; a piece that is a frame sequence is no single file to pick."""
+    out = []
+    for name in sorted(pieces):
+        piece = pieces[name] if isinstance(pieces[name], dict) else {}
+        rel = str(piece.get("path") or "")
+        if not rel or piece.get("sequential") or Path(rel).suffix.lower() not in wanted:
+            continue
+        found = where.joinpath(*rel.split("/"))
+        if found.is_file():
+            out.append((name, found))
+    return out
+
+
+def _element_label(role: str, piece: str) -> str:
+    """``role``, or ``role / piece`` for one piece of a bundle."""
+    return f"{role} / {piece}" if piece else role
 
 
 def _about(version: Any) -> dict[str, Any]:
@@ -110,8 +142,8 @@ def pick_candidates(
     published_only: bool = False,
     roles: Iterable[str] = (),
 ) -> list[dict[str, Any]]:
-    """``[{id, kind, number, role, label, path, work_id, publish_id, via, created_by,
-    created_at, notes}]`` for the work's
+    """``[{id, kind, number, role, piece, label, path, work_id, publish_id, via,
+    created_by, created_at, notes}]`` for the work's
     versions whose file (or element) fits ``extensions``: the LIVE and PROMOTED pointers
     (``kind`` ``publish``, ``id`` the publish version each resolves to), then the publish
     versions, then the work versions (none with ``published_only``), newest first in
@@ -130,7 +162,7 @@ def pick_candidates(
             if pointed is None:
                 continue
             number = int(pointed.body.get("number", 0))
-            for role, found in _elements(engine, pointed, wanted, roles):
+            for role, found, piece in _elements(engine, pointed, wanted, roles):
                 out.append(
                     {
                         "id": pointed.id,
@@ -138,7 +170,9 @@ def pick_candidates(
                         "via": via,
                         "number": number,
                         "role": role,
-                        "label": f"{work_label} {via.upper()} (v{number:03d}) {role}",
+                        "piece": piece,
+                        "label": f"{work_label} {via.upper()} (v{number:03d}) "
+                        f"{_element_label(role, piece)}",
                         "path": found.as_posix(),
                         "work_id": work_id,
                         "publish_id": publish.id,
@@ -150,14 +184,16 @@ def pick_candidates(
             if index.is_deleted(version.id) or omitted_info(index, version.id):
                 continue
             number = int(version.body.get("number", 0))
-            for role, found in _elements(engine, version, wanted, roles):
+            for role, found, piece in _elements(engine, version, wanted, roles):
                 out.append(
                     {
                         "id": version.id,
                         "kind": "publish_version",
                         "number": number,
                         "role": role,
-                        "label": f"{work_label} publish v{number:03d} {role}",
+                        "piece": piece,
+                        "label": f"{work_label} publish v{number:03d} "
+                        f"{_element_label(role, piece)}",
                         "path": found.as_posix(),
                         "work_id": work_id,
                         "publish_id": publish.id,
@@ -182,6 +218,7 @@ def pick_candidates(
                 "kind": "work_version",
                 "number": number,
                 "role": "",
+                "piece": "",
                 "label": f"{work_label} v{number:03d}",
                 "path": found.as_posix(),
                 "work_id": work_id,

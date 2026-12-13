@@ -182,6 +182,42 @@ def write_bundle(publish_set, target, store_root):
         (target / "manifest.json").write_text(json.dumps({"inputs": publish_set.inputs}))
 
 
+PUBLISHED_INPUTS = "published_inputs"
+
+
+def write_session(publish_set, target, store_root):
+    """Trigger's: the published .tr alone, its inputs in its meta."""
+    target = Path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    store_root.mkdir(parents=True, exist_ok=True)
+    (store_root / "shared.bin").write_text("dependency")
+    data = json.loads(publish_set.session_file.read_text() or "{}")
+    if publish_set.inputs:
+        data.setdefault("meta", {})[PUBLISHED_INPUTS] = list(publish_set.inputs)
+    target.write_text(json.dumps(data))
+    return target
+
+
+def write_extras(publish_set, target, session_name, store_root):
+    """Trigger's: the guides, the Shape Joints files and the manifest; their pieces."""
+    target = Path(target)
+    target.mkdir(parents=True, exist_ok=True)
+    pieces = {}
+    for artifact in publish_set.artifacts:
+        if artifact.kind == "guides":
+            name = artifact.path.name
+            (target / name).write_text(Path(artifact.path).read_text())
+            pieces["guides"] = name
+        elif artifact.kind == "shape_joints":
+            name = artifact.path.name
+            (target / name).write_text(Path(artifact.path).read_text())
+            pieces["shape_joints_" + name[: -len("_joints.usda")]] = name
+    manifest = {"session": session_name, "inputs": list(publish_set.inputs)}
+    (target / "manifest.json").write_text(json.dumps(manifest))
+    pieces["manifest"] = "manifest.json"
+    return pieces
+
+
 def pin_to_inputs(document, inputs):
     """Trigger's: point every reference at the input naming the same item."""
     pinned = {}
@@ -370,6 +406,8 @@ def install(monkeypatch, version="3.1.0"):
     exceptions.ActionExecutionError = ActionExecutionError
     publish_set = types.ModuleType("tik.trigger.core.publish_set")
     publish_set.PublishSet, publish_set.write_bundle = PublishSet, write_bundle
+    publish_set.write_session, publish_set.write_extras = write_session, write_extras
+    publish_set.PUBLISHED_INPUTS = PUBLISHED_INPUTS
     publish_set.pin_to_inputs = pin_to_inputs
     data = types.ModuleType("tik.trigger.actions.publish.data")
     data.publish_dependencies = publish_dependencies

@@ -46,6 +46,8 @@ DCC_MODULES = {
     # Affinity runs no Python and takes no plugins: its plugins run in Tik Manager's own.
     "affinity": "tik_bridge.handlers.affinity",
     "trigger3": "tik.trigger",
+    # Shape Author is a Tik tool, installed with Trigger (``tik dcc install trigger3``).
+    "shape_author": "tik.trigger",
 }
 
 

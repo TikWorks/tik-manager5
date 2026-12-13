@@ -7,8 +7,9 @@ appends to, and this module's :func:`register` (run by that plugin) hands it a
 ``shape_author`` tool, each version one ``.usda`` file Shape Author writes itself
 (``tik_bridge.documents``; Open from, Save New Work, New Version), whose Publish is one
 publish with two elements, the working file (``shapes``) and the pack (``pack``),
-which the morph action picks. Shape Author also poses on a rig publish's ``joints``
-element (:meth:`TikManagerStore.pick_joints`).
+which the morph action picks. Shape Author also poses on a rig publish's Shape Joints:
+a piece of its Rig Extras, which the ``shape_joints`` ingestor brings in
+(:meth:`TikManagerStore.pick_joints`).
 
 It goes through Trigger's Tik Manager provider, so a work starts where the open
 Maya scene's work is (the asset task's category), never a category of its own.
@@ -28,9 +29,8 @@ EXTENSIONS = [".usda"]
 #: The publish's elements: the working file (its entry) and the pack.
 SHAPES_ROLE = "shapes"
 PACK_ROLE = "pack"
-#: The rig publish's element Trigger's Shape Joints action writes (``joints``, or
-#: ``joints_<mesh>`` for several meshes).
-JOINTS_ROLE = "joints"
+#: The ingestor that brings a rig publish's Shape Joints piece in.
+JOINTS_INGESTOR = "shape_joints"
 
 
 def _vcs():
@@ -95,13 +95,41 @@ class TikManagerStore:
         _vcs().launch(None)
 
     def pick_joints(self, current: str) -> str:
-        """A rig publish's Joints file, picked: its reference (``via=live`` when the
-        LIVE pointer is picked, so the document follows the rig), or ``""``.
-        ``current`` is the reference the document poses on now."""
+        """A rig publish's Shape Joints, picked (one mesh's piece of its Rig Extras) and
+        ingested by the ``shape_joints`` ingestor: its reference (``via=live`` when the
+        LIVE pointer is picked, so the document follows the rig), or ``""``. ``current``
+        is the reference the document poses on now."""
+        from tik_bridge.handlers.trigger3 import RIG_EXTRAS
+
         active = _vcs()
-        return str(
-            active.pick(JOINTS_ROLE, EXTENSIONS, False, current=current, roles=[JOINTS_ROLE]) or ""
+        ref = str(
+            active.pick(RIG_EXTRAS, EXTENSIONS, False, current=current, roles=[RIG_EXTRAS]) or ""
         )
+        if ref:
+            self._ingest(active, ref)
+        return ref
+
+    @staticmethod
+    def _ingest(active, ref: str) -> str:
+        """Run the ``shape_joints`` ingestor on the piece ``ref`` names; the joints file
+        it took. Raises with the ingest's own sentence when it refuses."""
+        from tik_bridge.handlers.shape_author import ShapeAuthorHandler
+        from tik_bridge.handlers.trigger3 import RIG_EXTRAS
+        from tik_bridge.session import Session
+
+        parsed = _parse(ref)
+        piece = str(parsed.query.get("piece") or "")
+        if not piece:
+            raise LookupError("Pick one mesh's Shape Joints in the rig's Rig Extras.")
+        engine = active._engine(parsed)
+        _publish, version = active._publish_version(engine, parsed)
+        handler = ShapeAuthorHandler()
+        result = Session(engine, handler).ingest(
+            version.id, element=RIG_EXTRAS, ingestor=JOINTS_INGESTOR, piece=piece
+        )
+        if not result.ok:
+            raise RuntimeError(result.message)
+        return handler.taken
 
     def resolve(self, value: str) -> str:
         """The Joints file a reference names now."""

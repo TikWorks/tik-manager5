@@ -16,7 +16,7 @@ import pytest
 
 from tik_bridge import icons, picker, trigger3_setup
 from tik_bridge.handlers import handler_for
-from tik_bridge.handlers.trigger3 import Trigger3Handler, session_file_in
+from tik_bridge.handlers.trigger3 import RIG_EXTRAS, Trigger3Handler, session_file_in
 from tik_bridge.plugins import builtin_folders
 from tik_bridge.session import Session
 from tik_bridge.trigger3_setup import provider, publish
@@ -171,7 +171,7 @@ def test_guides_ingest_is_stamped_and_saved_beside_the_session(trigger, tmp_path
 def test_exports_without_a_publish_set(trigger, tmp_path):
     handler = Trigger3Handler()
     with pytest.raises(RuntimeError, match="Save the Trigger session"):
-        handler.write_bundle(str(tmp_path / "out" / "SOURCE_rig_v001"))
+        handler.write_session(str(tmp_path / "out" / "rig_v001.tr"))
     trigger.host.session.guides.modules = ["spine"]
     handler.save_as(str(tmp_path / "rig_v001.tr"))
 
@@ -180,11 +180,15 @@ def test_exports_without_a_publish_set(trigger, tmp_path):
     assert json.loads(trg.read_text()) == {"guides": ["spine"], "drawn": True}
     assert trigger.host.session.guides.drawn is False  # put back as it was
 
-    bundle = tmp_path / "publish" / "SOURCE_rig_v001"
-    bundle.parent.mkdir()
-    handler.write_bundle(str(bundle))
-    assert sorted(p.name for p in bundle.iterdir()) == ["rig_v001.tr", "rig_v001.trg"]
-    assert (bundle.parent / "_store" / "shared.bin").is_file()
+    # The session is the .tr alone; the guides go in the rig extras, with the manifest.
+    published = tmp_path / "publish" / "rig_v001.tr"
+    handler.write_session(str(published))
+    assert sorted(p.name for p in published.parent.iterdir()) == ["_store", "rig_v001.tr"]
+    assert json.loads(published.read_text())["guides"] == ["spine"]
+    extras = tmp_path / "publish" / "rig_rig_extras"
+    pieces = handler.write_extras(str(extras), "rig_v001.tr")
+    assert pieces == {"guides": "rig_v001.trg", "manifest": "manifest.json"}
+    assert json.loads((extras / "manifest.json").read_text())["session"] == "rig_v001.tr"
 
     rig = tmp_path / "rig.mb"
     handler.build_rig(str(rig))
@@ -220,8 +224,14 @@ def test_exports_copy_what_the_publish_set_holds(trigger, tmp_path):
     assert (tmp_path / "rig.mb").read_text() == "trigger's rig"
     assert json.loads((tmp_path / "g.trg").read_text())["guides"] == ["arm"]
     assert trigger.host.session.built == 0 and trigger.cmds.saved == []
-    handler.write_bundle(str(tmp_path / "pub" / "SOURCE_rig_v001"))
-    assert (tmp_path / "pub" / "SOURCE_rig_v001" / "rig_v001.trg").is_file()
+    pieces = handler.write_extras(str(tmp_path / "pub" / "rig_rig_extras"), "rig_v001.tr")
+    assert pieces["guides"] == "built.trg"
+    handler.write_session(str(tmp_path / "pub" / "rig_v001.tr"))
+    assert sorted(p.name for p in (tmp_path / "pub").iterdir()) == [
+        "_store",
+        "rig_rig_extras",
+        "rig_v001.tr",
+    ]
     publish_set.artifacts = []
     with pytest.raises(RuntimeError, match="carries no rig"):
         handler.build_rig(str(tmp_path / "rig2.mb"))
@@ -231,11 +241,11 @@ def test_exports_copy_what_the_publish_set_holds(trigger, tmp_path):
 
 
 def test_every_plugin_loads(registry):
+    # Arda: the session (.tr), the rig (.mb), and everything else in the rig extras.
     assert {i.name for i in registry.plugins("extractor", "trigger3")} == {
         "source",
-        "guides",
         "rig",
-        "joints",
+        RIG_EXTRAS,
     }
     assert {i.name for i in registry.plugins("ingestor", "trigger3")} == {
         "guides",
@@ -280,11 +290,17 @@ def test_session_new_version_ingest_and_publish(trigger, project, registry):
     published = session.publish("first")
     assert published.ok, (published.message, published.details)
     elements = {e["role"]: e["path"] for e in published.publish_version.body["elements"]}
-    assert set(elements) == {"source", "guides", "rig"}
+    assert set(elements) == {"source", "rig", RIG_EXTRAS}
     root = Path(project["root"])
-    bundle = root / elements["source"]
-    assert bundle.is_dir() and bundle.name.startswith("SOURCE_") and bundle.name.endswith("_v001")
+    bundle = root / elements["source"]  # the .tr alone, as a work version is
+    assert bundle.is_file() and bundle.name.endswith("_v001.tr")
     assert (bundle.parent / "_store" / "shared.bin").is_file()  # beside it, kept
+    extras = root / elements[RIG_EXTRAS]
+    assert sorted(p.suffix for p in extras.iterdir()) == [".json", ".trg"]
+    (extras_element,) = [
+        e for e in published.publish_version.body["elements"] if e["role"] == RIG_EXTRAS
+    ]
+    assert set(extras_element["pieces"]) == {"guides", "manifest"}
     assert (root / elements["rig"]).suffix == ".mb"
 
     # The picker offers LIVE, what was published, then the work versions, newest first;
@@ -300,23 +316,21 @@ def test_session_new_version_ingest_and_publish(trigger, project, registry):
     publish_id = project["engine"].publish_of(work_id).id
     assert found[0]["via"] == "live" and {c["publish_id"] for c in found} == {publish_id}
     assert {c["work_id"] for c in found} == {work_id}
-    assert found[1]["path"].endswith(".tr") and str(bundle.as_posix()) in found[1]["path"]
+    assert found[1]["path"] == bundle.as_posix()
     assert found[0]["path"] == found[1]["path"]
     published_only = pick_candidates(project["engine"], work_id, [".tr"], published_only=True)
     assert [c["kind"] for c in published_only] == ["publish", "publish_version"]
     guides_only = pick_candidates(project["engine"], work_id, ["trg"])
-    # The bundle folder offers the guides inside it too.
+    # The rig extras bundle offers the guides inside it.
     assert {(c["kind"], c["role"]) for c in guides_only} == {
-        ("publish", "source"),
-        ("publish", "guides"),
-        ("publish_version", "source"),
-        ("publish_version", "guides"),
+        ("publish", RIG_EXTRAS),
+        ("publish_version", RIG_EXTRAS),
     }
     everything = pick_candidates(project["engine"], work_id)
     assert {c["role"] for c in everything if c["kind"] == "publish_version"} == {
         "source",
-        "guides",
         "rig",
+        RIG_EXTRAS,
     }
     assert [c for c in everything if c["role"] == "source"][0]["path"] == bundle.as_posix()
 
@@ -677,16 +691,17 @@ def test_tik_publish_publishes_the_data_first(trigger, project, registry):
     assert sorted(rig_version.body["inputs"]) == sorted(expected)
 
     # Open as Built pins every reference back to what the rig read.
-    bundle = root / [e["path"] for e in rig_version.body["elements"] if e["role"] == "source"][0]
-    tr = sorted(bundle.glob("*.tr"))[0]
+    tr = root / [e["path"] for e in rig_version.body["elements"] if e["role"] == "source"][0]
+    meta = json.loads(tr.read_text())["meta"]  # the inputs the publish read
+    assert meta["published_inputs"] == [body_pinned, face_pinned]
     unprotect(tr)  # the package is read-only (protect.py); Windows refuses the write
-    tr.write_text(json.dumps({"guides": [], "document": publish_set.document}))
+    tr.write_text(json.dumps({"guides": [], "document": publish_set.document, "meta": meta}))
     vcs.resolve(parse(face)).path.write_bytes(b"face v2")
     face_v2 = vcs.new_data_version(parse(face_live))
     vcs.resolve(parse(face_v2)).path.write_bytes(b"face v2")
     vcs.publish_data(parse(face_v2), "face v2")  # LIVE moves on to v002
     handler = Trigger3Handler(trigger.host)
-    assert handler.open_as_built(str(bundle)) == 1
+    assert handler.open_as_built(str(tr)) == 1
     assert trigger.host.session.document["face"] == face_pinned
     assert trigger.host.session.document["body"] == body_pinned
     assert trigger.host.session.touched == 1
@@ -1000,14 +1015,25 @@ def test_save_new_work_into_another_project_the_dialog_picked(trigger, project, 
     assert len(project["engine"].children(project["category"].id, "work")) == 1  # the rig only
 
 
-def test_the_rig_publish_carries_its_joints_element(trigger, project, registry, monkeypatch):
+def test_shape_author_ingests_a_mesh_s_shape_joints_from_the_rig_extras(
+    trigger, project, registry, monkeypatch
+):
+    # Arda (TW-152): Tik Publish's elements are the session (.tr), the rig (.mb) and the
+    # Rig Extras bundle (guides, manifest, one Shape Joints file per mesh, each a piece).
+    # Shape Author's rig-joints entries pick one mesh's piece and run the shape_joints
+    # ingestor on it.
     action = publish.register()()
     session, created = _started(trigger, project)
+    _same_artist(project)
     root = Path(project["root"])
     built = root / "built.mb"
     built.write_text("trigger's rig")
-    joints = root / "head_joints.usda"
-    joints.write_text("#usda 1.0")
+    tmp = root / "_publish_tmp"
+    tmp.mkdir()
+    head = tmp / "head_joints.usda"
+    head.write_text("#usda 1.0 head")
+    teeth = tmp / "teeth_joints.usda"
+    teeth.write_text("#usda 1.0 teeth")
     guides = _guides(root / "built.trg", ["spine"])
     publish_set = fake_trigger.PublishSet(
         trigger.host.session.file_path,
@@ -1015,46 +1041,81 @@ def test_the_rig_publish_carries_its_joints_element(trigger, project, registry, 
         [
             fake_trigger.Artifact("guides", guides),
             fake_trigger.Artifact("rig", built),
-            fake_trigger.Artifact("joints", joints),
+            fake_trigger.Artifact("shape_joints", head),
+            fake_trigger.Artifact("shape_joints", teeth),
         ],
     )
     action.notes = "rig v1"
     action.deliver(publish_set, types.SimpleNamespace(session=trigger.host.session, log=print))
     engine = project["engine"]
     engine.refresh()
-    rig = engine.publish_of(created.work_version.parent_id)
+    work_id = created.work_version.parent_id
+    rig = engine.publish_of(work_id)
     (version,) = engine.index.publish_versions(rig.id)
-    elements = {e["role"]: e["path"] for e in version.body["elements"]}
-    assert set(elements) == {"source", "guides", "rig", "joints"}
-    assert (root / elements["joints"]).read_text() == "#usda 1.0"
-    # Shape Author picks it (that element only) and keeps the reference, LIVE.
+    elements = {e["role"]: e for e in version.body["elements"]}
+    assert set(elements) == {"source", "rig", RIG_EXTRAS}
+    assert elements["source"]["path"].endswith("_v001.tr")
+    assert set(elements[RIG_EXTRAS]["pieces"]) == {
+        "guides",
+        "manifest",
+        "shape_joints_head",
+        "shape_joints_teeth",
+    }
+    # The picker offers each mesh's Shape Joints, by piece, and nothing else.
+    found = pick_candidates(engine, work_id, [".usda"], published_only=True, roles=[RIG_EXTRAS])
+    assert {(c["kind"], c["piece"]) for c in found} == {
+        ("publish", "shape_joints_head"),
+        ("publish", "shape_joints_teeth"),
+        ("publish_version", "shape_joints_head"),
+        ("publish_version", "shape_joints_teeth"),
+    }
     from tik_bridge.trigger3_setup import shape_author
 
     vcs = provider.register()()
     asked = []
 
     def pick(root, kind, extensions, published_only=False, current=None, roles=()):
-        asked.append((kind, published_only, list(roles)))
-        return {
-            "kind": "publish",
-            "via": "live",
-            "publish_id": rig.id,
-            "role": "joints",
-            "number": 1,
-            "work_id": created.work_version.parent_id,
-            "path": "x",
-        }
+        asked.append((kind, published_only, list(roles), current))
+        return next(
+            c for c in found if c["kind"] == "publish" and c["piece"] == "shape_joints_teeth"
+        )
 
     monkeypatch.setattr(picker, "pick", pick)
     monkeypatch.setattr(shape_author, "_vcs", lambda: vcs)
     store = shape_author.TikManagerStore()
+    ingested = []
+    real = shape_author.TikManagerStore._ingest
+    monkeypatch.setattr(
+        shape_author.TikManagerStore,
+        "_ingest",
+        staticmethod(lambda active, ref: ingested.append(real(active, ref)) or ingested[-1]),
+    )
     ref = store.pick_joints("")
-    assert asked == [("joints", True, ["joints"])]
-    assert ref == f"tik:{rig.id}?role=joints&via=live"
-    assert Path(store.resolve(ref)).read_text() == "#usda 1.0"
-    # a rig that declares no joints publishes none
-    handler = Trigger3Handler(publish_set=fake_trigger.PublishSet(built, None, []))
-    assert handler.joints_files() == []
+    assert asked == [(RIG_EXTRAS, True, [RIG_EXTRAS], None)]
+    assert ref == f"tik:{rig.id}?role={RIG_EXTRAS}&via=live&piece=shape_joints_teeth"
+    # The ingestor took that mesh's file, and the reference resolves to it.
+    assert Path(ingested[0]).read_text() == "#usda 1.0 teeth"
+    assert Path(store.resolve(ref)).read_text() == "#usda 1.0 teeth"
+    # The picker marks it when Shape Author asks again.
+    store.pick_joints(ref)
+    assert asked[-1][3] == {
+        "work_id": work_id,
+        "kind": "publish",
+        "via": "live",
+        "piece": "shape_joints_teeth",
+    }
+
+
+def test_the_shape_joints_ingestor_refuses_anything_but_a_joints_file(registry, tmp_path):
+    from tik_bridge.handlers.shape_author import JOINTS_NODE, ShapeAuthorHandler
+
+    handler = ShapeAuthorHandler()
+    joints = tmp_path / "head_joints.usda"
+    joints.write_text("#usda 1.0")
+    assert handler.take_joints(str(joints), "pv-rig", 3) == JOINTS_NODE
+    assert list(handler.iter_input_stamps()) == [("pv-rig", 3, JOINTS_NODE)]
+    with pytest.raises(ValueError, match="Joints .usda"):
+        handler.take_joints(str(tmp_path / "rig.trg"), "pv-rig", 3)
 
 
 def test_save_new_work_saves_the_session_as_a_new_work(trigger, project):

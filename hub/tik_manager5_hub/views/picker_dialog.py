@@ -110,6 +110,8 @@ def is_current(candidate: dict[str, Any], current: dict[str, Any] | None) -> boo
         return False
     if candidate.get("kind") != current.get("kind"):
         return False
+    if str(candidate.get("piece") or "") != str(current.get("piece") or ""):
+        return False  # one piece of a bundle (a mesh's Shape Joints) is not another
     if candidate["kind"] == "publish":
         return str(candidate.get("via") or "live") == str(current.get("via") or "live")
     return int(candidate.get("number") or 0) == int(current.get("number") or -1)
@@ -673,7 +675,8 @@ class PickerDialog(QDialog):
         """A publish version's element role; a work version's file is the kind asked for
         (``scene`` for a scene, else the data kind)."""
         if candidate["kind"] != "work_version":
-            return str(candidate.get("role") or "")
+            role, piece = str(candidate.get("role") or ""), str(candidate.get("piece") or "")
+            return f"{role} / {piece}" if piece else role
         return self.kind if self.kind != "file" else "scene"
 
     def _apply_kind_filter(self) -> None:

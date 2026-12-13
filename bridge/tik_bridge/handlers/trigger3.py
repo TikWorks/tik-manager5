@@ -7,13 +7,14 @@ control host (``tik.trigger.vcs.host``): its session, ``save_as``, ``open``,
 so Trigger3 and the Maya integration live side by side in one Maya: nothing is
 re-initialised globally (TM4 re-initialised tik_manager4 for Trigger before every call).
 
-A publish is the session bundle (a folder: the ``.tr`` as the rigger saved it, with the
-folder it was authored in, and a manifest listing every file it depends on with its
-sha256; nothing is copied, unless the publish action's *Self-contained copy* is ticked,
-when its paths are rewritten into ``_store`` beside it), the guides (``.trg``) and the
-built rig (a Maya binary scene). When Trigger's own **Tik Publish** action runs, it hands
-its publish set over (``publish_set``) and the extracts copy from it instead of collecting
-or building again.
+A publish is the session (the ``.tr``, the same file a work version is, with the folder it
+was authored in and the inputs its publish read in its ``meta``; nothing is copied, unless
+the publish action's *Self-contained copy* is ticked, when its paths are rewritten into
+``_store`` beside it), the built rig (a Maya binary scene) and the rig extras (a bundle:
+the guides ``.trg``, one Shape Joints ``.usda`` per mesh the rig declares, and the manifest
+of every file the session depends on, each a piece). When Trigger's own **Tik Publish**
+action runs, it hands its publish set over (``publish_set``) and the extracts copy from it
+instead of collecting or building again.
 
 Ingest brings published guides into the session's guides; a published session bundle is
 opened (TM4's Open Trigger Session). Guides imported are stamped in
@@ -34,7 +35,17 @@ from typing import Any, Dict, List, Mapping, Optional
 
 from tik_bridge.handlers.base import DccHandler
 
-__all__ = ["STAMPS_SUFFIX", "Trigger3Handler", "default_host", "session_file_in"]
+__all__ = [
+    "RIG_EXTRAS",
+    "STAMPS_SUFFIX",
+    "Trigger3Handler",
+    "default_host",
+    "session_file_in",
+]
+
+#: The rig extras element's role: the bundle with a rig publish's guides, Shape Joints files
+#: and manifest (one name, so a rename is one line).
+RIG_EXTRAS = "rig_extras"
 
 STAMPS_SUFFIX = ".tik.json"
 #: Where a self-contained bundle's dependencies go, beside it in the publish folder (only
@@ -150,13 +161,6 @@ class Trigger3Handler(DccHandler):
                 return item
         raise RuntimeError("Trigger's publish set carries no %s." % kind)
 
-    def joints_files(self) -> list:
-        """The Joints files Trigger's publish set carries (the Shape Joints action's, one
-        per declared mesh); none without a publish set or a declaration."""
-        if self.publish_set is None:
-            return []
-        return [item.path for item in self.publish_set.artifacts if item.kind == "joints"]
-
     def export_guides(self, abs_path: str) -> str:
         """The session's guides as a ``.trg``. The guides are drawn from the document for
         the export (a build deletes the joints) and taken away again when the scene had
@@ -175,27 +179,50 @@ class Trigger3Handler(DccHandler):
             session.guides.clear_rendering()
         return abs_path
 
-    def write_bundle(self, abs_path: str) -> str:
-        """The session bundle: a folder with the ``.tr`` and its manifest (Trigger's
-        ``write_bundle``; ``_store`` beside it only for a self-contained copy)."""
-        from tik.trigger.core.publish_set import PublishSet, write_bundle
-
-        target = Path(abs_path)
+    def _published(self, scratch: str):
+        """Trigger's publish set: the one Tik Publish handed over, else collected now
+        from the open session with its guides exported into ``scratch``."""
         if self.publish_set is not None:
-            write_bundle(self.publish_set, target, store_root=target.parent / STORE_DIR)
-            return abs_path
+            return self.publish_set
+        from tik.trigger.core.publish_set import PublishSet
+
         session = self.session()
         if session.file_path is None:
             raise RuntimeError("Save the Trigger session before publishing it.")
+        guides = Path(scratch) / (Path(str(session.file_path)).stem + ".trg")
+        self.export_guides(str(guides))
+        return PublishSet.collect(session.file_path, session.document, guides=guides)
+
+    def write_session(self, abs_path: str) -> str:
+        """The published session: the ``.tr`` alone at ``abs_path`` (Trigger's
+        ``write_session``; ``_store`` beside it only for a self-contained copy)."""
+        from tik.trigger.core.publish_set import write_session
+
+        target = Path(abs_path)
         scratch = tempfile.mkdtemp(prefix="tik_trigger_")
         try:
-            guides = Path(scratch) / (target.name + ".trg")
-            self.export_guides(str(guides))
-            collected = PublishSet.collect(session.file_path, session.document, guides=guides)
-            write_bundle(collected, target, store_root=target.parent / STORE_DIR)
+            write_session(self._published(scratch), target, store_root=target.parent / STORE_DIR)
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
         return abs_path
+
+    def write_extras(self, abs_path: str, session_name: str) -> dict:
+        """The rig extras bundle at the folder ``abs_path``: the guides, every Shape Joints
+        file and the manifest, whose session is ``session_name``. Returns its pieces,
+        ``{name: path in the folder}``."""
+        from tik.trigger.core.publish_set import write_extras
+
+        target = Path(abs_path)
+        scratch = tempfile.mkdtemp(prefix="tik_trigger_")
+        try:
+            return write_extras(
+                self._published(scratch),
+                target,
+                session_name=session_name,
+                store_root=target.parent / STORE_DIR,
+            )
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
 
     def build_rig(self, abs_path: str) -> str:
         """The rig as a Maya binary scene: Trigger's built rig, or built now and saved; the
@@ -300,16 +327,16 @@ class Trigger3Handler(DccHandler):
         pending[:] = [s for s in pending if s.get("node") != node]
 
     def open_as_built(self, abs_path: str) -> int:
-        """Open a published session bundle with every reference pinned to the version the
-        publish read (its manifest's ``inputs``): the rig as it was built, even where a
+        """Open a published session with every reference pinned to the version the
+        publish read (the ``.tr``'s ``meta``): the rig as it was built, even where a
         field follows LIVE. Returns how many fields were pinned. The opened session is
         changed, not saved."""
+        from tik.trigger.core.publish_set import PUBLISHED_INPUTS
+
         session_file = Path(session_file_in(abs_path))
-        manifest = session_file.parent / "manifest.json"
-        inputs = []
-        if manifest.is_file():
-            found = json.loads(manifest.read_text(encoding="utf-8")).get("inputs")
-            inputs = [str(i) for i in found or () if isinstance(i, str)]
+        meta = json.loads(session_file.read_text(encoding="utf-8")).get("meta") or {}
+        found = meta.get(PUBLISHED_INPUTS) if isinstance(meta, dict) else None
+        inputs = [str(i) for i in found or () if isinstance(i, str)]
         self.open(str(abs_path))
         if not inputs:
             return 0

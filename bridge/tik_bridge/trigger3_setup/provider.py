@@ -452,10 +452,32 @@ def provider_class():
                 where = engine.locate(version.id, self._role(version, ref))
             if where.path is None:
                 raise LookupError(where.reason)
-            extensions = tuple(e.lower() for e in kinds.EXTENSIONS.get(ref.role) or ())
-            path = _data_file(where.path, ref.role, extensions)
+            piece = str(ref.query.get("piece") or "")
+            if piece and ref.work_version is None:
+                path = self._piece_file(version, ref, piece, where.path)
+            else:
+                extensions = tuple(e.lower() for e in kinds.EXTENSIONS.get(ref.role) or ())
+                path = _data_file(where.path, ref.role, extensions)
             info = self.describe(ref)
             return Resolved(path, info.log_line() if info is not None else "")
+
+        @staticmethod
+        def _piece_file(version, ref, piece: str, folder):
+            """The file of the piece ``piece`` in the bundle element ``ref`` reads, in
+            ``version`` (a mesh's Shape Joints in a rig's Rig Extras)."""
+            for element in version.body.get("elements") or ():
+                if str(element.get("role") or "") != ref.role:
+                    continue
+                pieces = element.get("pieces") or {}
+                if piece not in pieces:
+                    break
+                found = os.path.join(str(folder), *str(pieces[piece]["path"]).split("/"))
+                if not os.path.isfile(found):
+                    raise LookupError("%s is missing on disk" % found)
+                return type(folder)(found)
+            raise LookupError(
+                "publish v%03d has no piece %s in its %s" % (_number(version), piece, ref.role)
+            )
 
         def describe(self, ref):
             engine = self._engine(ref)
@@ -573,6 +595,8 @@ def provider_class():
             if chosen.get("kind") == "work_version":
                 return reference(str(chosen["work_id"]), kind, wv=int(chosen["number"]), **tag)
             role = str(chosen.get("role") or "") or kind
+            # One piece of a bundle (a mesh's Shape Joints): the reference names it.
+            tag["piece"] = str(chosen.get("piece") or "") or None
             if chosen.get("kind") == "publish":
                 return reference(str(chosen["publish_id"]), role, via=chosen.get("via"), **tag)
             return reference(str(chosen["publish_id"]), role, v=int(chosen["number"]), **tag)
@@ -597,9 +621,16 @@ def provider_class():
                 return None  # a stale reference only loses the marker
             if ref.work_version is not None:
                 return {"work_id": work.id, "kind": "work_version", "number": ref.work_version}
+            # One piece of a bundle (a mesh's Shape Joints) is marked as that piece.
+            piece = {"piece": str(ref.query["piece"])} if ref.query.get("piece") else {}
             if ref.version is not None:
-                return {"work_id": work.id, "kind": "publish_version", "number": ref.version}
-            return {"work_id": work.id, "kind": "publish", "via": ref.via or "live"}
+                return {
+                    "work_id": work.id,
+                    "kind": "publish_version",
+                    "number": ref.version,
+                    **piece,
+                }
+            return {"work_id": work.id, "kind": "publish", "via": ref.via or "live", **piece}
 
         # -- making versions -----------------------------------------------------------
 

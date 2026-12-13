@@ -391,18 +391,25 @@ Trigger3 works.
   the next work version) and **Publish…** (the field's work version). A build reads the file through Tik
   Manager, and fails, naming the field, where Tik Manager cannot find it.
 - **Tik Publish**, in Trigger's Finish actions, publishes what Trigger built: the session
-  bundle (a `SOURCE_<name>_vNNN` folder with the `.tr` as it was saved and a manifest of
-  the files it reads; nothing is copied unless the action's *Self-contained copy* is
-  ticked, which keeps them in `_store` beside it), the guides (`.trg`) and the rig (a Maya
-  binary scene). First it checks every reference, then publishes each data stream the
+  (`source`, the `.tr` alone, the same file a work version is; nothing is copied unless
+  the action's *Self-contained copy* is ticked, which keeps its files in `_store` beside
+  it), the rig (`rig`, a Maya binary scene) and the **Rig Extras** (`rig_extras`, a
+  bundle whose pieces are the guides `.trg`, one Shape Joints `.usda` for each mesh the
+  rig declares, `shape_joints_<mesh>`, and the manifest of the files the session reads; add
+  `rig_extras` to the Rig category's extracts to publish it). First it checks every
+  reference, then publishes each data stream the
   session names as a work version (one element whose role is its kind; an unchanged one
   keeps its publish version), so the published session names publish versions only, and
   every version it reads is an input of the rig's publish version. Nothing is built
   twice, and a failed rig publish leaves no rig publish behind (its data publishes stay:
   they are valid publishes).
-- Ingest imports published guides into the session (stamped, so the inventory lists them)
-  or opens a published session bundle; **Open as Built** opens it with every reference
-  pinned to the version the publish read.
+- Ingest imports published guides into the session (a `guides` element, or the Rig Extras'
+  `guides` piece; stamped, so the inventory lists them) or opens a published session;
+  **Open as Built** opens it with every reference pinned to the version the publish read.
+- Shape Author's **New from rig joints…** and **Take rig joints…** pick one mesh's Shape
+  Joints piece in a rig's Rig Extras and run the **Take Rig Joints** ingestor on it; the
+  working file keeps the reference (`piece=shape_joints_<mesh>`), following LIVE when LIVE
+  is picked.
 
 #### The version picker
 

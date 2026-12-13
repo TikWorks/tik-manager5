@@ -2783,7 +2783,10 @@ def _search_works(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
             "array",
             required=False,
             default=[],
-            description='Elements of these roles only (["joints"]), and no work version.',
+            description=(
+                'Elements of these roles only (["rig_extras"]), and no work version. A '
+                "bundle that names its pieces offers each fitting piece (`piece`)."
+            ),
         ),
     ),
     result="{candidates: PickCandidate[]}",
