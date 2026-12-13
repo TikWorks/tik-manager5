@@ -651,10 +651,21 @@ def provider_class():
                 DATA_DCC,
                 ctx.category_id if ctx is not None else "",
                 name.strip(),
+                file_format=(kinds.EXTENSIONS.get(kind) or ("",))[0],
             )
             if not chosen:
                 return ""
             engine = session.engine
+            root = str(chosen.get("root") or "")
+            tag = {}
+            if root and not _same_root(root, str(engine.project_root)):
+                # Another project, picked in the dialog: the work goes there, and its
+                # reference says which project (as a pick from there does).
+                engine = engine_for(root)
+                if engine is None:
+                    raise LookupError("%s is no Tik Manager project" % root)
+                tag = {"project": engine.ctx.project_id()}
+                _PROJECT_ROOTS[tag["project"]] = root
             work_name = str(chosen.get("name") or "").strip()
             scratch = tempfile.mkdtemp(prefix="tik_trigger_")
             try:
@@ -670,7 +681,7 @@ def provider_class():
                 )
             finally:
                 shutil.rmtree(scratch, ignore_errors=True)
-            return reference(work.id, kind, wv=_number(version))
+            return reference(work.id, kind, wv=_number(version), **tag)
 
         # -- publishing data -----------------------------------------------------------
 

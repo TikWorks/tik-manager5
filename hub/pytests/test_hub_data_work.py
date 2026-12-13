@@ -1,5 +1,5 @@
 """Save New Work for a file the DCC writes itself (Trigger's data): ``tik-hub --new-work``
-shows only the Save New Work dialog, starting at the given category, and prints where and
+shows only the quick Save New Work, starting at the given category, and prints where and
 what name; it writes nothing and never makes a category."""
 
 from __future__ import annotations
@@ -8,9 +8,9 @@ import json
 
 import pytest
 
-from tik_manager5_hub import app
-from tik_manager5_hub.data_work import DataWorkDialogs
-from tik_manager5_hub.views.dialogs import FormDialog
+from tik_manager5_hub import app, data_work
+from tik_manager5_hub.views.picker_dialog import NODE_ROLE
+from tik_manager5_hub.views.quick_save import QuickSaveDialog
 
 
 @pytest.fixture
@@ -29,22 +29,18 @@ def _answering(monkeypatch, seen, **typed):
 
     def exec_(dialog):
         dialog.recheck()
+        current = dialog.tree.currentItem()
         seen.append(
             {
-                "task": dialog.fields["task"].currentText(),
-                "category": dialog.value("category"),
+                "at": current.data(0, NODE_ROLE)["id"] if current is not None else "",
                 "name": dialog.value("name"),
                 "plan": dialog.plan_text.text(),
-                "categories": [
-                    dialog.fields["category"].itemText(i)
-                    for i in range(dialog.fields["category"].count())
-                ],
+                "style": dialog.parentWidget().styleSheet() if dialog.parentWidget() else "",
             }
         )
         for key, value in typed.items():
             if key == "category":
-                box = dialog.fields["category"]
-                box.setCurrentIndex(box.findData(value))
+                dialog.tree.setCurrentItem(dialog._items[value])
             elif key == "notes":
                 dialog.fields["notes"].setPlainText(value)
             else:
@@ -52,25 +48,24 @@ def _answering(monkeypatch, seen, **typed):
         dialog._on_ok()
         return dialog.result()
 
-    monkeypatch.setattr(FormDialog, "exec", exec_)
+    monkeypatch.setattr(QuickSaveDialog, "exec", exec_)
 
 
 def test_it_starts_at_the_category_and_suggests_the_name(qtbot, api, project, monkeypatch):
     _root, info = project
     nodes = api.call("project.tree")["nodes"]
     before = sorted(n["id"] for n in nodes if n["kind"] == "category")
-    host = DataWorkDialogs(api, nodes)
-    qtbot.addWidget(host)
     seen = []
     _answering(monkeypatch, seen, notes="the body's weights")
-    chosen = host.save_new_work(info["anim_category_id"], "trigger3", "weights")
+    chosen = data_work.ask(api, "trigger3", info["anim_category_id"], "weights")
     assert chosen == {
+        "root": api.project_root,
         "category_id": info["anim_category_id"],
         "name": "weights",
         "notes": "the body's weights",
     }
     (shown,) = seen
-    assert shown["category"] == info["anim_category_id"] and shown["name"] == "weights"
+    assert shown["at"] == info["anim_category_id"] and shown["name"] == "weights"
     assert "of a new work" in shown["plan"] and "weights" in shown["plan"]
     after = api.call("project.tree")["nodes"]
     assert sorted(n["id"] for n in after if n["kind"] == "category") == before  # none made
@@ -79,13 +74,13 @@ def test_it_starts_at_the_category_and_suggests_the_name(qtbot, api, project, mo
 
 def test_the_artist_can_save_it_somewhere_else(qtbot, api, project, monkeypatch):
     _root, info = project
-    host = DataWorkDialogs(api, api.call("project.tree")["nodes"])
-    qtbot.addWidget(host)
     seen = []
-    _answering(monkeypatch, seen, name="face")
-    assert host.save_new_work(info["anim_category_id"], "trigger3", "weights")["name"] == "face"
-    monkeypatch.setattr(FormDialog, "exec", lambda dialog: 0)
-    assert host.save_new_work(info["anim_category_id"], "trigger3") is None  # cancelled
+    _answering(monkeypatch, seen, category=info["hero_model_category_id"], name="face")
+    chosen = data_work.ask(api, "trigger3", info["anim_category_id"], "weights")
+    assert chosen["category_id"] == info["hero_model_category_id"]
+    assert chosen["name"] == "face"
+    monkeypatch.setattr(QuickSaveDialog, "exec", lambda dialog: 0)
+    assert data_work.ask(api, "trigger3", info["anim_category_id"]) is None  # cancelled
 
 
 def test_app_new_work_prints_the_choice(qtbot, project, settings, monkeypatch, capsys):
@@ -94,7 +89,7 @@ def test_app_new_work_prints_the_choice(qtbot, project, settings, monkeypatch, c
     assert app.new_work(str(root), "trigger3", info["anim_category_id"], "body", settings) == 0
     printed = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert printed["category_id"] == info["anim_category_id"] and printed["name"] == "body"
-    monkeypatch.setattr(FormDialog, "exec", lambda dialog: 0)
+    monkeypatch.setattr(QuickSaveDialog, "exec", lambda dialog: 0)
     assert app.new_work(str(root), "trigger3", info["anim_category_id"], "", settings) == 1
     assert capsys.readouterr().out == ""
     assert app.new_work(None, "trigger3", "", "", settings) == 1  # no project
@@ -116,6 +111,7 @@ def test_in_a_dcc_the_dialogs_open_in_its_own_process(qtbot, project, monkeypatc
     _answering(monkeypatch, styled)
     chosen = picker.ask_new_work(str(root), "trigger3", info["anim_category_id"], "body")
     assert chosen["category_id"] == info["anim_category_id"] and chosen["name"] == "body"
+    assert styled[0]["style"]  # the quick Save New Work under the hub's look
 
     def choose(dialog):
         assert dialog.styleSheet() == "" and dialog.parentWidget().styleSheet()  # the hub's look

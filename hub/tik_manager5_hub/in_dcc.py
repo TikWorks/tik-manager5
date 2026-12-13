@@ -17,8 +17,8 @@ from typing import Any
 
 from PySide6.QtWidgets import QApplication, QDialog, QWidget
 
+from tik_manager5_hub import data_work
 from tik_manager5_hub.api import HubApi, local_api
-from tik_manager5_hub.data_work import DataWorkDialogs
 from tik_manager5_hub.settings import HubSettings
 from tik_manager5_hub.theme import apply_theme_to
 from tik_manager5_hub.views.picker_dialog import PickerDialog
@@ -68,16 +68,29 @@ def _host(parent: QWidget | None) -> QWidget:
 
 
 def ask_new_work(
-    root: str, dcc: str, category_id: str, name: str = "", parent: QWidget | None = None
+    root: str,
+    dcc: str,
+    category_id: str,
+    name: str = "",
+    parent: QWidget | None = None,
+    file_format: str = "",
 ) -> dict[str, Any] | None:
-    """Save New Work for a ``dcc`` file (``data_work``), in this process: where the
-    artist chose and the name and notes, or None when cancelled."""
+    """The quick Save New Work for a ``dcc`` file (``data_work``), in this process: where
+    the artist chose (``root``: the project, this one unless they picked another), the
+    name and notes, or None when cancelled."""
     api = _api(root)
     host = _host(parent)
     try:
-        nodes = api.call("project.tree")["nodes"]
-        dialogs = DataWorkDialogs(api, nodes, parent=host)
-        return dialogs.save_new_work(category_id, dcc, name)
+        return data_work.ask(
+            api,
+            dcc,
+            category_id,
+            name,
+            file_format,
+            parent=host,
+            projects=HubSettings.load().recent_projects,
+            open_project=_api,
+        )
     finally:
         host.deleteLater()
 

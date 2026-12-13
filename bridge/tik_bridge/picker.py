@@ -206,14 +206,18 @@ def ask_new_work(
     name: str = "",
     hub_command: Optional[List[str]] = None,
     runner: Optional[Runner] = None,
+    file_format: str = "",
 ) -> Optional[Dict[str, Any]]:
-    """The hub's Save New Work dialog on ``project_root``, starting at ``category_id`` with
-    ``name`` suggested (``tik-hub --new-work``): where the artist chose and the name and
-    notes, or None (cancelled, or no hub here). It writes nothing, and it never makes a
-    category: it offers the project's own."""
+    """The hub's quick Save New Work on ``project_root``, starting at ``category_id`` with
+    ``name`` suggested (``tik-hub --new-work``): where the artist chose (``root``: the
+    project, ``project_root`` unless they picked another), the name and notes, or None
+    (cancelled, or no hub here). It writes nothing, and it never makes a category: it
+    offers the project's own. ``file_format`` is shown: the one the caller writes."""
     local = in_dcc() if hub_command is None and runner is None else None
     if local is not None:
-        return local.ask_new_work(str(project_root), dcc, category_id, name)
+        return local.ask_new_work(
+            str(project_root), dcc, category_id, name, file_format=file_format
+        )
     args = new_work_arguments(project_root, dcc, category_id, name)
     output = _hub(args, hub_command, runner, "save a new work with")
     return None if output is None else read_new_work(output)

@@ -907,3 +907,27 @@ def test_shape_author_keeps_its_working_file_and_pack_in_tik_manager(trigger, pr
     again = destination.paths(request)["usd"]
     assert again != pack  # the same pack's next version, no second work
     assert len(trigger.new_work_asked) == 2
+
+
+def test_save_new_work_into_another_project_the_dialog_picked(trigger, project, tmp_path_factory):
+    from tik_bridge.session import open_engine
+
+    vcs = provider.register()()
+    _started(trigger, project)
+    root = tmp_path_factory.mktemp("other")
+    other = open_engine(str(root), user="arda")
+    show = other.create_project("Other")
+    asset = other.create_subproject(show.id, "elf", "asset")
+    task = other.create_task(asset.id, "face", ["Rig"])
+    (category,) = other.children(task.id, "category")
+    trigger.new_work_answer = {
+        "root": str(root),
+        "category_id": category.id,
+        "name": "face",
+        "notes": "",
+    }
+    ref = vcs.new_work("face_scheme", "face")
+    assert f"project={show.id}" in ref  # the reference says which project
+    path = vcs.resolve(fake_trigger.parse(ref)).path
+    assert str(root) in str(path) and path.suffix == ".json"  # the fake's face_scheme
+    assert len(project["engine"].children(project["category"].id, "work")) == 1  # the rig only
