@@ -460,6 +460,28 @@ def test_a_stream_version_carries_what_trigger_keeps_beside_its_data_file(trigge
         vcs.resolve(parse(ref))
 
 
+def test_save_new_work_brings_a_local_file_in_with_its_payloads(trigger, project, tmp_path):
+    vcs = provider.register()()
+    parse = fake_trigger.parse
+    _started(trigger, project)
+    local = tmp_path / "local"
+    (local / "body_v003").mkdir(parents=True)
+    (local / "body_v003.trw").write_bytes(b"local weights")
+    (local / "body_v003" / "skinCluster1.twp").write_bytes(b"maps")
+    ref = vcs.new_work_from_file("weights", "body", local / "body_v003.trw", local / "body_v003")
+    data = vcs.resolve(parse(ref)).path
+    assert data.name == "body_v003.trw" and data.read_bytes() == b"local weights"
+    assert (data.with_suffix("") / "skinCluster1.twp").read_bytes() == b"maps"
+    assert vcs.check(parse(ref)) == ""  # recorded as it came in: publishable at once
+    pinned = vcs.publish_data(parse(ref), "local weights")
+    published = vcs.resolve(parse(pinned)).path
+    assert (published.with_suffix("") / "skinCluster1.twp").read_bytes() == b"maps"
+    alone = vcs.new_work_from_file("weights", "face", local / "body_v003.trw")
+    assert not vcs.resolve(parse(alone)).path.with_suffix("").exists()
+    with pytest.raises(LookupError, match="there is no file"):
+        vcs.new_work_from_file("weights", "x", local / "missing.trw")
+
+
 def test_references_need_a_project(trigger, project, monkeypatch):
     vcs = provider.register()()
     trigger.host.session.file_path = Path(project["root"]).parent / "nowhere_v001.tr"

@@ -382,9 +382,11 @@ Trigger3 works.
   reference instead of a path: **Pick from Tik Manager…** offers the publish's LIVE and
   PROMOTED and its publish versions (a field Capture writes also offers work versions),
   and the field then follows what it names (`tik:<publish_id>?role=weights&via=live`,
-  `…&v=7`, or a work version, `tik:<work_id>?role=weights&wv=12`). **New Work…** makes a
-  stream: a work (DCC `trigger3`) in the task's `RigData` category, made on first use;
-  **New Version** makes its next work version. A build reads the file through Tik
+  `…&v=7`, or a work version, `tik:<work_id>?role=weights&wv=12`). Every capture
+  action's row has **Save New Work…** (a stream: a work, DCC `trigger3`, in the task's
+  `RigData` category, made on first use; the scene is captured into it, or the field's
+  local file is brought in with the folder kept beside it), **New Version** (capture into
+  the next work version) and **Publish…** (the field's work version). A build reads the file through Tik
   Manager, and fails, naming the field, where Tik Manager cannot find it.
 - **Tik Publish**, in Trigger's Finish actions, publishes what Trigger built: the session
   bundle (a `SOURCE_<name>_vNNN` folder with the `.tr` as it was saved and a manifest of

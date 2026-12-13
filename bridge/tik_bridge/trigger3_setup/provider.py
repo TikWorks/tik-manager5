@@ -13,8 +13,9 @@ Manager items rather than paths (``tik:`` is this provider's scheme)::
 and the provider answers for them: ``resolve`` (the file for this machine, through
 ``Engine.resolve`` and ``Engine.locate``; a build never falls back to another path),
 ``describe`` and ``versions`` (a field's chip and menu), ``pick`` (the hub's picker,
-published versions only unless the field is written), ``new_data_version`` and
-``new_work`` (a field's New Version and New Work), and ``check`` and ``publish_data``
+published versions only unless the field is written), ``new_data_version``, ``new_work``
+and ``new_work_from_file`` (a field's New Version and Save New Work, which may bring the
+field's file in), and ``check`` and ``publish_data``
 (Tik Publish publishes every work version a rig names before the rig). A data stream is
 one work (DCC ``trigger3``) in the rig task's data category (:data:`DATA_CATEGORY`), and
 each publish version of it holds one element whose role is the data's kind (``weights``).
@@ -404,6 +405,31 @@ def provider_class():
             work whose v001 is a folder holding an empty file of the kind, for Capture to
             write. A name the category already has is the next work version of that
             work."""
+            extension = (kinds.EXTENSIONS.get(kind) or (".dat",))[0]
+
+            def fill(folder: str) -> None:
+                open(os.path.join(folder, name.strip() + extension), "wb").close()
+
+            return self._new_stream(kind, name, fill, "New %s from Trigger" % (kind or "data"))
+
+        def new_work_from_file(self, kind: str, name: str, path, beside=None) -> str:
+            """A new data stream whose v001 is the file at ``path`` (Save New Work over a
+            plain file), keeping its name, with ``beside`` (the folder the action keeps
+            next to it: the weights payloads) as the folder named after it."""
+            source = str(path)
+            if not os.path.isfile(source):
+                raise LookupError("there is no file at %s" % source)
+
+            def fill(folder: str) -> None:
+                target = os.path.join(folder, os.path.basename(source))
+                shutil.copyfile(source, target)
+                if beside is not None and os.path.isdir(str(beside)):
+                    shutil.copytree(str(beside), os.path.splitext(target)[0])
+
+            return self._new_stream(kind, name, fill, "%s from Trigger" % os.path.basename(source))
+
+        def _new_stream(self, kind: str, name: str, fill, notes: str) -> str:
+            """A work in the data category whose v001 is a folder ``fill`` writes."""
             from tik.trigger import vcs
 
             if not name.strip():
@@ -414,18 +440,13 @@ def provider_class():
                 raise LookupError("the session is not a Tik Manager work")
             engine = session.engine
             category = self._data_category(engine, ctx.task_id)
-            extension = (kinds.EXTENSIONS.get(kind) or (".dat",))[0]
             scratch = tempfile.mkdtemp(prefix="tik_trigger_")
             try:
                 folder = os.path.join(scratch, name.strip())
                 os.makedirs(folder)
-                open(os.path.join(folder, name.strip() + extension), "wb").close()
+                fill(folder)
                 work, version, _created = engine.create_work_from_file(
-                    category.id,
-                    name.strip(),
-                    folder,
-                    dcc=DATA_DCC,
-                    notes="New %s from Trigger" % (kind or "data"),
+                    category.id, name.strip(), folder, dcc=DATA_DCC, notes=notes
                 )
             finally:
                 shutil.rmtree(scratch, ignore_errors=True)
