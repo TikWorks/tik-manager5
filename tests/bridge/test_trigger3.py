@@ -363,6 +363,33 @@ def test_provider(trigger, project, monkeypatch):
     assert launched == [True]
 
 
+def test_provider_save_saves_over_the_work_version_and_re_records_it(trigger, project):
+    # Trigger's File > Save of a work (Arda's face_Rig_v006): over its own unpublished
+    # version, and Tik Manager records the file, so a publish later finds it unchanged.
+    vcs = provider.register()()
+    session, created = _started(trigger, project)
+    _same_artist(project)
+    path = trigger.host.session_path
+    trigger.host.session.guides.modules = ["spine", "arm"]
+    trigger.host.is_modified = True
+    assert vcs.save(trigger.host) == path
+    engine = project["engine"]
+    assert not engine.scene_changed(created.work_version.id)
+    assert "arm" in Path(path).read_text()
+    engine.refresh()
+    work_id = created.work_version.parent_id
+    assert [v.body["number"] for v in engine.index.work_versions(work_id)] == [1]
+    # Published, it is frozen: Save makes the next version, as in every DCC.
+    assert session.publish().ok
+    trigger.host.is_modified = True
+    assert vcs.save(trigger.host).endswith("_v002.tr")
+
+    stray = fake_trigger.Host()
+    stray.session.file_path = Path(project["root"]).parent / "nowhere_v001.tr"
+    assert vcs.save(stray) == ""
+    assert stray.feedback.errors == ["The session is not a Tik Manager work."]
+
+
 def _stream(trigger, project, vcs, data=b"weights v1"):
     """A session saved in the anim task, and a new ``body`` weights stream Capture wrote."""
     session, created = _started(trigger, project)

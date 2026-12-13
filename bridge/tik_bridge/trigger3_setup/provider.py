@@ -319,6 +319,25 @@ def provider_class():
                 return ""
             return str(host.session_path)
 
+        def save(self, host) -> str:
+            """Trigger's Save of a work: Tik Manager's Save over its work version, which
+            re-records the file (so a publish never finds it changed behind Tik Manager's
+            back); one that may not change (published, someone else's) is saved as the
+            next version instead, as Save does in every DCC."""
+            session = session_for(host.session_path, Trigger3Handler(host))
+            if session is None or session.context() is None:
+                _pop_error(
+                    host,
+                    "The session is not a Tik Manager work.",
+                    "Save it as a new work from the Tik Manager hub first.",
+                )
+                return ""
+            result = session.save("Saved from Trigger")
+            if not result.ok:
+                _pop_error(host, result.message, "\n".join(result.details))
+                return ""
+            return str(host.session_path)
+
         def save_new_work(self, host) -> str:
             """The session saved as v001 of a new work (or the next version of a work
             the artist picks), where the quick Save New Work says: it starts on the
