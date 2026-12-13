@@ -138,6 +138,13 @@ class Trigger3Handler(DccHandler):
                 return item
         raise RuntimeError("Trigger's publish set carries no %s." % kind)
 
+    def joints_files(self) -> list:
+        """The Joints files Trigger's publish set carries (the Shape Joints action's, one
+        per declared mesh); none without a publish set or a declaration."""
+        if self.publish_set is None:
+            return []
+        return [item.path for item in self.publish_set.artifacts if item.kind == "joints"]
+
     def export_guides(self, abs_path: str) -> str:
         """The session's guides as a ``.trg``. The guides are drawn from the document for
         the export (a build deletes the joints) and taken away again when the scene had

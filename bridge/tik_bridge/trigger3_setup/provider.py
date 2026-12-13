@@ -474,11 +474,15 @@ def provider_class():
                     )
             return out
 
-        def pick(self, kind: str, extensions: list, writable: bool, current: str = "") -> str:
+        def pick(
+            self, kind: str, extensions: list, writable: bool, current: str = "", roles=()
+        ) -> str:
             """TM5's picker, filtered to ``kind``'s ``extensions`` (published versions
             only unless ``writable``), starting on and marking ``current``, the
             reference the field holds. A version from another project than the
-            session's keeps that project in its reference (``project=<id>``)."""
+            session's keeps that project in its reference (``project=<id>``).
+            ``roles`` offers the publishes' elements of those roles only (Shape
+            Author's ``joints``); the reference names the element's role."""
             from tik.trigger import vcs
 
             home = project_root(vcs.host.session_path)
@@ -488,6 +492,7 @@ def provider_class():
                 extensions,
                 published_only=not writable,
                 current=self._held(current),
+                roles=list(roles),
             )
             if not chosen:
                 return ""

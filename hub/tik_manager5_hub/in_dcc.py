@@ -102,6 +102,7 @@ def pick(
     published_only: bool = False,
     parent: QWidget | None = None,
     current: dict[str, Any] | None = None,
+    roles=(),
 ) -> dict[str, Any] | None:
     """The version picker on ``root``, in this process: the chosen version (as
     ``tik-hub --pick`` prints it), or None when cancelled. ``current`` is the version
@@ -118,6 +119,7 @@ def pick(
             current=current,
             projects=HubSettings.load().recent_projects,
             open_project=_api,
+            roles=roles,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted and not dialog.chosen:
             return None

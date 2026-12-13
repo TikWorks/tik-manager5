@@ -23,6 +23,9 @@ from typing import Optional
 WORKING_KIND = "shape_author"
 PACK_KIND = "model"
 EXTENSIONS = [".usda"]
+#: The rig publish's element Trigger's Shape Joints action writes (``joints``, or
+#: ``joints_<mesh>`` for several meshes).
+JOINTS_ROLE = "joints"
 
 
 def _vcs():
@@ -81,6 +84,19 @@ class TikManagerStore:
             WORKING_KIND, EXTENSIONS, True, current=found.ref if found and found.ref else ""
         )
         return _path_of(active, picked) if picked else ""
+
+    def pick_joints(self, current: str) -> str:
+        """A rig publish's Joints file, picked: its reference (``via=live`` when the
+        LIVE pointer is picked, so the document follows the rig), or ``""``.
+        ``current`` is the reference the document poses on now."""
+        active = _vcs()
+        return str(
+            active.pick(JOINTS_ROLE, EXTENSIONS, False, current=current, roles=[JOINTS_ROLE]) or ""
+        )
+
+    def resolve(self, value: str) -> str:
+        """The Joints file a reference names now."""
+        return _path_of(_vcs(), value)
 
     def new_work(self, name: str) -> str:
         active = _vcs()

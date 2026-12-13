@@ -152,11 +152,14 @@ def pick(
     runner: Optional[Runner] = None,
     published_only: bool = False,
     current: Optional[Dict[str, Any]] = None,
+    roles: Sequence[str] = (),
 ) -> Optional[Dict[str, Any]]:
     """Show the hub's picker on ``project_root`` and wait; the picked version, or None
     (cancelled, or no hub here). ``published_only`` offers published versions only;
     ``current`` (``work_id``, ``kind``, ``number``, ``via``) is the version the field
-    holds now, which the picker starts on and marks (in a DCC's own process)."""
+    holds now, which the picker starts on and marks (in a DCC's own process). ``roles``
+    offers the publishes' elements of those roles only (in a DCC's own process; the
+    ``tik-hub`` picker lists every element)."""
     local = in_dcc() if hub_command is None and runner is None else None
     if local is not None and not project_root:
         # A session not saved in a project yet (File > Open from Tik Manager in a new
@@ -167,7 +170,12 @@ def pick(
             return None
     if local is not None:
         return local.pick(
-            str(project_root), kind, list(extensions), published_only, current=current
+            str(project_root),
+            kind,
+            list(extensions),
+            published_only,
+            current=current,
+            roles=list(roles),
         )
     args = pick_arguments(project_root, kind, extensions, published_only)
     output = _hub(args, hub_command, runner, "pick a version with")

@@ -156,11 +156,14 @@ class PickerDialog(QDialog):
         current: dict[str, Any] | None = None,
         projects: list[str] | None = None,
         open_project: Callable[[str], HubApi] | None = None,
+        roles=(),
     ):
         super().__init__(parent)
+        #: Elements of these roles only (Shape Author's ``joints``), published only.
+        self.roles = [str(role) for role in roles if role]
         self.api = api
         self.home = api.project_root
-        self.published_only = bool(published_only)
+        self.published_only = bool(published_only) or bool(roles)
         self.kind = kind or "file"
         self.extensions = [
             extension if extension.startswith(".") else f".{extension}"
@@ -590,6 +593,7 @@ class PickerDialog(QDialog):
                     work_id=work["id"],
                     extensions=self.extensions,
                     published_only=self.published_only,
+                    roles=self.roles,
                 )["candidates"]
             except HubError as exc:
                 self._say(f"Could not read the versions: {exc.message}", "danger")

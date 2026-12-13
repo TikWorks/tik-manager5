@@ -231,6 +231,7 @@ def test_every_plugin_loads(registry):
         "source",
         "guides",
         "rig",
+        "joints",
     }
     assert {i.name for i in registry.plugins("ingestor", "trigger3")} == {
         "guides",
@@ -447,7 +448,7 @@ def test_provider_references(trigger, project, monkeypatch):
 
     held = []
 
-    def pick(root, kind, extensions, published_only=False, current=None):
+    def pick(root, kind, extensions, published_only=False, current=None, **_kwargs):
         asked.append(published_only)
         held.append(current)
         return chosen
@@ -931,3 +932,60 @@ def test_save_new_work_into_another_project_the_dialog_picked(trigger, project, 
     path = vcs.resolve(fake_trigger.parse(ref)).path
     assert str(root) in str(path) and path.suffix == ".json"  # the fake's face_scheme
     assert len(project["engine"].children(project["category"].id, "work")) == 1  # the rig only
+
+
+def test_the_rig_publish_carries_its_joints_element(trigger, project, registry, monkeypatch):
+    action = publish.register()()
+    session, created = _started(trigger, project)
+    root = Path(project["root"])
+    built = root / "built.mb"
+    built.write_text("trigger's rig")
+    joints = root / "head_joints.usda"
+    joints.write_text("#usda 1.0")
+    guides = _guides(root / "built.trg", ["spine"])
+    publish_set = fake_trigger.PublishSet(
+        trigger.host.session.file_path,
+        guides,
+        [
+            fake_trigger.Artifact("guides", guides),
+            fake_trigger.Artifact("rig", built),
+            fake_trigger.Artifact("joints", joints),
+        ],
+    )
+    action.notes = "rig v1"
+    action.deliver(publish_set, types.SimpleNamespace(session=trigger.host.session, log=print))
+    engine = project["engine"]
+    engine.refresh()
+    rig = engine.publish_of(created.work_version.parent_id)
+    (version,) = engine.index.publish_versions(rig.id)
+    elements = {e["role"]: e["path"] for e in version.body["elements"]}
+    assert set(elements) == {"source", "guides", "rig", "joints"}
+    assert (root / elements["joints"]).read_text() == "#usda 1.0"
+    # Shape Author picks it (that element only) and keeps the reference, LIVE.
+    from tik_bridge.trigger3_setup import shape_author
+
+    vcs = provider.register()()
+    asked = []
+
+    def pick(root, kind, extensions, published_only=False, current=None, roles=()):
+        asked.append((kind, published_only, list(roles)))
+        return {
+            "kind": "publish",
+            "via": "live",
+            "publish_id": rig.id,
+            "role": "joints",
+            "number": 1,
+            "work_id": created.work_version.parent_id,
+            "path": "x",
+        }
+
+    monkeypatch.setattr(picker, "pick", pick)
+    monkeypatch.setattr(shape_author, "_vcs", lambda: vcs)
+    store = shape_author.TikManagerStore()
+    ref = store.pick_joints("")
+    assert asked == [("joints", True, ["joints"])]
+    assert ref == f"tik:{rig.id}?role=joints&via=live"
+    assert Path(store.resolve(ref)).read_text() == "#usda 1.0"
+    # a rig that declares no joints publishes none
+    handler = Trigger3Handler(publish_set=fake_trigger.PublishSet(built, None, []))
+    assert handler.joints_files() == []

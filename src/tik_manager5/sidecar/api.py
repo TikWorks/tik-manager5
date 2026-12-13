@@ -2778,6 +2778,13 @@ def _search_works(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
             default=False,
             description="Leave the work versions out (a field that only reads).",
         ),
+        Param(
+            "roles",
+            "array",
+            required=False,
+            default=[],
+            description='Elements of these roles only (["joints"]), and no work version.',
+        ),
     ),
     result="{candidates: PickCandidate[]}",
 )
@@ -2790,7 +2797,11 @@ def _pick_candidates(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
         engine.refresh_for_read()
         return {
             "candidates": pick_candidates(
-                engine, p["work_id"], extensions, published_only=bool(p["published_only"])
+                engine,
+                p["work_id"],
+                extensions,
+                published_only=bool(p["published_only"]),
+                roles=[r for r in p["roles"] if isinstance(r, str)],
             )
         }
 

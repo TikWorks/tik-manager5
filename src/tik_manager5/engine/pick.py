@@ -75,9 +75,18 @@ def _in_folder(path: Path, extensions: tuple[str, ...]) -> Path | None:
     return None
 
 
-def _elements(engine: Any, version: Any, wanted: tuple[str, ...]):
-    """``(role, path)`` of each of a publish version's elements that fits ``wanted``."""
+def role_fits(role: str, roles: tuple[str, ...]) -> bool:
+    """``role`` is one of ``roles`` (or ``<role>_<more>`` of one: ``joints_head``); any
+    role when ``roles`` is empty."""
+    return not roles or any(role == want or role.startswith(f"{want}_") for want in roles)
+
+
+def _elements(engine: Any, version: Any, wanted: tuple[str, ...], roles: tuple[str, ...] = ()):
+    """``(role, path)`` of each of a publish version's elements that fits ``wanted`` (and
+    ``roles``)."""
     for element in version.body.get("elements") or ():
+        if not role_fits(str(element.get("role") or ""), roles):
+            continue
         rel = str(element.get("path") or "")
         found = _resolve(engine.ctx.file_path(version, rel), wanted) if rel else None
         if found is not None:
@@ -95,15 +104,21 @@ def _about(version: Any) -> dict[str, Any]:
 
 
 def pick_candidates(
-    engine: Any, work_id: str, extensions: Iterable[str] = (), published_only: bool = False
+    engine: Any,
+    work_id: str,
+    extensions: Iterable[str] = (),
+    published_only: bool = False,
+    roles: Iterable[str] = (),
 ) -> list[dict[str, Any]]:
     """``[{id, kind, number, role, label, path, work_id, publish_id, via, created_by,
     created_at, notes}]`` for the work's
     versions whose file (or element) fits ``extensions``: the LIVE and PROMOTED pointers
     (``kind`` ``publish``, ``id`` the publish version each resolves to), then the publish
     versions, then the work versions (none with ``published_only``), newest first in
-    each."""
+    each. ``roles`` keeps the publishes' elements of those roles only (Shape Author's
+    ``joints`` of a rig), and then no work version: a work version has no role."""
     engine.authorize("read", work_id)
+    roles = tuple(str(role) for role in roles if role)
     index = engine.index
     wanted = _normalised(extensions)
     work_label = index.label(work_id)
@@ -115,7 +130,7 @@ def pick_candidates(
             if pointed is None:
                 continue
             number = int(pointed.body.get("number", 0))
-            for role, found in _elements(engine, pointed, wanted):
+            for role, found in _elements(engine, pointed, wanted, roles):
                 out.append(
                     {
                         "id": pointed.id,
@@ -135,7 +150,7 @@ def pick_candidates(
             if index.is_deleted(version.id) or omitted_info(index, version.id):
                 continue
             number = int(version.body.get("number", 0))
-            for role, found in _elements(engine, version, wanted):
+            for role, found in _elements(engine, version, wanted, roles):
                 out.append(
                     {
                         "id": version.id,
@@ -149,7 +164,7 @@ def pick_candidates(
                         **_about(version),
                     }
                 )
-    if published_only:
+    if published_only or roles:
         return out
     for version in sorted(
         index.work_versions(work_id), key=lambda v: -int(v.body.get("number", 0))
