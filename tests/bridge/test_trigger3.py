@@ -1150,3 +1150,36 @@ def test_a_session_kept_elsewhere_is_never_recorded_as_the_version(trigger, proj
     engine.refresh()
     (work,) = engine.children(project["category"].id, "work")
     assert [v.body["number"] for v in engine.index.work_versions(work.id)] == [1]
+
+
+def test_tik_publish_with_unsaved_changes_publishes_the_version_it_saved(
+    trigger, project, registry
+):
+    # Arda's v006: the session has unsaved changes when Tik Publish runs, so the publish
+    # saves it as the next version first. It must publish from that new version, not the
+    # one the session was (whose file it found changed), and say its number.
+    action = publish.register()()
+    session, created = _started(trigger, project)
+    logged = []
+    ctx = types.SimpleNamespace(session=trigger.host.session, log=logged.append)
+    root = Path(project["root"])
+    built = root / "built.mb"
+    built.write_text("trigger's rig")
+    guides = _guides(root / "built.trg", ["spine"])
+    publish_set = fake_trigger.PublishSet(
+        trigger.host.session.file_path,
+        guides,
+        [fake_trigger.Artifact("guides", guides), fake_trigger.Artifact("rig", built)],
+    )
+    # Saved by hand over v001 (its recorded hash is stale), then changed again.
+    Path(trigger.host.session_path).write_text(json.dumps({"guides": ["by hand"]}))
+    trigger.host.is_modified = True
+    action.deliver(publish_set, ctx)
+    assert logged == ["Published to Tik Manager: v001"]
+    assert trigger.host.session_path.endswith("_v002.tr")
+    engine = project["engine"]
+    engine.refresh()
+    work_id = created.work_version.parent_id
+    (published,) = engine.index.publish_versions(engine.publish_of(work_id).id)
+    source = engine.get(published.body["work_version_id"])
+    assert source.body["number"] == 2  # the version the publish saved

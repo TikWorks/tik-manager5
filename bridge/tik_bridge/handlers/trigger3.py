@@ -123,6 +123,10 @@ class Trigger3Handler(DccHandler):
                 "Trigger did not save the session at %s (it is still %s)" % (abs_path, written)
             )
         self._write_stamps(written)
+        if self.session_path:
+            # The session is that file now (a publish that saved the unsaved changes as
+            # the next version first publishes from it, never from the one it was).
+            self.session_path = written
         return written
 
     def post_save(self) -> None:
