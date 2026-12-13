@@ -922,7 +922,7 @@ def test_the_provider_says_what_a_file_is(trigger, project):
     assert (found.kind, found.ref, found.frozen) == ("publish", pinned, True)
     assert found.status == "Tik Manager publish: anim_Animation_body v001, read-only"
     assert vcs.manages(str(path)).frozen  # its work version is published now
-    assert "make a New Version" in vcs.manages(str(path)).status
+    assert vcs.manages(str(path)).status.endswith(", published")
     # the kind a designer reads it as goes into the reference
     assert vcs.manages(str(path), "face_scheme").ref.startswith(f"tik:{parse(ref).item}?role=face")
 
@@ -1011,6 +1011,54 @@ def test_shape_author_keeps_its_working_file_and_pack_in_tik_manager(trigger, pr
     assert len({v.body["number"] for v in from_third}) == 3
     assert len({v.body["work_version_id"] for v in from_third}) == 1
     assert len(trigger.new_work_asked) == 1
+
+
+def test_every_tool_s_status_bar_says_what_its_file_is_to_tik_manager(
+    trigger, project, monkeypatch
+):
+    # Arda (TW-152): Face Designer said a work it published was no Tik Manager file,
+    # and Shape Author said nothing. Every tool shows vcs.file_status, Trigger's own
+    # answer; asked while Save New Work writes the file, it is no work yet, so the
+    # tools ask again once the verb is done.
+    from tik.trigger import vcs as trigger_vcs
+
+    from tik_bridge.trigger3_setup import shape_author
+
+    vcs = provider.register()()
+    monkeypatch.setattr(shape_author, "_vcs", lambda: vcs)
+    monkeypatch.setattr(trigger_vcs, "active", lambda: vcs, raising=False)
+    _started(trigger, project)
+    store = shape_author.TikManagerStore()
+    loose = project["root"].parent / "loose.usda"
+    loose.write_text("#usda 1.0")
+    assert store.status(str(loose)) == ("Not a Tik Manager work", "none", "")
+    assert store.status("")[0] == "Not a Tik Manager work"  # untitled
+    during = []
+
+    def save(path):
+        Path(path).write_text("#usda 1.0")
+        during.append(store.status(path))
+        return True
+
+    first = store.new_work("elf", save)
+    assert during == [("Not a Tik Manager work", "none", "")]  # not made yet
+    text, state, detail = store.status(first)
+    assert text.endswith("elf · v001") and state == "latest" and detail
+    assert store.publish(first, "first").startswith("published ")
+    text, state, _detail = store.status(first)
+    assert text.endswith("elf · v001 · published") and state == "latest"
+    second = store.new_version(first, save)
+    assert store.status(second)[0].endswith("elf · v002")
+    assert store.status(first)[1] == "older"  # v002 is the newest now
+    engine = project["engine"]
+    engine.refresh()
+    work = engine.get(fake_trigger.parse(vcs.manages(first, "shape_author").ref).item)
+    (published,) = engine.index.publish_versions(engine.publish_of(work.id).id)
+    path = vcs.resolve(
+        fake_trigger.parse(f"tik:{engine.publish_of(work.id).id}?role=shapes&v=1")
+    ).path
+    text, state, _detail = store.status(str(path))
+    assert text.endswith("elf · publish v001 · read-only") and state == "publish"
 
 
 def test_save_new_work_into_another_project_the_dialog_picked(trigger, project, tmp_path_factory):

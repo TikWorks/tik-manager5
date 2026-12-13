@@ -82,6 +82,16 @@ class TikManagerStore:
             return "frozen" if found.frozen else "work"
         return found.kind  # "publish" or "project"
 
+    def status(self, path: str):
+        """``(text, state, detail)`` of the working file for Shape Author's status
+        bar: Trigger's ``vcs.file_status``, so it reads as Trigger's and Face
+        Designer's do (``face / shapes · v003``, ``Not a Tik Manager work``)."""
+        from tik.trigger import vcs
+
+        _vcs()  # the provider is registered before it is asked
+        found = vcs.file_status(path, WORKING_KIND)
+        return found.text, found.state, found.detail
+
     def open(self, current: str) -> str:
         active = _vcs()
         found = self._found(current)

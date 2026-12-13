@@ -735,7 +735,7 @@ def provider_class():
                     status=f"Tik Manager publish: {label} v{number:03d}, read-only",
                 )
             frozen = bool(found["frozen"])
-            said = ", published: make a New Version to change it" if frozen else ""
+            said = ", published" if frozen else ""
             return Managed(
                 WORK,
                 reference(found["work_id"], role, wv=number, **tag),

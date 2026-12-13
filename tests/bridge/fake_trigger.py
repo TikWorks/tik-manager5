@@ -352,6 +352,35 @@ class Cmds:
             self.type = type
 
 
+class FileStatus:
+    def __init__(self, text="", state="", detail=""):
+        self.text, self.state, self.detail = text, state, detail
+
+
+def file_status(provider, path, kind=""):
+    """Trigger's ``vcs.file_status`` (tik/trigger/vcs/__init__.py), on ``provider``: the
+    same lines, so a test reads what the tools show."""
+    if provider is None:
+        return FileStatus()
+    label = provider.display_label()
+    context = provider.context(str(path)) if path else None
+    found = provider.manages(str(path).replace("\\", "/"), kind) if path else None
+    if context is not None:
+        text = context.label
+        if context.version is not None:
+            text = f"{text} · v{context.version:03d}"
+        if found is not None and found.frozen:
+            text = f"{text} · published"
+        return FileStatus(text, "latest" if context.is_latest else "older", context.detail)
+    if found is not None and found.kind == "publish":
+        number = parse(found.ref).version if found.ref else None
+        said = f" v{number:03d}" if number is not None else ""
+        return FileStatus(
+            f"{found.label or label} · publish{said} · read-only", "publish", found.status
+        )
+    return FileStatus(f"Not a {label} work", "none")
+
+
 def install(monkeypatch, version="3.1.0"):
     host = Host()
     providers, actions = {}, {}
@@ -376,6 +405,8 @@ def install(monkeypatch, version="3.1.0"):
     vcs = types.ModuleType("tik.trigger.vcs")
     vcs.host = host
     vcs.register_provider = register_provider
+    vcs.active = lambda: None  # a test sets the provider in use
+    vcs.file_status = lambda path, kind="": file_status(vcs.active(), path, kind)
     vcs.kinds = types.SimpleNamespace(
         SESSION="session",
         GUIDES="guides",
