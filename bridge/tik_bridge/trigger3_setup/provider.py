@@ -44,7 +44,7 @@ import shutil
 import tempfile
 from typing import Dict, List, Optional, Tuple
 
-from tik_bridge import picker
+from tik_bridge import icons, picker
 from tik_bridge.handlers.trigger3 import Trigger3Handler
 from tik_bridge.session import EngineUnavailable, Session, find_project_root, open_engine
 
@@ -64,15 +64,12 @@ DATA_DCC = "trigger3"
 #: A publish version's element when a reference names no role.
 SNAPSHOT_ROLE = "snapshot"
 _NEW = "New version from Trigger"
-#: Tik Manager's shelf icons (TM4's official ones), shared with the Maya setup. Save New
+#: Tik Manager's icons by verb, from the one icon folder (``tik_bridge.icons``). Save New
 #: Work has none of its own, as in TM4: the TIK logo already marks the row it sits on.
-_ICONS_DIR = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "maya_setup", "icons"
-)
 _VERB_ICONS = {
-    "provider": "tik_hub.png",
-    "new_version": "tik_new_version.png",
-    "publish": "tik_publish.png",
+    "provider": icons.HUB,
+    "new_version": icons.NEW_VERSION,
+    "publish": icons.PUBLISH,
 }
 _ENGINES: Dict[str, object] = {}
 
@@ -185,14 +182,14 @@ def provider_class():
         scheme = SCHEME
 
         def verb_icon(self, verb: str):
-            """Tik Manager's own shelf icons (the Maya setup's, TM4's official ones): the
-            TIK logo for the provider, New Version and Publish for those verbs."""
+            """Tik Manager's own icons (``tik_bridge.icons``): the TIK logo for the
+            provider, New Version and Publish for those verbs."""
             from pathlib import Path
 
             name = _VERB_ICONS.get(verb)
             if not name:
                 return None
-            path = Path(_ICONS_DIR) / name
+            path = Path(icons.path(name))
             return path if path.is_file() else None
 
         def icon_path(self):

@@ -2,7 +2,7 @@
 
 Three shelf buttons, as TM4 had: Tik Manager (the hub, attached to this Maya), New Version
 and Publish Scene. The menu has the same three, then Re-create Shelf. TM4 loaded a MEL
-shelf file; this builds the shelf with ``cmds.shelfButton`` and the icons in ``icons/``.
+shelf file; this builds the shelf with ``cmds.shelfButton`` and the icons in ``tik_bridge.icons``.
 Both installers are idempotent, and a shelf or menu left by an earlier build (different
 buttons) is rebuilt.
 
@@ -11,9 +11,8 @@ Python 3.9 syntax.
 
 from __future__ import annotations
 
-import os
-
 from tik_bridge import actions as _actions
+from tik_bridge import icons as _icons
 
 __all__ = [
     "MENU_NAME",
@@ -30,7 +29,8 @@ MENU_NAME = "TikManager5"
 MENU_LABEL = "Tik Manager"
 SHELF_NAME = "TikManager5"
 
-#: (label, icon file in icons/, python command), in TM4's order: ``tik_bridge.actions``.
+#: (label, icon file in ``tik_bridge.icons``, python command), in TM4's order:
+#: ``tik_bridge.actions``.
 ITEMS = tuple(
     (a.label, a.icon, _actions.command("tik_bridge.maya_setup", a)) for a in _actions.SHELF_ACTIONS
 )
@@ -41,9 +41,8 @@ _RECREATE = "from tik_bridge.maya_setup import menu\nmenu.install_shelf(reset=Tr
 
 
 def icon_path(name: str) -> str:
-    """An icon from ``icons/``, with forward slashes for Maya."""
-    here = os.path.dirname(os.path.abspath(__file__))
-    return os.path.join(here, "icons", name).replace("\\", "/")
+    """An icon from ``tik_bridge.icons``, with forward slashes for Maya."""
+    return _icons.path(name)
 
 
 def install() -> None:

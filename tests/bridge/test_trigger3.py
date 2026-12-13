@@ -743,6 +743,11 @@ def test_the_provider_shows_tik_manager_s_icons(trigger):
     assert vcs.verb_icon("new_version").name == "tik_new_version.png"
     assert vcs.verb_icon("publish").name == "tik_publish.png"
     assert vcs.verb_icon("something else") is None
+    # the one icon folder (tik_bridge.icons); Save New Work has no icon of its own
+    from tik_bridge import icons
+
+    assert vcs.icon_path().parent == vcs.verb_icon("publish").parent == Path(icons.FOLDER)
+    assert vcs.verb_icon("new_work") is None
 
 
 def test_ask_new_work_runs_the_hub_s_save_new_work(monkeypatch):

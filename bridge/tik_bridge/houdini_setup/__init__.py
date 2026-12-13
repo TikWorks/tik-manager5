@@ -6,7 +6,8 @@ Houdini user folder. Here one Houdini package does both:
 - ``install_package()`` writes ``tik_bridge.json`` into
   ``$HOUDINI_USER_PREF_DIR/packages``. It appends the bridge (and, in a TM5
   checkout, the engine's ``src``) to ``PYTHONPATH`` and adds this folder's
-  ``houdini/`` to ``HOUDINI_PATH``.
+  ``houdini/`` to ``HOUDINI_PATH``, and points ``TIK_ICONS`` at ``tik_bridge.icons``
+  (the shelf's icons; nothing is copied).
 - ``houdini/MainMenuCommon.xml`` adds a "Tik Manager" main menu and
   ``houdini/toolbar/tik_manager5.shelf`` a "Tik Manager 5" shelf, both
   generated from ``menu.ITEMS`` (``menu.write_files()`` regenerates them).
@@ -27,6 +28,7 @@ import json
 import os
 from typing import Optional
 
+from tik_bridge import icons
 from tik_bridge.maya_setup import _engine_arg, bridge_dir
 
 __all__ = [
@@ -58,7 +60,11 @@ def package_data(
     return {
         "enable": True,
         "load_package_once": True,
-        "env": [{"PYTHONPATH": {"value": python_paths, "method": "append"}}],
+        "env": [
+            {"PYTHONPATH": {"value": python_paths, "method": "append"}},
+            # the bridge's own icon folder (tik_bridge.icons), wherever it is installed
+            {icons.ENV: _posix(os.path.join(bridge_path, "tik_bridge", "icons"))},
+        ],
         "path": _posix(houdini_dir),
     }
 

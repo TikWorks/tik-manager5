@@ -227,8 +227,10 @@ def main(argv: list[str] | None = None) -> int:
     font = QFont(app.font())
     font.setFamilies(["Inter", "Segoe UI", "SF Pro Text", "Helvetica Neue", "Arial"])
     app.setFont(font)
-    icon = os.path.join(os.path.dirname(__file__), "resources", "tik.png")
-    if os.path.isfile(icon):
+    from tik_manager5_hub import icons
+
+    icon = icons.path("tik_hub.png")  # the one icon folder, tik_bridge.icons
+    if icon:
         app.setWindowIcon(QIcon(icon))
     settings = HubSettings.load()
     theme.apply_theme(app, settings.theme)
