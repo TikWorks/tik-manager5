@@ -383,8 +383,10 @@ Trigger3 works.
   PROMOTED and its publish versions (a field Capture writes also offers work versions),
   and the field then follows what it names (`tik:<publish_id>?role=weights&via=live`,
   `…&v=7`, or a work version, `tik:<work_id>?role=weights&wv=12`). Every capture
-  action's row has **Save New Work…** (a stream: a work, DCC `trigger3`, in the task's
-  `RigData` category, made on first use; the scene is captured into it, or the field's
+  action's row has **Save New Work…** (a stream: a work, DCC `trigger3`, wherever Tik
+  Manager's Save New Work window says: Subproject, Task, Category, Name and Notes,
+  starting at the Trigger session's own category, the rig's, with the action's name
+  suggested; it never makes a category. The scene is captured into it, or the field's
   local file is brought in with the folder kept beside it), **New Version** (capture into
   the next work version) and **Publish…** (the field's work version). A build reads the file through Tik
   Manager, and fails, naming the field, where Tik Manager cannot find it.
@@ -417,6 +419,19 @@ offers the first fitting file inside; `--published` leaves the work versions out
 `path`, `work_id`, `publish_id`, and `via` for LIVE or PROMOTED) and exits 0; **Cancel**
 prints nothing and exits 1. From Python, `tik_bridge.picker.pick(root, kind, extensions,
 published_only=False)` runs it and returns the dictionary.
+
+#### Save New Work for a file the DCC writes
+
+```
+tik-hub --new-work trigger3 --category <category id> --name weights /projects/demo
+```
+
+shows only the hub's Save New Work window (Subproject, Task, Category, Name, Notes, and
+where it would write), starting at that category. **Save** prints the choice as one JSON
+line (`category_id`, `name`, `notes`) and exits 0; it writes nothing, and the caller
+makes the work (`Engine.create_work_from_file`). **Cancel** prints nothing and exits 1.
+It offers the project's own categories only. From Python,
+`tik_bridge.picker.ask_new_work(root, dcc, category_id, name)` runs it.
 
 ### Photoshop
 

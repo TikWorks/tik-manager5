@@ -41,7 +41,20 @@ BRIDGE = Path(__file__).resolve().parents[2] / "bridge"
 def trigger(monkeypatch):
     monkeypatch.delenv("TIK_PROJECT_ROOT", raising=False)
     monkeypatch.setattr(provider, "_ENGINES", {})
-    return fake_trigger.install(monkeypatch)
+    fake = fake_trigger.install(monkeypatch)
+    # The hub's Save New Work dialog (``tik-hub --new-work``): the artist keeps where it
+    # starts and the suggested name, unless a test answers otherwise.
+    fake.new_work_asked = []
+    fake.new_work_answer = None
+
+    def ask_new_work(root, dcc, category_id, name="", **_kwargs):
+        fake.new_work_asked.append((dcc, category_id, name))
+        if fake.new_work_answer is not None:
+            return fake.new_work_answer or None
+        return {"category_id": category_id, "name": name, "notes": ""}
+
+    monkeypatch.setattr(picker, "ask_new_work", ask_new_work)
+    return fake
 
 
 @pytest.fixture
@@ -354,17 +367,29 @@ def test_provider_references(trigger, project, monkeypatch):
     session, created, ref = _stream(trigger, project, vcs)
     engine = project["engine"]
     engine.refresh()
-    task = session.context().task_id
-    (data,) = [c for c in engine.children(task, "category") if engine.label(c.id) == "RigData"]
-    (work,) = engine.children(data.id, "work")
-    assert work.body == {"name": "anim_RigData_body", "dcc": "trigger3"}
+    context = session.context()
+    # Save New Work asked where, starting at the session's own category, with the name
+    assert trigger.new_work_asked == [("trigger3", context.category_id, "body")]
+    works = {w.body["name"]: w for w in engine.children(context.category_id, "work")}
+    assert sorted(works) == ["anim_Animation_body", "anim_Animation_rig"]  # beside the rig
+    work = works["anim_Animation_body"]
+    assert work.body == {"name": "anim_Animation_body", "dcc": "trigger3"}
     assert ref == f"tik:{work.id}?role=weights&wv=1"
-    assert vcs.new_work("weights", "face").startswith("tik:")  # the category is reused
-    assert len([c for c in engine.children(task, "category")]) == 2
+    assert len(engine.children(context.task_id, "category")) == 1  # none was made
+    other = engine.create_category(context.task_id, "Rig")  # the artist picks elsewhere
+    trigger.new_work_answer = {"category_id": other.id, "name": "hands", "notes": "for hands"}
+    hands = vcs.new_work("weights", "body")
+    engine.refresh()
+    (moved,) = engine.children(other.id, "work")
+    assert moved.body["name"] == "anim_Rig_hands" and hands.startswith(f"tik:{moved.id}?")
+    trigger.new_work_answer = {}  # cancelled
+    assert vcs.new_work("weights", "body") == ""
+    assert vcs.new_work_from_file("weights", "body", trigger.host.session.file_path) == ""
+    trigger.new_work_answer = None
 
     info = vcs.describe(parse(ref))
     assert (info.label, info.policy, info.number, info.read_only) == (
-        "anim_RigData_body",
+        "anim_Animation_body",
         "work",
         1,
         False,
@@ -442,17 +467,17 @@ def test_a_stream_version_carries_what_trigger_keeps_beside_its_data_file(trigge
     parse = fake_trigger.parse
     _session, _created, ref = _stream(trigger, project, vcs)
     data = vcs.resolve(parse(ref)).path
-    assert data.name == "body.trw" and data.parent.is_dir()  # the version is a folder
+    assert data.name == "weights.trw" and data.parent.is_dir()  # the version is a folder
     payloads = data.with_suffix("")  # where Trigger's weights keep their payloads
     payloads.mkdir()
     (payloads / "skinCluster1.twp").write_bytes(b"maps")
     pinned = vcs.publish_data(parse(ref), "with payloads")
     published = vcs.resolve(parse(pinned)).path
-    assert published.name == "body.trw" and published.read_bytes() == b"weights v1"
+    assert published.name == "weights.trw" and published.read_bytes() == b"weights v1"
     assert (published.with_suffix("") / "skinCluster1.twp").read_bytes() == b"maps"
     made = vcs.resolve(parse(vcs.new_data_version(parse(pinned)))).path
     assert (made.with_suffix("") / "skinCluster1.twp").read_bytes() == b"maps"
-    (data.parent / "body.trw").unlink()
+    (data.parent / "weights.trw").unlink()
     (data.parent / "notes.txt").write_text("one file of another kind is read")
     assert vcs.resolve(parse(ref)).path.name == "notes.txt"
     (data.parent / "more.txt").write_text("two are not")
@@ -708,3 +733,42 @@ def test_pick_runs_the_hub(monkeypatch, capsys):
     monkeypatch.setattr(picker, "find_hub_command", lambda: None)
     assert picker.pick("/proj", runner=runner) is None
     assert "could not find the Tik Manager hub" in capsys.readouterr().out
+
+
+def test_ask_new_work_runs_the_hub_s_save_new_work(monkeypatch):
+    calls = []
+    answer = {"category_id": "cat", "name": "body", "notes": "n"}
+
+    def runner(args, env):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, "hello\n" + json.dumps(answer) + "\n", "")
+
+    monkeypatch.delenv("TIK_HUB_COMMAND", raising=False)
+    found = picker.ask_new_work("/proj", "trigger3", "cat", "body", ["tik-hub"], runner)
+    assert found == answer
+    assert calls[0] == [
+        "tik-hub",
+        "--new-work",
+        "trigger3",
+        "--category",
+        "cat",
+        "--name",
+        "body",
+        "/proj",
+    ]
+    assert picker.new_work_arguments("/p", "trigger3", "c") == [
+        "--new-work",
+        "trigger3",
+        "--category",
+        "c",
+        "/p",
+    ]
+    assert picker.read_new_work('{"name": "no category"}') is None
+    assert picker.read_new_work("") is None
+
+    def cancelled(args, env):
+        return subprocess.CompletedProcess(args, 1, "", "")
+
+    assert (
+        picker.ask_new_work("/proj", "trigger3", "cat", runner=cancelled, hub_command=["h"]) is None
+    )

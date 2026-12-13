@@ -17,8 +17,10 @@ published versions only unless the field is written), ``new_data_version``, ``ne
 and ``new_work_from_file`` (a field's New Version and Save New Work, which may bring the
 field's file in), and ``check`` and ``publish_data``
 (Tik Publish publishes every work version a rig names before the rig). A data stream is
-one work (DCC ``trigger3``) in the rig task's data category (:data:`DATA_CATEGORY`), and
-each publish version of it holds one element whose role is the data's kind (``weights``).
+one work (DCC ``trigger3``), and each publish version of it holds one element whose role
+is the data's kind (``weights``). Save New Work asks where the work goes in the hub's own
+Save New Work dialog (``tik-hub --new-work``: Subproject, Task, Category, Name, Notes),
+starting at the session's own category (the rig's); it never makes a category.
 A stream's version is a **folder** holding the data file and whatever Trigger keeps
 beside it (the weights payloads, the look's shader file, in a folder named after the data
 file): one version, one hash, and a publish, a New Version and a copy carry it whole. A
@@ -47,7 +49,6 @@ from tik_bridge.handlers.trigger3 import Trigger3Handler
 from tik_bridge.session import EngineUnavailable, Session, find_project_root, open_engine
 
 __all__ = [
-    "DATA_CATEGORY",
     "PROVIDER_NAME",
     "SCHEME",
     "context_for",
@@ -58,8 +59,6 @@ __all__ = [
 PROVIDER_NAME = "tik_manager"
 #: The reference scheme: ``tik:<id>?...``.
 SCHEME = "tik"
-#: The category of a rig task that holds its data streams (made on the first New Work).
-DATA_CATEGORY = "RigData"
 #: The DCC of a data stream's work.
 DATA_DCC = "trigger3"
 #: A publish version's element when a reference names no role.
@@ -401,20 +400,21 @@ def provider_class():
             return reference(source.parent_id, ref.role, wv=_number(made))
 
         def new_work(self, kind: str, name: str) -> str:
-            """A new data stream named ``name`` in the session's task's data category: a
-            work whose v001 is a folder holding an empty file of the kind, for Capture to
-            write. A name the category already has is the next work version of that
-            work."""
+            """Save New Work: a new data stream where the artist says (the hub's Save New
+            Work dialog, ``name`` suggested), a work whose v001 is a folder holding an
+            empty file of the kind for Capture to write (Trigger reads an empty file as
+            nothing captured yet). A name the category already has is the next work
+            version of that work. ``""`` when cancelled."""
             extension = (kinds.EXTENSIONS.get(kind) or (".dat",))[0]
 
             def fill(folder: str) -> None:
-                open(os.path.join(folder, name.strip() + extension), "wb").close()
+                open(os.path.join(folder, (kind or "data") + extension), "wb").close()
 
             return self._new_stream(kind, name, fill, "New %s from Trigger" % (kind or "data"))
 
         def new_work_from_file(self, kind: str, name: str, path, beside=None) -> str:
-            """A new data stream whose v001 is the file at ``path`` (Save New Work over a
-            plain file), keeping its name, with ``beside`` (the folder the action keeps
+            """Save New Work over a plain file: as :meth:`new_work`, but v001 is the file
+            at ``path``, keeping its name, with ``beside`` (the folder the action keeps
             next to it: the weights payloads) as the folder named after it."""
             source = str(path)
             if not os.path.isfile(source):
@@ -429,34 +429,36 @@ def provider_class():
             return self._new_stream(kind, name, fill, "%s from Trigger" % os.path.basename(source))
 
         def _new_stream(self, kind: str, name: str, fill, notes: str) -> str:
-            """A work in the data category whose v001 is a folder ``fill`` writes."""
+            """A work where the Save New Work dialog says, whose v001 is a folder ``fill``
+            writes. The dialog offers the project's categories: none is ever made here."""
             from tik.trigger import vcs
 
-            if not name.strip():
-                return ""
             session = session_for(vcs.host.session_path, Trigger3Handler(vcs.host))
             ctx = session.context() if session is not None else None
             if ctx is None:
                 raise LookupError("the session is not a Tik Manager work")
+            chosen = picker.ask_new_work(
+                session.engine.project_root, DATA_DCC, ctx.category_id, name.strip()
+            )
+            if not chosen:
+                return ""
             engine = session.engine
-            category = self._data_category(engine, ctx.task_id)
+            work_name = str(chosen.get("name") or "").strip()
             scratch = tempfile.mkdtemp(prefix="tik_trigger_")
             try:
-                folder = os.path.join(scratch, name.strip())
+                folder = os.path.join(scratch, work_name or kind or "data")
                 os.makedirs(folder)
                 fill(folder)
                 work, version, _created = engine.create_work_from_file(
-                    category.id, name.strip(), folder, dcc=DATA_DCC, notes=notes
+                    str(chosen["category_id"]),
+                    work_name,
+                    folder,
+                    dcc=DATA_DCC,
+                    notes=str(chosen.get("notes") or "").strip() or notes,
                 )
             finally:
                 shutil.rmtree(scratch, ignore_errors=True)
             return reference(work.id, kind, wv=_number(version))
-
-        def _data_category(self, engine, task_id: str):
-            for category in engine.children(task_id, "category"):
-                if engine.label(category.id).lower() == DATA_CATEGORY.lower():
-                    return category
-            return engine.create_category(task_id, DATA_CATEGORY)
 
         # -- publishing data -----------------------------------------------------------
 
