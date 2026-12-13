@@ -494,6 +494,9 @@ def test_provider_references(trigger, project, monkeypatch):
         1,
         False,
     )
+    # Arda (13 Dec 2026): the chip's tooltip leads with where the work is.
+    names = [engine.label(r.id) for r in reversed(engine.index.ancestors(work.id))]
+    assert info.location == "/".join(names[1:]) and info.location.endswith("/Animation")
     assert vcs.check(parse(ref)) == ""  # changed, but unpublished and ours: recorded
     pinned = vcs.publish_data(parse(ref), "body weights")
     engine.refresh()
@@ -1125,6 +1128,8 @@ def test_save_new_work_into_another_project_the_dialog_picked(trigger, project, 
     assert f"project={show.id}" in ref  # the reference says which project
     path = vcs.resolve(fake_trigger.parse(ref)).path
     assert str(root) in str(path) and path.suffix == ".json"  # the fake's face_scheme
+    # Its chip's tooltip names that project before the place in it.
+    assert vcs.describe(fake_trigger.parse(ref)).location == "Other: elf/face/Rig"
     assert len(project["engine"].children(project["category"].id, "work")) == 1  # the rig only
 
 

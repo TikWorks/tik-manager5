@@ -411,6 +411,23 @@ def provider_class():
             engine.refresh()
             return engine
 
+        @staticmethod
+        def _location(engine, work) -> str:
+            """Where ``work`` is in its project, its folders by label
+            (``ASSETS/characters/elfMale/face/Model``), led by the project's name
+            when it is not the session's (a reference with ``project=``)."""
+            from tik.trigger import vcs
+
+            above = engine.index.ancestors(work.id)
+            names = [engine.label(r.id) for r in reversed(above) if r.kind != "project"]
+            where = "/".join(names)
+            home = engine_for(vcs.host.session_path)
+            if home is None or home.ctx.project_id() != engine.ctx.project_id():
+                project = next((r for r in above if r.kind == "project"), None)
+                if project is not None:
+                    where = f"{engine.label(project.id)}: {where}"
+            return where
+
         def _streams(self, engine, ref) -> Tuple[object, Optional[object]]:
             """``(work, publish or None)`` of the stream ``ref`` names."""
             record = engine.get(ref.item)
@@ -497,6 +514,7 @@ def provider_class():
                     newest=_number(latest) if latest is not None else None,
                     read_only=False,
                     ref=ref.text(),
+                    location=self._location(engine, work),
                 )
             _publish, version = self._publish_version(engine, ref)
             newest = engine.resolve(publish.id, via="live", refresh=False)
@@ -508,6 +526,7 @@ def provider_class():
                 newest=_number(newest) if newest is not None else None,
                 read_only=True,
                 ref=ref.text(),
+                location=self._location(engine, work),
             )
 
         def versions(self, ref, writable: bool = False) -> list:

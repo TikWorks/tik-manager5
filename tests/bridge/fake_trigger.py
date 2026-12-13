@@ -71,9 +71,20 @@ class Resolved:
 
 
 class ItemInfo:
-    def __init__(self, label, kind="", policy="", number=None, newest=None, read_only=True, ref=""):
+    def __init__(
+        self,
+        label,
+        kind="",
+        policy="",
+        number=None,
+        newest=None,
+        read_only=True,
+        ref="",
+        location="",
+    ):
         self.label, self.kind, self.policy = label, kind, policy
         self.number, self.newest, self.read_only, self.ref = number, newest, read_only, ref
+        self.location = location
 
     def log_line(self):
         return f"{self.label} {self.policy} v{self.number or 0:03d}"
