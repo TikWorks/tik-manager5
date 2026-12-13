@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import subprocess
 import types
 from pathlib import Path
@@ -54,8 +55,11 @@ def trigger(monkeypatch, tmp_path_factory):
     fake.new_work_asked = []
     fake.new_work_answer = None
 
+    fake.new_work_roots = []
+
     def ask_new_work(root, dcc, category_id, name="", **_kwargs):
         fake.new_work_asked.append((dcc, category_id, name))
+        fake.new_work_roots.append(str(root))
         if fake.new_work_answer is not None:
             return fake.new_work_answer or None
         return {"category_id": category_id, "name": name, "notes": ""}
@@ -1024,3 +1028,50 @@ def test_save_new_work_saves_the_session_as_a_new_work(trigger, project):
     assert vcs.manages(made).kind == "work"
     trigger.new_work_answer = {}  # cancelled
     assert vcs.save_new_work(trigger.host) == ""
+
+
+def test_home_project_is_the_file_s_then_the_env_s_then_the_last_used(
+    trigger, project, tmp_path_factory, monkeypatch
+):
+    root = str(project["engine"].project_root)
+    inside = os.path.join(root, "anything.usda")
+    outside = str(tmp_path_factory.mktemp("loose") / "shapes.usda")
+    monkeypatch.setattr(picker, "in_dcc", lambda: None)
+    assert picker.home_project(inside) == root
+    assert picker.home_project("", outside, inside) == root  # the first in a project
+    assert picker.home_project(outside) == ""  # nothing known: the dialog asks
+    monkeypatch.setattr(picker, "in_dcc", lambda: types.SimpleNamespace(last_project=lambda: root))
+    assert picker.home_project(outside) == root  # the project the artist used last
+    monkeypatch.setenv("TIK_PROJECT_ROOT", "/studio/show")
+    assert picker.home_project(outside) == "/studio/show"
+    assert picker.home_project(inside) == root
+
+
+def test_save_new_work_outside_a_project_never_refuses(
+    trigger, project, tmp_path_factory, monkeypatch
+):
+    # Arda's Shape Author file, saved before any project: Save New Work opens the dialog
+    # on the project used last instead of refusing.
+    vcs = provider.register()()
+    root = str(project["engine"].project_root)
+    loose = tmp_path_factory.mktemp("loose") / "loose_rig.tr"
+    trigger.host.save_as(str(loose))
+    monkeypatch.setattr(picker, "in_dcc", lambda: types.SimpleNamespace(last_project=lambda: root))
+    trigger.new_work_answer = {
+        "root": root,
+        "category_id": project["category"].id,
+        "name": "loose",
+        "notes": "",
+    }
+    made = vcs.save_new_work(trigger.host)
+    assert trigger.new_work_roots[-1] == root
+    assert made and vcs.manages(made).kind == "work"
+    # And a designer's data (Face Designer, Shape Author): the same project, no refusal.
+    ref = vcs.new_work("face_scheme", "face")
+    assert trigger.new_work_roots[-1] == root and ref.startswith("tik:")
+    # No project known at all: the dialog is still opened, with no project to start on.
+    trigger.host.save_as(str(loose))
+    monkeypatch.setattr(picker, "in_dcc", lambda: None)
+    trigger.new_work_answer = {}
+    assert vcs.save_new_work(trigger.host) == ""
+    assert trigger.new_work_roots[-1] == ""

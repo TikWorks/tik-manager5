@@ -36,12 +36,14 @@ from tik_bridge.session import (
     HUB_ENV,
     _can_run_hub,
     find_hub_command,
+    find_project_root,
     hub_environment,
     split_command,
 )
 
 __all__ = [
     "ask_new_work",
+    "home_project",
     "in_dcc",
     "new_work_arguments",
     "pick",
@@ -86,6 +88,23 @@ def read_choice(output: str) -> Optional[Dict[str, Any]]:
 
 def _run(args: List[str], env: dict) -> subprocess.CompletedProcess:  # pragma: no cover
     return subprocess.run(args, env=env, capture_output=True, text=True)
+
+
+def home_project(*paths: Optional[str]) -> str:
+    """The project a dialog opens on, the same for every entry point: the first of
+    ``paths`` that is in a project (the open file's, then the scene's, as the caller
+    orders them), else ``TIK_PROJECT_ROOT``, else the project the artist used last (the
+    quick Save New Work's, else the hub's). ``""`` when none is known: the dialog then
+    asks for one (``tik-hub`` itself starts on its last project); it never refuses."""
+    for path in paths:
+        found = find_project_root(path) if path else None
+        if found:
+            return str(found)
+    if os.environ.get("TIK_PROJECT_ROOT"):
+        return os.environ["TIK_PROJECT_ROOT"]
+    local = in_dcc()
+    remembered = local.last_project() if local is not None else None
+    return str(remembered or "")
 
 
 def in_dcc():
@@ -161,16 +180,11 @@ def pick(
     offers the publishes' elements of those roles only (in a DCC's own process; the
     ``tik-hub`` picker lists every element)."""
     local = in_dcc() if hub_command is None and runner is None else None
-    if local is not None and not project_root:
-        # A session not saved in a project yet (File > Open from Tik Manager in a new
-        # scene): the project the hub opened last, as ``tik-hub --pick`` does, in Maya.
-        project_root = local.last_project()
-        if not project_root:
-            print("Tik Manager: no project to pick from (open one in the hub once)")
-            return None
     if local is not None:
+        # No project given (a file not saved in one): the project used last, else the
+        # artist is asked for one; the dialog stays in this process either way.
         return local.pick(
-            str(project_root),
+            str(project_root or ""),
             kind,
             list(extensions),
             published_only,
@@ -224,7 +238,7 @@ def ask_new_work(
     local = in_dcc() if hub_command is None and runner is None else None
     if local is not None:
         return local.ask_new_work(
-            str(project_root), dcc, category_id, name, file_format=file_format
+            str(project_root or ""), dcc, category_id, name, file_format=file_format
         )
     args = new_work_arguments(project_root, dcc, category_id, name)
     output = _hub(args, hub_command, runner, "save a new work with")

@@ -296,7 +296,9 @@ def provider_class():
             """A path, for Open: a session is opened, never kept as a reference."""
             from tik.trigger import vcs
 
-            chosen = picker.pick(project_root(vcs.host.session_path), kind, extensions)
+            chosen = picker.pick(
+                picker.home_project(vcs.host.session_path, scene_path()), kind, extensions
+            )
             return str(chosen["path"]) if chosen else ""
 
         def new_version(self, host) -> str:
@@ -318,17 +320,13 @@ def provider_class():
             """The session saved as v001 of a new work (or the next version of a work
             the artist picks), where the quick Save New Work says: it starts on the
             session's work, else the open scene's."""
-            try:
-                home, ctx = self._home()
-            except LookupError as error:
-                _pop_error(host, str(error))
-                return ""
+            home, ctx = self._home()
             # A plain session suggests its file's name; a work's own name would only
             # make its next version, which is New Version's.
             stem = os.path.splitext(os.path.basename(host.session_path or ""))[0]
             suggested = "" if ctx is not None else (_UNVERSIONED.sub("", stem) or "rig")
             chosen = picker.ask_new_work(
-                home.engine.project_root,
+                home,
                 DATA_DCC,
                 ctx.category_id if ctx is not None else "",
                 suggested,
@@ -336,7 +334,7 @@ def provider_class():
             )
             if not chosen:
                 return ""
-            root = str(chosen.get("root") or "") or str(home.engine.project_root)
+            root = str(chosen.get("root") or "") or home
             engine = engine_for(root)
             if engine is None:
                 _pop_error(host, f"{root} is no Tik Manager project")
@@ -527,7 +525,7 @@ def provider_class():
             Author's ``joints``); the reference names the element's role."""
             from tik.trigger import vcs
 
-            home = project_root(vcs.host.session_path)
+            home = picker.home_project(vcs.host.session_path, scene_path())
             chosen = picker.pick(
                 home,
                 kind,
@@ -540,7 +538,13 @@ def provider_class():
                 return ""
             where = str(chosen.get("project_root") or "")
             tag = {}
-            if where and home and not _same_root(where, home) and chosen.get("project_id"):
+            session_home = project_root(vcs.host.session_path)
+            if (
+                where
+                and session_home
+                and not _same_root(where, session_home)
+                and chosen.get("project_id")
+            ):
                 tag = {"project": str(chosen["project_id"])}
                 _PROJECT_ROOTS[tag["project"]] = where
             if chosen.get("kind") == "work_version":
@@ -628,10 +632,11 @@ def provider_class():
             return self._new_stream(kind, name, fill, "%s from Trigger" % os.path.basename(source))
 
         def _home(self):
-            """``(session, context or None)`` of where a new stream starts: the Trigger
+            """``(root, context or None)`` of where a new stream starts: the Trigger
             session's work, else the open scene's (the asset task's rig category, when
-            the scene is the rig's work); a session on the project with no context
-            when neither is a work."""
+            the scene is the rig's work); with no work, the project
+            :func:`picker.home_project` says (``""`` when none is known: the dialog asks
+            for one). Never refuses."""
             from tik.trigger import vcs
 
             fallback = None
@@ -643,16 +648,11 @@ def provider_class():
                     continue
                 ctx = session.context()
                 if ctx is not None:
-                    return session, ctx
-                fallback = fallback or session
-            if fallback is None:
-                fallback = session_for(None, Trigger3Handler(session_path=""))
-            if fallback is None:
-                raise LookupError(
-                    "neither the session nor the scene is in a Tik Manager project (save "
-                    "one in a project, or set TIK_PROJECT_ROOT)"
-                )
-            return fallback, None
+                    return str(session.engine.project_root), ctx
+                fallback = fallback or str(session.engine.project_root)
+            if fallback:
+                return fallback, None
+            return picker.home_project(vcs.host.session_path, scene_path()), None
 
         def manages(self, path: str, kind: str = ""):
             """What ``path`` is in its Tik Manager project (``Engine.item_at``): a work
@@ -697,9 +697,11 @@ def provider_class():
         def _new_stream(self, kind: str, name: str, fill, notes: str) -> str:
             """A work where the Save New Work dialog says, whose v001 is a folder ``fill``
             writes. The dialog offers the project's categories: none is ever made here."""
-            session, ctx = self._home()
+            from tik.trigger import vcs
+
+            home, ctx = self._home()
             chosen = picker.ask_new_work(
-                session.engine.project_root,
+                home,
                 DATA_DCC,
                 ctx.category_id if ctx is not None else "",
                 name.strip(),
@@ -707,15 +709,15 @@ def provider_class():
             )
             if not chosen:
                 return ""
-            engine = session.engine
-            root = str(chosen.get("root") or "")
+            root = str(chosen.get("root") or "") or home
+            engine = engine_for(root)
+            if engine is None:
+                raise LookupError("%s is no Tik Manager project" % root)
             tag = {}
-            if root and not _same_root(root, str(engine.project_root)):
-                # Another project, picked in the dialog: the work goes there, and its
-                # reference says which project (as a pick from there does).
-                engine = engine_for(root)
-                if engine is None:
-                    raise LookupError("%s is no Tik Manager project" % root)
+            session_home = project_root(vcs.host.session_path)
+            if session_home and not _same_root(root, session_home):
+                # Another project than the session's, picked in the dialog: the work goes
+                # there, and its reference says which project (as a pick from there does).
                 tag = {"project": engine.ctx.project_id()}
                 _PROJECT_ROOTS[tag["project"]] = root
             work_name = str(chosen.get("name") or "").strip()

@@ -127,7 +127,12 @@ def test_in_a_dcc_the_dialogs_open_in_its_own_process(qtbot, project, monkeypatc
     monkeypatch.setattr(in_dcc, "last_project", lambda: str(root))
     monkeypatch.setattr(picker, "_hub", lambda *args: pytest.fail("started tik-hub"))
     assert picker.pick(None, "cache", [".abc"])["path"].endswith("anim.abc")
+    # No project at all: the artist is asked for one (never refused, never tik-hub).
     monkeypatch.setattr(in_dcc, "last_project", lambda: None)
-    assert picker.pick(None, "cache", [".abc"]) is None  # no project at all: still no tik-hub
+    asked = []
+    monkeypatch.setattr(in_dcc, "choose_project", lambda parent=None: asked.append(1) or None)
+    assert picker.pick(None, "cache", [".abc"]) is None and asked == [1]  # cancelled
+    monkeypatch.setattr(in_dcc, "choose_project", lambda parent=None: str(root))
+    assert picker.pick(None, "cache", [".abc"])["path"].endswith("anim.abc")
     monkeypatch.setenv("TIK_HUB_IN_PROCESS", "0")
     assert picker.in_dcc() is None

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtWidgets import QApplication, QDialog, QWidget
+from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QWidget
 
 from tik_manager5_hub import data_work
 from tik_manager5_hub.api import HubApi, local_api
@@ -23,7 +23,7 @@ from tik_manager5_hub.settings import HubSettings
 from tik_manager5_hub.theme import apply_theme_to
 from tik_manager5_hub.views.picker_dialog import PickerDialog
 
-__all__ = ["ask_new_work", "last_project", "main_window", "pick"]
+__all__ = ["ask_new_work", "choose_project", "last_project", "main_window", "pick"]
 
 #: One in-process engine per project root, kept open.
 _APIS: dict[str, HubApi] = {}
@@ -40,9 +40,24 @@ def _api(root: str) -> HubApi:
 
 
 def last_project() -> str | None:
-    """The project the hub opened last (its recent list's first), or None."""
+    """The project the artist used last: the quick Save New Work's last, else the one
+    the hub opened last (its recent list's first); None when there is neither."""
+    from tik_manager5_hub.views.quick_save import last_project as last_quick_save
+
+    remembered = last_quick_save()
+    if remembered:
+        return remembered
     recent = HubSettings.load().recent_projects
     return recent[0] if recent else None
+
+
+def choose_project(parent: QWidget | None = None) -> str | None:
+    """No project known at all: ask the artist for one (the dialogs' **Set project…**),
+    or None when they cancel. A dialog never refuses for want of a project."""
+    root = QFileDialog.getExistingDirectory(
+        parent if parent is not None else main_window(), "Which Tik Manager project?"
+    )
+    return root or None
 
 
 def main_window() -> QWidget | None:
@@ -77,7 +92,10 @@ def ask_new_work(
 ) -> dict[str, Any] | None:
     """The quick Save New Work for a ``dcc`` file (``data_work``), in this process: where
     the artist chose (``root``: the project, this one unless they picked another), the
-    name and notes, or None when cancelled."""
+    name and notes, or None when cancelled. No ``root`` asks for a project first."""
+    root = root or last_project() or choose_project(parent)
+    if not root:
+        return None
     api = _api(root)
     host = _host(parent)
     try:
@@ -106,7 +124,11 @@ def pick(
 ) -> dict[str, Any] | None:
     """The version picker on ``root``, in this process: the chosen version (as
     ``tik-hub --pick`` prints it), or None when cancelled. ``current`` is the version
-    the caller holds now; the hub's recent projects can be picked from too."""
+    the caller holds now; the hub's recent projects can be picked from too. No ``root``
+    asks for a project first."""
+    root = root or last_project() or choose_project(parent)
+    if not root:
+        return None
     api = _api(root)
     host = _host(parent)
     try:
