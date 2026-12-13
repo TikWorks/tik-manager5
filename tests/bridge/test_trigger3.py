@@ -899,15 +899,29 @@ def test_shape_author_keeps_its_working_file_and_pack_in_tik_manager(trigger, pr
     assert store.manages(second) == "frozen"
     assert store.manages(str(project["root"] / "by_hand.usda")) == "project"
 
-    destination = shape_author.TikManagerDestination()
-    request = types.SimpleNamespace(name="elf_pack", neutral="head", mesh="head_geo")
-    pack = destination.paths(request)["usd"]
-    Path(pack).write_text("#usda 1.0")
-    destination.written({"usd": pack})
-    assert vcs.manages(pack).frozen  # published as it was written
-    again = destination.paths(request)["usd"]
-    assert again != pack  # the same pack's next version, no second work
-    assert len(trigger.new_work_asked) == 2
+    # Publish: one publish of a version, the working file and its pack together.
+    third = store.new_version(second)
+    Path(third).write_text("#usda 1.0 shapes")
+    pack = store.pack_path(third)
+    assert str(project["root"]) not in pack  # written outside the project first
+    Path(pack).write_text("#usda 1.0 pack")
+    said = store.publish_pack(third, pack, "with the pack")
+    assert said.startswith("published ") and "with its pack" in said
+    assert store.manages(third) == "frozen" and not Path(pack).parent.exists()
+    engine = project["engine"]
+    engine.refresh()
+    work = engine.get(fake_trigger.parse(vcs.manages(third, "shape_author").ref).item)
+    newest = max(
+        engine.index.publish_versions(engine.publish_of(work.id).id),
+        key=lambda version: version.body["number"],
+    )
+    elements = {e["role"]: e["path"] for e in newest.body["elements"]}
+    assert set(elements) == {"shapes", "pack"}
+    assert (project["root"] / elements["pack"]).read_text() == "#usda 1.0 pack"
+    assert newest.body["notes"] == "with the pack"
+    with pytest.raises(ValueError, match="New Version"):
+        store.pack_path(third)  # published: frozen
+    assert len(trigger.new_work_asked) == 1
 
 
 def test_save_new_work_into_another_project_the_dialog_picked(trigger, project, tmp_path_factory):

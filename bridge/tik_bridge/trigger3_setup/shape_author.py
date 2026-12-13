@@ -2,14 +2,14 @@
 
 Shape Author (tikworks' ``tik.tools.shape_author``) never imports a pipeline: it
 loads plugins from ``TIK_SHAPE_AUTHOR_PLUGIN_PATH``, which the Trigger Maya module
-appends to, and this module's :func:`register` (run by that plugin) hands it
+appends to, and this module's :func:`register` (run by that plugin) hands it a
+**store**: the working file kept as a Tik Manager data stream of kind
+``shape_author`` (Open from, Save New Work, New Version), whose Publish is one
+publish with two elements, the working file (``shapes``) and the pack (``pack``),
+which the morph action picks. Shape Author also poses on a rig publish's ``joints``
+element (:meth:`TikManagerStore.pick_joints`).
 
-- a **store**: the working file kept as a Tik Manager data stream of kind
-  ``shape_author`` (Open from, Save New Work, New Version, Publish), and
-- a **destination**: Publish writes the pack into a work version of a ``model``
-  stream, then publishes it, so the morph action picks it as a publish.
-
-Both go through Trigger's Tik Manager provider, so a work starts where the open
+It goes through Trigger's Tik Manager provider, so a work starts where the open
 Maya scene's work is (the asset task's category), never a category of its own.
 
 Python 3.9 syntax: this runs inside Maya.
@@ -17,12 +17,16 @@ Python 3.9 syntax: this runs inside Maya.
 
 from __future__ import annotations
 
-from typing import Optional
+import os
+import shutil
+import tempfile
 
-#: The data kinds, as tik.trigger.core.kinds names them.
+#: The data kind, as tik.trigger.core.kinds names it.
 WORKING_KIND = "shape_author"
-PACK_KIND = "model"
 EXTENSIONS = [".usda"]
+#: The publish's elements: the working file (its entry) and the pack.
+SHAPES_ROLE = "shapes"
+PACK_ROLE = "pack"
 #: The rig publish's element Trigger's Shape Joints action writes (``joints``, or
 #: ``joints_<mesh>`` for several meshes).
 JOINTS_ROLE = "joints"
@@ -111,6 +115,41 @@ class TikManagerStore:
         made = active.new_data_version(_parse(found.ref))
         return _path_of(active, made) if made else ""
 
+    def _work(self, path: str):
+        found = self._found(path)
+        if found is None or found.kind != "work":
+            raise ValueError("the working file is no Tik Manager work version")
+        if found.frozen:
+            raise ValueError("published already: make a New Version")
+        return found
+
+    def pack_path(self, working: str) -> str:
+        """Where Publish writes the pack before it is published: a folder of its
+        own outside the project (nothing of Shape Author's naming sits beside a Tik
+        Manager item), named after the working file."""
+        self._work(working)
+        stem = os.path.splitext(os.path.basename(working))[0]
+        folder = tempfile.mkdtemp(prefix="shape_author_pack_")
+        return os.path.join(folder, f"{stem}_pack.usda")
+
+    def publish_pack(self, working: str, pack: str, notes: str) -> str:
+        """One publish of the working file's version: the working file (``shapes``)
+        and the pack (``pack``). The pack's own folder is taken away afterwards."""
+        active = _vcs()
+        found = self._work(working)
+        try:
+            pinned = active.publish_elements(
+                _parse(found.ref),
+                [(SHAPES_ROLE, working), (PACK_ROLE, pack)],
+                SHAPES_ROLE,
+                notes,
+            )
+        finally:
+            folder = os.path.dirname(pack)
+            if os.path.basename(folder).startswith("shape_author_pack_"):
+                shutil.rmtree(folder, ignore_errors=True)
+        return f"published {found.label} with its pack ({pinned})"
+
     def publish(self, path: str, notes: str) -> str:
         active = _vcs()
         found = self._found(path)
@@ -120,53 +159,11 @@ class TikManagerStore:
         return f"published {found.label} ({pinned})"
 
 
-class TikManagerDestination:
-    """Publish's pack as a published version of a ``model`` stream.
-
-    The first Publish of a pack name in a Maya session asks Tik Manager for a new
-    work (its own window); later ones make that work's next version.
-    """
-
-    label = "Tik Manager"
-
-    def __init__(self) -> None:
-        #: pack name -> the work version reference the pack was last written to.
-        self._streams: dict = {}
-        self._pending: Optional[str] = None
-
-    def describe(self) -> str:
-        try:
-            _vcs()
-        except LookupError as error:
-            return f"unavailable: {error}"
-        return "a Tik Manager work of the pack, published (model)"
-
-    def paths(self, request) -> dict:
-        active = _vcs()
-        name = request.name.strip()
-        if not name:
-            raise ValueError("give the pack a name")
-        known = self._streams.get(name)
-        made = active.new_data_version(_parse(known)) if known else active.new_work(PACK_KIND, name)
-        if not made:
-            raise ValueError("no work was made (cancelled)")
-        self._streams[name] = made
-        self._pending = made
-        return {"usd": _path_of(active, made)}
-
-    def written(self, paths) -> None:
-        made, self._pending = self._pending, None
-        if made:
-            _vcs().publish_data(_parse(made), "Shape Author pack")
-
-
 _STORE = TikManagerStore()
-_DESTINATION = TikManagerDestination()
 
 
 def register() -> None:
-    """Give Shape Author the Tik Manager store and destination (the plugin calls this)."""
-    from tik.tools.shape_author import destinations, stores
+    """Give Shape Author the Tik Manager store (the plugin calls this)."""
+    from tik.tools.shape_author import stores
 
     stores.register_store(_STORE)
-    destinations.register_destination(_DESTINATION)

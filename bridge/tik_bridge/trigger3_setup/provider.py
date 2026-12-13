@@ -730,6 +730,29 @@ def provider_class():
             )
             return reference(published.parent_id, ref.role, v=_number(published), **_tag(ref))
 
+        def publish_elements(self, ref, elements, entry: str, notes: str) -> str:
+            """One publish of the work version ``ref`` names carrying ``elements``,
+            ``[(role, path)]``, each file copied in (Shape Author's working file and
+            its pack); ``entry`` is the role a reference without one reads. The work
+            version's file is recorded first, as :meth:`publish_data` does."""
+            engine = self._engine(ref)
+            _work, version = self._work_version(engine, ref)
+            if engine.scene_changed(version.id):
+                engine.save(version.id, _Recorded())
+
+            def extract(directory):
+                out = []
+                for role, path in elements:
+                    target = os.path.join(str(directory), os.path.basename(str(path)))
+                    shutil.copy2(str(path), target)
+                    out.append((role, target))
+                return out
+
+            published = engine.publish(
+                version.id, extract, entry, notes=notes or "Published from Trigger"
+            )
+            return reference(published.parent_id, entry, v=_number(published), **_tag(ref))
+
         def input_ids(self, values) -> List[str]:
             """The publish version ids of pinned references (a publish's inputs)."""
             from tik.trigger.core import references
