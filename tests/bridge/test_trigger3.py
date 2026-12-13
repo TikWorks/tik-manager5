@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from tik_bridge import picker, trigger3_setup
+from tik_bridge import icons, picker, trigger3_setup
 from tik_bridge.handlers import handler_for
 from tik_bridge.handlers.trigger3 import Trigger3Handler, session_file_in
 from tik_bridge.plugins import builtin_folders
@@ -568,7 +568,7 @@ def test_tik_publish_action_delivers_trigger_s_publish_set(trigger, project, reg
     action_cls = publish.register()
     assert trigger.actions["tik_publish"] == (
         action_cls,
-        {"category": "finish", "icon": "tik_publish", "scope": "publish"},
+        {"category": "finish", "icon": icons.path(icons.HUB), "scope": "publish"},
     )
     session, created = _started(trigger, project)
     logged = []
@@ -1006,3 +1006,21 @@ def test_the_rig_publish_carries_its_joints_element(trigger, project, registry, 
     # a rig that declares no joints publishes none
     handler = Trigger3Handler(publish_set=fake_trigger.PublishSet(built, None, []))
     assert handler.joints_files() == []
+
+
+def test_save_new_work_saves_the_session_as_a_new_work(trigger, project):
+    vcs = provider.register()()
+    _started(trigger, project)
+    first = trigger.host.session_path
+    trigger.new_work_answer = {"category_id": project["category"].id, "name": "face", "notes": ""}
+    made = vcs.save_new_work(trigger.host)
+    # asked where, starting on the session's work's category; a work suggests no name
+    assert trigger.new_work_asked[-1] == ("trigger3", project["category"].id, "")
+    assert made == trigger.host.session_path and made != first
+    engine = project["engine"]
+    engine.refresh()
+    names = sorted(w.body["name"] for w in engine.children(project["category"].id, "work"))
+    assert names == ["anim_Animation_face", "anim_Animation_rig"]
+    assert vcs.manages(made).kind == "work"
+    trigger.new_work_answer = {}  # cancelled
+    assert vcs.save_new_work(trigger.host) == ""

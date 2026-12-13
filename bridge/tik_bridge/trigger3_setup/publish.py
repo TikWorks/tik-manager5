@@ -96,6 +96,9 @@ def register():
     """Register the action with Trigger (the installed plugin file calls this)."""
     from tik.trigger.core import register_action
 
-    return register_action(ACTION_NAME, category="finish", icon="tik_publish", scope="publish")(
-        action_class()
-    )
+    from tik_bridge import icons
+
+    # The TIK logo, from the one icon folder (Trigger takes an absolute icon file).
+    return register_action(
+        ACTION_NAME, category="finish", icon=icons.path(icons.HUB), scope="publish"
+    )(action_class())

@@ -89,6 +89,10 @@ class TikManagerStore:
         )
         return _path_of(active, picked) if picked else ""
 
+    def launch(self) -> None:
+        """Tik Manager's main window."""
+        _vcs().launch(None)
+
     def pick_joints(self, current: str) -> str:
         """A rig publish's Joints file, picked: its reference (``via=live`` when the
         LIVE pointer is picked, so the document follows the rig), or ``""``.

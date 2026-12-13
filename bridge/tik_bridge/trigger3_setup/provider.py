@@ -40,6 +40,7 @@ Python 3.9 syntax: this runs inside Maya.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import tempfile
 from typing import Dict, List, Optional, Tuple
@@ -61,6 +62,8 @@ PROVIDER_NAME = "tik_manager"
 SCHEME = "tik"
 #: The DCC of a data stream's work.
 DATA_DCC = "trigger3"
+#: A session file's own version (``rig_v003``), left out of the work name it suggests.
+_UNVERSIONED = re.compile(r"_v\d+$")
 #: A publish version's element when a reference names no role.
 SNAPSHOT_ROLE = "snapshot"
 _NEW = "New version from Trigger"
@@ -306,6 +309,45 @@ def provider_class():
                 )
                 return ""
             result = session.increment_version("Saved from Trigger")
+            if not result.ok:
+                _pop_error(host, result.message, "\n".join(result.details))
+                return ""
+            return str(host.session_path)
+
+        def save_new_work(self, host) -> str:
+            """The session saved as v001 of a new work (or the next version of a work
+            the artist picks), where the quick Save New Work says: it starts on the
+            session's work, else the open scene's."""
+            try:
+                home, ctx = self._home()
+            except LookupError as error:
+                _pop_error(host, str(error))
+                return ""
+            # A plain session suggests its file's name; a work's own name would only
+            # make its next version, which is New Version's.
+            stem = os.path.splitext(os.path.basename(host.session_path or ""))[0]
+            suggested = "" if ctx is not None else (_UNVERSIONED.sub("", stem) or "rig")
+            chosen = picker.ask_new_work(
+                home.engine.project_root,
+                DATA_DCC,
+                ctx.category_id if ctx is not None else "",
+                suggested,
+                file_format=".tr",
+            )
+            if not chosen:
+                return ""
+            root = str(chosen.get("root") or "") or str(home.engine.project_root)
+            engine = engine_for(root)
+            if engine is None:
+                _pop_error(host, f"{root} is no Tik Manager project")
+                return ""
+            session = Session(engine, Trigger3Handler(host))
+            result = session.new_work(
+                str(chosen["category_id"]),
+                str(chosen.get("name") or "").strip(),
+                notes=str(chosen.get("notes") or "").strip(),
+                file_format=".tr",
+            )
             if not result.ok:
                 _pop_error(host, result.message, "\n".join(result.details))
                 return ""
