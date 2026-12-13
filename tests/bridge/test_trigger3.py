@@ -414,6 +414,10 @@ def _stream(trigger, project, vcs, data=b"weights v1"):
     return session, created, ref
 
 
+def _number_of(version) -> int:
+    return int(version.body.get("number", 0))
+
+
 def test_provider_references(trigger, project, monkeypatch):
     vcs = provider.register()()
     parse = fake_trigger.parse
@@ -555,6 +559,11 @@ def test_provider_references(trigger, project, monkeypatch):
     )
     chosen = dict(chosen, project_root=str(project["root"]))
     assert vcs.pick("weights", [".trw"], False) == pinned  # the session's own: no tag
+    # An artist's own Publish (again=True) is a new publish version even of a work
+    # version published already and unchanged; Tik Publish's pinning reuses it.
+    newest = max(engine.index.publish_versions(publish.id), key=_number_of)
+    again = vcs.publish_data(parse(made), "again", again=True)
+    assert again == f"tik:{publish.id}?role=weights&v={newest.body['number'] + 1}"
 
 
 def test_a_stream_version_carries_what_trigger_keeps_beside_its_data_file(trigger, project):
@@ -986,8 +995,21 @@ def test_shape_author_keeps_its_working_file_and_pack_in_tik_manager(trigger, pr
     assert set(elements) == {"shapes", "pack"}
     assert (project["root"] / elements["pack"]).read_text() == "#usda 1.0 pack"
     assert newest.body["notes"] == "with the pack"
-    with pytest.raises(ValueError, match="New Version"):
-        store.pack_path(third)  # published: frozen
+    # Arda (TW-152): published, the same work version publishes again, as in every
+    # DCC: a second publish version from it, with its own pack.
+    pack = store.pack_path(third)
+    Path(pack).write_text("#usda 1.0 pack again")
+    assert store.publish_pack(third, pack, "again").startswith("published ")
+    assert store.publish(third, "and again").startswith("published ")
+    engine.refresh()
+    from_third = [
+        version
+        for version in engine.index.publish_versions(engine.publish_of(work.id).id)
+        if version.body["notes"] in ("with the pack", "again", "and again")
+    ]
+    assert sorted(v.body["notes"] for v in from_third) == ["again", "and again", "with the pack"]
+    assert len({v.body["number"] for v in from_third}) == 3
+    assert len({v.body["work_version_id"] for v in from_third}) == 1
     assert len(trigger.new_work_asked) == 1
 
 

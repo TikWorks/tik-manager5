@@ -152,11 +152,12 @@ class TikManagerStore:
         return _path_of(active, made) if made else ""
 
     def _work(self, path: str):
+        """The work version ``path`` is. A published one publishes again (a new
+        publish version), as in every DCC; Shape Author saves its unsaved changes as
+        a New Version first, since a published version never changes."""
         found = self._found(path)
         if found is None or found.kind != "work":
             raise ValueError("the working file is no Tik Manager work version")
-        if found.frozen:
-            raise ValueError("published already: make a New Version")
         return found
 
     def pack_path(self, working: str) -> str:
@@ -187,11 +188,10 @@ class TikManagerStore:
         return f"published {found.label} with its pack ({pinned})"
 
     def publish(self, path: str, notes: str) -> str:
+        """A publish of the working file's version (a new publish version each time)."""
         active = _vcs()
-        found = self._found(path)
-        if found is None or found.kind != "work":
-            raise ValueError("the working file is no Tik Manager work version")
-        pinned = active.publish_data(_parse(found.ref), notes)
+        found = self._work(path)
+        pinned = active.publish_data(_parse(found.ref), notes, again=True)
         return f"published {found.label} ({pinned})"
 
 

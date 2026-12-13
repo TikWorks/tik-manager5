@@ -572,6 +572,16 @@ class ActionResult:
         return self.increment_reason is not None
 
 
+def _belongs_elsewhere(extractor: str, dcc: str) -> bool:
+    """Whether a category's extractor that is not loaded here ships only with other
+    DCCs (Trigger's ``rig`` and ``rig_extras`` in a Maya Rig publish): nothing is
+    missing, so the publish does not say so. One this DCC ships, or nobody does, is."""
+    from tik_bridge.plugins import shipped_for
+
+    owners = shipped_for("extract", extractor)
+    return bool(owners) and str(dcc or "").lower() not in owners
+
+
 def _increment_version_required():
     from tik_manager5.core.errors import IncrementVersionRequired
 
@@ -2133,6 +2143,8 @@ class Session:
                 try:
                     runner.registry.get("extractor", name, runner.dcc)
                 except KeyError:
+                    if _belongs_elsewhere(str(name), runner.dcc):
+                        continue  # another DCC's extractor (Trigger's rig in Maya)
                     out.append("%s is not available in %s." % (name, runner.dcc))
             workflow = workflow or runner.default_workflow()
         # Every pre-publish hook runs as an action step, pinned in the provenance (TM5-170).

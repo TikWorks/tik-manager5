@@ -873,15 +873,17 @@ def provider_class():
                 "and capture again" % (_number(version), why)
             )
 
-        def publish_data(self, ref, notes: str) -> str:
+        def publish_data(self, ref, notes: str, again: bool = False) -> str:
             """Publish the work version (its file as Capture left it: the new hash is
-            recorded first); an unchanged one keeps the publish version it has."""
+            recorded first); an unchanged one keeps the publish version it has, unless
+            ``again`` (an artist's own Publish: a new publish version every time, as in
+            every DCC)."""
             engine = self._engine(ref)
             _work, version = self._work_version(engine, ref)
             role = ref.role or SNAPSHOT_ROLE
             changed = engine.scene_changed(version.id)
             done = engine.index.publish_versions_of_work_version(version.id)
-            if done and not changed:
+            if done and not changed and not again:
                 newest = max(done, key=_number)
                 return reference(newest.parent_id, ref.role, v=_number(newest), **_tag(ref))
             if changed:
