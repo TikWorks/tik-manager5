@@ -23,7 +23,7 @@ from tik_manager5_hub.settings import HubSettings
 from tik_manager5_hub.theme import apply_theme_to
 from tik_manager5_hub.views.picker_dialog import PickerDialog
 
-__all__ = ["ask_new_work", "main_window", "pick"]
+__all__ = ["ask_new_work", "last_project", "main_window", "pick"]
 
 #: One in-process engine per project root, kept open.
 _APIS: dict[str, HubApi] = {}
@@ -37,6 +37,12 @@ def _api(root: str) -> HubApi:
         api.open_project(root)
         _APIS[root] = api
     return api
+
+
+def last_project() -> str | None:
+    """The project the hub opened last (its recent list's first), or None."""
+    recent = HubSettings.load().recent_projects
+    return recent[0] if recent else None
 
 
 def main_window() -> QWidget | None:

@@ -157,7 +157,14 @@ def pick(
     (cancelled, or no hub here). ``published_only`` offers published versions only;
     ``current`` (``work_id``, ``kind``, ``number``, ``via``) is the version the field
     holds now, which the picker starts on and marks (in a DCC's own process)."""
-    local = in_dcc() if hub_command is None and runner is None and project_root else None
+    local = in_dcc() if hub_command is None and runner is None else None
+    if local is not None and not project_root:
+        # A session not saved in a project yet (File > Open from Tik Manager in a new
+        # scene): the project the hub opened last, as ``tik-hub --pick`` does, in Maya.
+        project_root = local.last_project()
+        if not project_root:
+            print("Tik Manager: no project to pick from (open one in the hub once)")
+            return None
     if local is not None:
         return local.pick(
             str(project_root), kind, list(extensions), published_only, current=current

@@ -127,5 +127,11 @@ def test_in_a_dcc_the_dialogs_open_in_its_own_process(qtbot, project, monkeypatc
     found = picker.pick(str(root), "cache", [".abc"])
     assert found["path"].endswith("anim.abc")
     assert list(in_dcc._APIS) == [str(root)]  # one engine, kept for the next dialog
+    # A scene not saved in a project yet: the hub's last project, still in this process.
+    monkeypatch.setattr(in_dcc, "last_project", lambda: str(root))
+    monkeypatch.setattr(picker, "_hub", lambda *args: pytest.fail("started tik-hub"))
+    assert picker.pick(None, "cache", [".abc"])["path"].endswith("anim.abc")
+    monkeypatch.setattr(in_dcc, "last_project", lambda: None)
+    assert picker.pick(None, "cache", [".abc"]) is None  # no project at all: still no tik-hub
     monkeypatch.setenv("TIK_HUB_IN_PROCESS", "0")
     assert picker.in_dcc() is None
