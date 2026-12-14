@@ -28,6 +28,12 @@ jobs:
         exclude:
           - os: ubuntu-latest
             python: "3.9"
+          # GitHub's macOS runners are scarce (jobs wait and get dropped "due to capacity
+          # constraints"): macOS runs the floor and the newest Python, the others run the rest.
+          - os: macos-latest
+            python: "3.10"
+          - os: macos-latest
+            python: "3.11"
         include:
           - os: ubuntu-24.04
             python: "3.9"
