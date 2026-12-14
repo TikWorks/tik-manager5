@@ -84,9 +84,17 @@ def test_ingestor_accepts(tmp_path):
     ing = Abc()
     assert ing.accepts("cache", tmp_path / "a.abc")
     assert not ing.accepts("cache", tmp_path / "a.fbx")
-    assert not ing.accepts("model", tmp_path / "a.abc")
+    # Roles rank, extensions gate: another role's .abc is still an Alembic (as TM4).
+    assert ing.accepts("model", tmp_path / "a.abc")
+    assert not ing.accepts("model", tmp_path / "a.fbx")
     assert not ing.accepts("cache", tmp_path / "a.abc", mode="reference")
     assert ing.accepts("cache", tmp_path)  # a bundle folder has no extension to check
+
+    class Guides(Ingestor):
+        roles = ("guides",)
+
+    assert Guides().accepts("guides", tmp_path / "a.trg")
+    assert not Guides().accepts("rig", tmp_path / "a.trg")  # roles alone stay strict
 
 
 def test_protocols_and_defaults(tmp_path):

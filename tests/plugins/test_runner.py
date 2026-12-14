@@ -375,9 +375,11 @@ def test_ingest_checks_acceptance_and_stamp(tmp_path):
     abc = tmp_path / "a.abc"
     abc.write_text("x")
     with pytest.raises(PluginFailure, match="cannot import"):
-        run_ingest(AbcIn(), IngestRequest(PUBLISH_VERSION_ID, 1, "source", abc))
+        run_ingest(AbcIn(), IngestRequest(PUBLISH_VERSION_ID, 1, "source", tmp_path / "a.fbx"))
     with pytest.raises(PluginFailure, match="cannot import"):
         run_ingest(AbcIn(), IngestRequest(PUBLISH_VERSION_ID, 1, "cache", tmp_path / "a.fbx"))
+    # Another role's .abc is still an Alembic: it goes in, ranked below the role's own.
+    run_ingest(AbcIn(), IngestRequest(PUBLISH_VERSION_ID, 1, "source", abc))
     with pytest.raises(PluginFailure, match="stamped"):
         run_ingest(WrongStamp(), IngestRequest(PUBLISH_VERSION_ID, 1, "cache", abc))
 

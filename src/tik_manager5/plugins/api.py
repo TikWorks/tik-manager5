@@ -413,7 +413,9 @@ class Extractor(Plugin):
 class Ingestor(Plugin):
     """Brings a publish version element into the scene.
 
-    ``roles`` and ``extensions`` limit what it accepts (empty means any).
+    ``extensions`` limit what it accepts (empty means any). ``roles`` rank it first for
+    those roles; with ``extensions`` it still takes another role's file of those
+    extensions (a rig's ``.mb`` is a Maya scene), without them only its roles.
     ``modes`` lists what it can do: ``"import"`` and/or ``"reference"``.
     :meth:`ingest` must return the :class:`InputStamp` of the publish version it brought in.
     """
@@ -426,14 +428,16 @@ class Ingestor(Plugin):
     def accepts(self, role: str, path: Path | str, mode: str = "import") -> bool:
         if mode not in self.modes:
             return False
-        if self.roles and role not in self.roles:
-            return False
+        path = Path(path)
         if self.extensions:
-            path = Path(path)
             if not path.is_dir() and path.suffix.lower() not in {
                 e.lower() for e in self.extensions
             }:
                 return False
+        if self.roles and role not in self.roles:
+            # Another role's file of its extensions is still its kind of file, as in
+            # rank_ingestors (which checks a bundle folder's pieces before this runs).
+            return bool(self.extensions)
         return True
 
     def ingest(self, request: IngestRequest, context: PluginContext) -> InputStamp:

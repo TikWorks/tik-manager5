@@ -65,6 +65,10 @@ def rank_ingestors(
     best match first, each with ``match`` set to one of :data:`MATCHES`. Within a
     match the given order (the registry's load order) is kept.
 
+    An entry's ``extensions`` are a gate; its ``roles`` only rank it. One written for
+    other roles still takes a file of its extensions (match ``"extension"``); one with
+    roles and no extensions takes only its roles.
+
     ``folder`` says ``path`` is a bundle's folder and lists its pieces' extensions: an
     ingestor written for extensions takes the folder only when it takes every one of
     them (an image plane takes a folder of .jpg sequences; an Alembic ingestor never
@@ -77,12 +81,18 @@ def rank_ingestors(
         extensions = [str(e).lower() for e in entry.get("extensions") or ()]
         if mode is not None and mode not in (entry.get("modes") or ()):
             continue
-        if roles and role not in roles:
-            continue
         if extensions and folder is not None and not (inside and inside <= set(extensions)):
             continue
         if extensions and suffix and suffix not in extensions:
             continue
-        match = "role" if roles else "extension" if extensions else "any"
+        if roles and role not in roles:
+            # Written for other roles, it still takes a file of its extensions, ranked
+            # below the ingestors written for this role (TM4 matched by extension, so a
+            # Trigger rig's .mb references like any Maya scene).
+            if not extensions or not (suffix or inside):
+                continue
+            match = "extension"
+        else:
+            match = "role" if roles else "extension" if extensions else "any"
         ranked.append((MATCHES.index(match), order, dict(entry, match=match)))
     return [entry for _rank, _order, entry in sorted(ranked, key=lambda r: r[:2])]
