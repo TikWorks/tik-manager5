@@ -1,0 +1,23 @@
+# How the Release workflow groups the merged pull requests in a draft release's notes
+# (GitHub's generated release notes). Label each pull request; one with no label from the
+# list lands under "Other changes", one labelled skip-changelog is left out.
+changelog:
+  exclude:
+    labels:
+      - skip-changelog
+      - duplicate
+      - invalid
+      - wontfix
+  categories:
+    - title: New features
+      labels: [enhancement]
+    - title: Fixes
+      labels: [bug]
+    - title: DCC integrations
+      labels: [dcc]
+    - title: Installers, CI and releases
+      labels: [packaging]
+    - title: Documentation
+      labels: [documentation]
+    - title: Other changes
+      labels: ["*"]
