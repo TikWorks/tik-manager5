@@ -47,6 +47,7 @@ import json
 import os
 import re
 import shutil
+import ssl
 import stat
 import subprocess
 import sys
@@ -122,16 +123,36 @@ def verify_python(target: str, archive: Path) -> None:
         )
 
 
+def _https_context() -> ssl.SSLContext:
+    """Full certificate checks, accepting a chain that ends at any certificate this computer
+    trusts. Python hands OpenSSL the Windows certificates in a random order, and where Windows
+    holds two copies of one authority (its root, and one signed by an older authority),
+    OpenSSL could pick the second and refuse github.com: downloads failed every few runs.
+    Python 3.13 does this by default."""
+    context = ssl.create_default_context()
+    # 0x80000 is OpenSSL's X509_V_FLAG_PARTIAL_CHAIN, unnamed before Python 3.10.
+    context.verify_flags |= getattr(ssl, "VERIFY_X509_PARTIAL_CHAIN", 0x80000)
+    return context
+
+
+def _download(url: str, out: Path) -> None:
+    """``url`` into ``out``, which appears only once it is whole."""
+    print(f"downloading {url}", flush=True)
+    partial = out.with_name(f"{out.name}.part")
+    with (
+        urllib.request.urlopen(url, timeout=300, context=_https_context()) as response,
+        open(partial, "wb") as handle,
+    ):
+        shutil.copyfileobj(response, handle)
+    partial.replace(out)
+
+
 def fetch_python(target: str, out: Path) -> Path:
     """Download the pinned Python for ``target`` and check its SHA-256."""
     url = pins()["targets"][target]["url"]
     out.parent.mkdir(parents=True, exist_ok=True)
     if not out.is_file():
-        print(f"downloading {url}")
-        partial = out.with_suffix(out.suffix + ".part")
-        with urllib.request.urlopen(url, timeout=300) as response, open(partial, "wb") as handle:
-            shutil.copyfileobj(response, handle)
-        partial.replace(out)
+        _download(url, out)
     verify_python(target, out)
     print(f"{out}: SHA-256 matches the pin")
     return out
@@ -143,14 +164,7 @@ def fetch_qt(target: str, out: Path) -> list[Path]:
     for pin in pins()["pyside6"]["targets"][target]:
         path = out / _wheel_name(pin["url"])
         if not path.is_file():
-            print(f"downloading {pin['url']}")
-            partial = path.with_suffix(".part")
-            with (
-                urllib.request.urlopen(pin["url"], timeout=300) as response,
-                open(partial, "wb") as handle,
-            ):
-                shutil.copyfileobj(response, handle)
-            partial.replace(path)
+            _download(pin["url"], path)
     wheels = verify_qt(target, out)
     print(f"{out}: PySide6 wheels match the pins")
     return wheels

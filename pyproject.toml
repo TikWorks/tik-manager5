@@ -41,7 +41,8 @@ line-length = 100
 target-version = "py39"
 src = ["src", "bridge", "relay", "gateway", "hub", "tests"]
 # Verbatim copies of TM4 plugins, kept byte-identical to the originals on purpose.
-extend-exclude = ["tests/fixtures/tm4_plugins"]
+# Dot folders hold no code of ours, only local scratch (.speed-results, .claude/worktrees).
+extend-exclude = ["tests/fixtures/tm4_plugins", ".*"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]
