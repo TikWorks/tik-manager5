@@ -10,8 +10,9 @@ Trunk-based, with `main` as the only long-lived branch. There is no `dev` branch
 
 - Every change is a short-lived branch and a pull request into `main`.
 - **CI** (`.github/workflows/ci.yml`) runs on every pull request and every push to `main`:
-  ruff and pytest on Windows, macOS and Linux for Python 3.9, 3.10, 3.11 and 3.13, the
-  Python 3.9 compile of the engine and the DCC bridge, and the hub tests on all three.
+  ruff and pytest on Windows and Linux for Python 3.9, 3.10, 3.11 and 3.13 and on macOS
+  for 3.9 and 3.13 (macOS runners are scarce), the Python 3.9 compile of the engine and
+  the DCC bridge, and the hub tests on all three.
 - **Package** (`.github/workflows/package.yml`) runs on every pull request too: it builds the
   Windows installer, both macOS dmgs and the Linux `.deb` and tarball, installs each one on
   a clean runner and smoke-tests it, unsigned. Its artifacts are handy test builds.
