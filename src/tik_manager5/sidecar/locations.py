@@ -56,6 +56,7 @@ PLAN_RESULT = (
         Param("name", "string"),
         Param("dcc", "string"),
         Param("file_format", "string", required=False, nullable=True, default=None),
+        Param("check_format", "boolean", required=False, default=False),
     ),
     result=PLAN_RESULT,
 )
@@ -63,7 +64,14 @@ def _plan_new(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     project, engine = _engine(api, p)
     with project.lock:
         engine.authorize("read", p["category_id"])
-        return plan_new_work(engine.ctx, p["category_id"], p["name"], p["dcc"], p["file_format"])
+        return plan_new_work(
+            engine.ctx,
+            p["category_id"],
+            p["name"],
+            p["dcc"],
+            p["file_format"],
+            check_format=bool(p.get("check_format")),
+        )
 
 
 @method(

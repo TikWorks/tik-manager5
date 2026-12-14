@@ -51,7 +51,16 @@ the hub shows the source and offers a reset, as the metadata editor does.
   scope that sets them. **Definitions** (`categories`, `metadata`) merge name by name: a
   project adds a category to the studio's list, or archives one, without copying the list.
   TM4's definitions are the default; a TM4 import's commons and project metadata
-  definitions sit between the studio's and the default.
+  definitions sit between the studio's and the default. A category's definition is
+  replaced whole, never merged key by key: a project that defines `Rig` keeps its own
+  extracts.
+- **Where TM5's defaults differ from TM4's** (`TM5_CATEGORY_EXTRACTS` in
+  `core/settings.py`): `Rig` extracts `source`, `rig` and `rig_extras` (TM4: `source`
+  only), so a Trigger rig publish carries the session `.tr`, the rig `.mb` and the Rig
+  Extras bundle without a settings edit (Arda, 13 Dec 2026). A DCC without those
+  extractors leaves them out and says so; Maya's `source` still publishes the scene. A
+  TM4 commons import compares against TM4's own defaults (`tm4_default_categories`), so a
+  `Rig` the commons never changed is not copied and resolves to TM5's.
 - **What reads them.** `metadata.set` types values by the merged metadata definitions. The
   hub's New Task and Edit Task offer the merged categories (archived ones hidden), ticking
   those of the subproject's type. Work versions save their thumbnail at

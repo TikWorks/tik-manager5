@@ -103,9 +103,20 @@ def test_panel_smoke(session, project, handler):
     assert panel.buttons["save"].isEnabled()
     assert panel.notes_text() == ""
 
-    # Publish, then Save: the panel says Save became Increment Version.
+    # Publish, then Save: saved over the same version (decision 0018).
     panel.buttons["publish"].click()
     assert panel.last_result.ok, panel.last_result.message
+    handler.modified = True
+    panel.buttons["save"].click()
+    assert panel.last_result.ok and not panel.last_result.fell_back
+    assert panel.context_label.text() == "anim / Animation / v001, yours"
+
+    # Published with no copy of the scene: the panel says Save became Increment Version.
+    def extract(folder):
+        (folder / "mesh.abc").write_bytes(b"mesh")
+        return [("model", folder / "mesh.abc")]
+
+    project["engine"].publish(panel.last_result.work_version.id, extract, "model")
     handler.modified = True
     panel.buttons["save"].click()
     assert panel.last_result.fell_back
@@ -175,6 +186,40 @@ def test_maya_menu_items_are_python():
     for _label, image, command in menu.ITEMS:
         assert os.path.isfile(menu.icon_path(image))
         compile(command, "<menu>", "exec")
+
+
+def test_tik_manager_icons_have_one_origin():
+    """Every Tik Manager icon is read from ``tik_bridge.icons``; no copy lives anywhere
+    else in the bridge or the hub, so changing one there changes every DCC at once."""
+    from pathlib import Path
+
+    from tik_bridge import icons
+    from tik_bridge.maya_setup import menu
+
+    origin = Path(icons.FOLDER)
+    names = (icons.HUB, icons.NEW_VERSION, icons.PUBLISH)
+    for name in names:
+        assert (origin / name).is_file()
+        assert Path(menu.icon_path(name)) == origin / name
+    repo = Path(__file__).resolve().parents[2]
+    copies = [
+        found
+        for top in ("bridge", "hub")
+        for name in names
+        for found in (repo / top).rglob(name)
+        if found.parent != origin
+    ]
+    assert copies == []
+    hub = repo / "hub"
+    import sys
+
+    sys.path.insert(0, str(hub))
+    try:
+        from tik_manager5_hub import icons as hub_icons
+
+        assert Path(hub_icons.path(icons.HUB)) == origin / icons.HUB
+    finally:
+        sys.path.remove(str(hub))
 
 
 def test_panel_send_to_studio(session, project, monkeypatch, tmp_path):

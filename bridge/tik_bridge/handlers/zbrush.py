@@ -9,8 +9,9 @@ The scene is the project (``.zpr``); a work may also be a single tool (``.ztl``)
 cannot say whether the project changed since it was saved, so :meth:`is_modified` says
 yes whenever a project is open, except right after Tik Manager saved or opened it and
 before the artist had ZBrush back (:func:`mark_dirty`, at the end of a Hub Sync or a
-menu button). A publish from the hub then saves a new work version first, so nothing
-sculpted since the last save is left out, but no second one for the same request.
+menu button). A publish from the hub then saves the project over its work version first
+(decision 0017), so nothing sculpted since the last save is left out, and only once for
+the same request.
 
 ZBrush keeps no metadata Tik Manager can write, so the input stamps of a project live in
 ``<project>.zpr.tik.json`` beside it, written with every save and read on open.

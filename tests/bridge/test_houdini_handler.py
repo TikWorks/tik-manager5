@@ -231,12 +231,13 @@ def test_session_over_houdini_handler(hou, project, tmp_path):
 
 
 def test_houdini_package_and_menu_files(tmp_path):
-    from tik_bridge import houdini_setup
+    from tik_bridge import houdini_setup, icons
     from tik_bridge.houdini_setup import menu
 
     data = houdini_setup.package_data("C:\\tik\\bridge", "C:\\tik\\src", "C:\\tik\\houdini")
     assert data["env"] == [
-        {"PYTHONPATH": {"value": ["C:/tik/bridge", "C:/tik/src"], "method": "append"}}
+        {"PYTHONPATH": {"value": ["C:/tik/bridge", "C:/tik/src"], "method": "append"}},
+        {"TIK_ICONS": "C:/tik/bridge/tik_bridge/icons"},
     ]
     assert data["path"] == "C:/tik/houdini"
     written = houdini_setup.install_package(str(tmp_path / "packages"))
@@ -255,6 +256,13 @@ def test_houdini_package_and_menu_files(tmp_path):
         compile(item.findtext("scriptCode"), "<menu>", "exec")
     shelf = ET.fromstring(menu.shelf_xml())
     assert len(shelf.findall("tool")) == len(menu.ITEMS)
+    # The shelf reads the one icon folder through the package's variable, no copies.
+    icon_dir = Path(installed["env"][1]["TIK_ICONS"])
+    assert icon_dir == Path(icons.FOLDER)
+    for tool in shelf.findall("tool"):
+        name = tool.get("icon")
+        assert name.startswith("$TIK_ICONS/") and (icon_dir / name.split("/", 1)[1]).is_file()
+    assert not (here / "config" / "Icons").exists()
 
 
 def test_houdini_package_dir_from_env(monkeypatch, tmp_path):

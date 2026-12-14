@@ -40,6 +40,8 @@ file in place.
    publish's category.
 5. Publishing a scene with unsaved changes versions it up first, so the publish always
    points at a write-once work version.
+   *Amended on 2026-12-13 by decision 0017: the unsaved changes are saved over the open
+   work version, which is published; a new one is made only when that one may not change.*
 6. TM4 commons plugins load through the adapter; TM5 also ships native plugins, starting
    with TM4's full Maya set.
 

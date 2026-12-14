@@ -155,7 +155,9 @@ def read_commons(folder: str | os.PathLike[str]) -> CommonsPlan:
     if not (root / "users.json").is_file() and not (root / "category_definitions.json").is_file():
         notes.append(f"{root} holds no users.json or category_definitions.json: not a TM4 commons")
 
-    defaults = st.default_categories()
+    # A commons is compared to TM4's own defaults: a category it never changed stays
+    # TM5's default, which may differ (TM5_CATEGORY_EXTRACTS).
+    defaults = st.tm4_default_categories()
     categories = _load(root / "category_definitions.json", notes)
     if isinstance(categories, Mapping):
         for name, raw in categories.items():

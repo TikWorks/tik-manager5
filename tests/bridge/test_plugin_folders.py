@@ -169,6 +169,33 @@ class Turtle(Validator):
 """
 
 
+def test_another_dcc_s_extractor_is_not_called_missing(plugins, project, handler):
+    """TM5's default Rig lists Trigger's rig and rig_extras: a Maya publish of it says
+    nothing of them, but still names an extractor Maya ships and lacks here, or one
+    nobody ships (Arda, 13 Dec 2026)."""
+    from tik_bridge.plugins import shipped_for
+
+    assert shipped_for("extract", "rig_extras") == ["trigger3"]
+    engine = project["engine"]
+    engine.set_setting(
+        "categories",
+        "Animation",
+        {
+            "type": "shot",
+            "validations": [],
+            "extracts": ["alembic", "rig", "rig_extras", "nobody_ships"],
+        },
+    )
+    session = _session(project, handler)
+    _start(session, project)
+    result = session.publish()
+    assert result.ok, (result.message, result.details)
+    assert "alembic is not available in maya." in result.details
+    assert "nobody_ships is not available in maya." in result.details
+    assert "rig is not available" not in result.details
+    assert "rig_extras is not available" not in result.details
+
+
 def test_the_category_runs_what_it_lists(plugins, project, handler):
     """A category's validations run even when off by default, in its order, and only
     the extracts it lists run (TM4's category definitions)."""

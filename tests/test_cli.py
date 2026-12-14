@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import threading
+import types
 
 import pytest
 
@@ -190,6 +191,10 @@ def test_verify_checks_published_work_versions_file_by_file(project, tmp_path, c
     code, out, _ = _run(capsys, "verify", root)
     assert code == 1
     assert "changed after it was published: plate.1002.exr" in out
+    # Saved over through Tik Manager, its record says so: no problem (decision 0018).
+    eng.save(wv.id, types.SimpleNamespace(save=lambda _path: None))
+    code, out, _ = _run(capsys, "verify", root)
+    assert code == 0, out
 
 
 def test_verify_detects_bad_pointers(project, capsys):

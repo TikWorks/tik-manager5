@@ -1228,7 +1228,7 @@ WorkVersionDetail = {
   thumbnail_path: string | null,  // absolute path, only when the image file exists
                                   // (with check_files: false, whenever one was recorded)
   status: string | null, deleted: boolean,
-  published: boolean,             // a publish version was made from it (it is frozen)
+  published: boolean,             // a publish version was made from it
   inputs: Input[],                // what it stands for now (TM5-175): {id, number,
                                   // publish_id, publish_label, sources, in_scene}; see
                                   // publish_versions.tracked_inputs
@@ -1340,10 +1340,15 @@ WorkHit = {
 ```
 
 #### `pick.candidates`
-`{handle, work_id: Id, extensions?: string[] = []}` → `{candidates: PickCandidate[]}`.
-What a version picker offers for one work (TM5-168): each publish version's elements,
-then each work version, newest first, whose file has one of `extensions` (any, when
-empty). A bundle element (a folder) offers the first fitting file inside it. Deleted and
+`{handle, work_id: Id, extensions?: string[] = [], published_only?: boolean = false,
+roles?: string[] = []}` → `{candidates: PickCandidate[]}`.
+What a version picker offers for one work (TM5-168): the publish's LIVE and PROMOTED
+pointers (the version each resolves to now), each publish version's elements, then each
+work version (none with `published_only`), newest first, whose file has one of
+`extensions` (any, when empty). A bundle element (a folder) whose pieces are single files
+offers each fitting piece by name (a rig's Rig Extras offers each mesh's Shape Joints);
+any other bundle offers the first fitting file inside it. `roles` keeps the elements of
+those roles only, and then no work version. Deleted and
 omitted versions are left out. Nothing is loaded. The hub's picker
 (`tik-hub --pick KIND [--extensions .tr,.trg] [PROJECT]`) shows these and prints the
 chosen one as a JSON line on its standard output; `tik_bridge.picker.pick` runs it for a
@@ -1351,9 +1356,13 @@ DCC or a tool.
 
 ```ts
 PickCandidate = {
-  id: Id, kind: "work_version" | "publish_version", number: integer,
+  id: Id,                               // the work or publish version
+  kind: "work_version" | "publish_version" | "publish", number: integer,
+  via?: "live" | "promoted",            // kind "publish": the pointer followed
   role: string,                         // the element's role; "" for a work version
-  label: string, path: string           // absolute, "/" separated
+  piece: string,                        // the bundle's piece offered; "" for none
+  label: string, path: string,          // absolute, "/" separated
+  work_id: Id, publish_id: Id | null    // what a reference that follows it names
 }
 ```
 
@@ -2467,8 +2476,10 @@ extracts the artist switched off (a required one runs anyway, and says so); `set
 the artist's values per extract for this publish, on top of the category's. Validates,
 extracts and publishes the open work version. The publish comes only from a sealed work
 version (TM5-106): unsaved changes, a scene file saved over outside Tik Manager, or a
-scene check's fix are first saved as a new work version with the publish's notes, and
-`details` says so; the publish version then points at that one. `ignore` names the failed checks the
+scene check's fix are first saved over the open work version, which the engine re-records
+(decision 0017), and `details` says so. Only when that work version may not change
+(its publish holds no copy of it, someone else's, on another machine; decision 0018) are they saved as a new work version with
+the publish's notes; the publish version then points at that one. `ignore` names the failed checks the
 artist chose to ignore, each with the reason; an ignore without a reason refuses the
 publish. Every check's result, ignored ones with their reason, is recorded on the
 publish version (`validations`, decision 0012); the engine refuses the commit when a

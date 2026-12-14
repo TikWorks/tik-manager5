@@ -29,6 +29,7 @@ __all__ = [
     "LIGHT",
     "Palette",
     "apply_theme",
+    "apply_theme_to",
     "current",
     "resolve_theme",
     "set_role",
@@ -386,11 +387,7 @@ QStatusBar QLabel {{ padding: 0 8px; }}
 """
 
 
-def apply_theme(app: QApplication, setting: str) -> str:
-    """Apply ``setting`` (system, dark or light) to ``app``; returns dark or light."""
-    name = resolve_theme(setting)
-    palette = DARK if name == "dark" else LIGHT
-    _current.update(palette=palette, name=name)
+def _qt_palette(palette: Palette) -> QPalette:
     qt_palette = QPalette()
     for group in (QPalette.ColorGroup.Active, QPalette.ColorGroup.Inactive):
         qt_palette.setColor(group, QPalette.ColorRole.Window, QColor(palette.background))
@@ -409,11 +406,32 @@ def apply_theme(app: QApplication, setting: str) -> str:
     qt_palette.setColor(
         QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText, QColor(palette.stale)
     )
-    app.setPalette(qt_palette)
+    return qt_palette
+
+
+def apply_theme(app: QApplication, setting: str) -> str:
+    """Apply ``setting`` (system, dark or light) to ``app``; returns dark or light."""
+    name = resolve_theme(setting)
+    palette = DARK if name == "dark" else LIGHT
+    _current.update(palette=palette, name=name)
+    app.setPalette(_qt_palette(palette))
     hints = QGuiApplication.styleHints()
     if hints is not None and hasattr(hints, "setColorScheme"):
         # Qt 6.8+: windows' own title bars (Windows) follow the hub's theme, also when a
         # DCC that runs light owns the window.
         hints.setColorScheme(Qt.ColorScheme.Dark if name == "dark" else Qt.ColorScheme.Light)
     app.setStyleSheet(STYLE.format(res=RESOURCES, **palette))
+    return name
+
+
+def apply_theme_to(widget: QWidget, setting: str) -> str:
+    """Apply ``setting`` to ``widget`` and the windows it opens only, not to the
+    application: the hub's dialogs inside a DCC look like the hub's, and the DCC keeps
+    its own look. Returns dark or light."""
+    name = resolve_theme(setting)
+    palette = DARK if name == "dark" else LIGHT
+    _current.update(palette=palette, name=name)
+    widget.setAttribute(Qt.WidgetAttribute.WA_WindowPropagation, True)
+    widget.setPalette(_qt_palette(palette))
+    widget.setStyleSheet(STYLE.format(res=RESOURCES, **palette))
     return name

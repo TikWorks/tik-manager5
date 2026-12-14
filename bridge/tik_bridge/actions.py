@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from typing import NamedTuple, Optional, Tuple
 
+from tik_bridge import icons as _icons
+
 __all__ = [
     "SHELF_ACTIONS",
     "ShelfAction",
@@ -40,7 +42,7 @@ SHELF_ACTIONS: Tuple[ShelfAction, ...] = (
         "hub",
         "Tik Manager",
         "open_hub",
-        "tik_hub.png",
+        _icons.HUB,
         "Ctrl+Alt+Shift+T",
         "Open the Tik Manager hub, attached to this application",
     ),
@@ -48,7 +50,7 @@ SHELF_ACTIONS: Tuple[ShelfAction, ...] = (
         "new_version",
         "New Version",
         "increment_version",
-        "tik_new_version.png",
+        _icons.NEW_VERSION,
         "Ctrl+Alt+Shift+V",
         "Save the open work's scene as its next work version",
     ),
@@ -56,7 +58,7 @@ SHELF_ACTIONS: Tuple[ShelfAction, ...] = (
         "publish",
         "Publish Scene",
         "publish",
-        "tik_publish.png",
+        _icons.PUBLISH,
         "Ctrl+Alt+Shift+P",
         "Validate, extract and publish the open work version",
     ),

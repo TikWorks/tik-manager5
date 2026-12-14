@@ -453,13 +453,37 @@ def test_open_read_only_opens_a_locked_copy_and_refuses_saves(published, handler
     assert session.context_label() == held["label"]
     refused = session.save()
     assert not refused.ok and "read-only model_Model_hero publish v001" in refused.message
-    assert not session.increment_version().ok
+    assert "New Version" in refused.message
 
     # Save New Work keeps a copy as a work version that says where it came from.
     kept = session.new_work(project["category"].id, "fromread", "kept")
     assert kept.ok, kept.message
     assert kept.work_version.body["from_publish_version"] == pv.id
     assert session.read_only() is None and not copy.exists()  # the copy is cleaned up
+
+
+def test_new_version_of_a_read_only_publish_is_the_next_version_of_its_work(
+    published, handler, project
+):
+    # Arda (13 Dec 2026): New Version works on a read-only publish too, in every DCC:
+    # the open scene becomes the next work version of the work it was published from.
+    session, pv = published
+    engine = project["engine"]
+    source = engine.get(pv.body["work_version_id"])
+    before = len(engine.index.work_versions(source.parent_id))
+    assert session.open_read_only(pv.id).ok
+    copy = Path(handler.scene)
+    result = session.increment_version("from the publish")
+    assert result.ok, result.message
+    made = result.work_version
+    assert made.parent_id == source.parent_id
+    assert made.body["number"] == before + 1 and "from publish v001" in result.message
+    assert made.body["from_publish_version"] == pv.id
+    assert made.body["derived_from"] == source.id
+    assert session.read_only() is None and not copy.exists()  # the copy is cleaned up
+    ctx = session.context()
+    assert ctx is not None and ctx.work_version_id == made.id  # writable now
+    assert session.save().ok
 
 
 def test_open_read_only_of_a_named_element(published, handler):

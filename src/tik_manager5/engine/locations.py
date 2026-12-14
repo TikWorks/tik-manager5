@@ -162,13 +162,56 @@ def _format(file_format: str | None) -> str | None:
     return text or None
 
 
+def _kind_of_version(ctx: EngineContext, work_id: str) -> str | None:
+    """What the work's newest version is: ``"folder"``, its file's extension, or None
+    when it has none yet."""
+    versions = ctx.index.work_versions(work_id)
+    if not versions:
+        return None
+    newest = max(versions, key=lambda version: int(version.body.get("number", 0) or 0))
+    if newest.body.get("folder"):
+        return "folder"
+    return naming.normalize_extension(str(newest.body.get("file_format") or "")) or None
+
+
+def _format_refusal(ctx: EngineContext, work: Any, dcc: str, file_format: str | None) -> str:
+    """Why this save cannot be the next version of ``work``: a folder into a file
+    work, a file into a folder work, or a format its DCC does not save beside the
+    work's own (a ``.usda`` into a ``.trf`` work); ``""`` when it can."""
+    from tik_manager5.core import dccs
+
+    have = _kind_of_version(ctx, work.id)
+    wanted = _format(file_format)
+    want = naming.normalize_extension(wanted) if wanted else "folder"
+    if have is None or have == want:
+        return ""
+    spec = dccs.spec_for(dcc)
+    family = {naming.normalize_extension(e) for e in spec.all_extensions} if spec else set()
+    if have != "folder" and want != "folder" and {have, want} <= family:
+        return ""  # a Maya .ma work takes a .mb version, as in TM4
+    said = {"folder": "a folder"}
+    name = work.body.get("name", "")
+    return (
+        f"{name} is a work of {said.get(have, have)} versions; this saves "
+        f"{said.get(want, want)}: pick another work, or type a new name."
+    )
+
+
 def plan_new_work(
-    ctx: EngineContext, category_id: str, name: str, dcc: str, file_format: str | None
+    ctx: EngineContext,
+    category_id: str,
+    name: str,
+    dcc: str,
+    file_format: str | None,
+    check_format: bool = False,
 ) -> dict[str, Any]:
     """What Save New Work of ``name`` in a category would write: the work's full name
     (``<task>_<category>_<name>``), its folder and file name and the version number. As
     Save New Work does, a live work of that name and DCC gets its next version
-    (``existing_work_id``); otherwise the work is new and starts at v001."""
+    (``existing_work_id``); otherwise the work is new and starts at v001.
+    ``check_format``: ``file_format`` is what will be saved (``""`` or None a folder),
+    and an existing work whose versions are another kind refuses the plan (the quick
+    Save New Work says so before it closes)."""
     category = ctx.get(category_id, "category")
     typed = name.strip() if isinstance(name, str) else ""
     try:
@@ -205,6 +248,10 @@ def plan_new_work(
                 existing_work_id=None,
             )
         existing = work
+    if check_format and existing is not None:
+        refusal = _format_refusal(ctx, existing, dcc, file_format)
+        if refusal:
+            return _empty(refusal, work_name=full, existing_work_id=None)
     names = (*ctx.category_path_names(category), dcc, full)
     number = _next_number(ctx, existing.id) if existing is not None else 1
     try:

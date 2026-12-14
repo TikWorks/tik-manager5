@@ -158,8 +158,13 @@ def test_generated_files_include_pythonrc_for_each_python():
     rcs = [rel for rel, _t in menu.generated_files() if rel.endswith("pythonrc.py")]
     assert len(rcs) == len(menu.PYTHON_VERSIONS)
     compile(menu.PYTHONRC, "pythonrc.py", "exec")
+    from tik_bridge import icons
+
     for _name, _label, icon, _command in menu.ITEMS:
-        assert (here / "config" / "Icons" / icon).is_file()
+        # the one icon folder the package points TIK_ICONS at: no copy in houdini/
+        assert Path(icons.path(icon)).is_file()
+        assert not (here / "config" / "Icons" / icon).exists()
+        assert f"$TIK_ICONS/{icon}" in menu.shelf_xml()
     assert [label for _n, label, _i, _c in menu.ITEMS] == [
         "Tik Manager",
         "New Version",

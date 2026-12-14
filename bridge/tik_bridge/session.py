@@ -470,6 +470,8 @@ class SessionContext:
     latest_number: Optional[int] = None
     latest_id: Optional[str] = None
     latest_author: str = ""
+    #: What was last saved is published (``frozen``: and it may not be saved over).
+    published: bool = False
 
     @property
     def is_latest(self) -> bool:
@@ -490,7 +492,7 @@ class SessionContext:
         task = self.path[-1] if self.path else ""
         who = "yours" if self.mine else "by %s" % self.author
         text = "%s / %s / v%03d, %s" % (task, self.category, self.number, who)
-        if self.frozen:
+        if self.published:
             text += ", published"
         if not self.is_latest:
             text += ", " + self.latest_text
@@ -570,6 +572,16 @@ class ActionResult:
     @property
     def fell_back(self) -> bool:
         return self.increment_reason is not None
+
+
+def _belongs_elsewhere(extractor: str, dcc: str) -> bool:
+    """Whether a category's extractor that is not loaded here ships only with other
+    DCCs (Trigger's ``rig`` and ``rig_extras`` in a Maya Rig publish): nothing is
+    missing, so the publish does not say so. One this DCC ships, or nobody does, is."""
+    from tik_bridge.plugins import shipped_for
+
+    owners = shipped_for("extract", extractor)
+    return bool(owners) and str(dcc or "").lower() not in owners
 
 
 def _increment_version_required():
@@ -686,6 +698,7 @@ class Session:
             author=author,
             mine=_is_me(self.engine.principal, author),
             frozen=self.engine.is_frozen(work_version.id),
+            published=self.engine.is_published(work_version.id),
             path=subprojects + [index.label(task.id)],
             category=index.label(category.id),
             work_name=index.label(work.id),
@@ -957,10 +970,15 @@ class Session:
 
     @_one_action
     def increment_version(self, notes: str = "", file_format: Optional[str] = None) -> ActionResult:
-        """TM4's Increment Version: save the next work version of the open work."""
+        """TM4's Increment Version: save the next work version of the open work. A scene
+        open read-only from a publish (or a publish's own file) is saved as the next
+        work version of the work it was published from (Arda, 13 Dec 2026: New Version
+        works on a publish too), which says where it came from."""
         ctx = self.context()
-        if ctx is None and self.read_only() is not None:
-            return self._refuse_read_only("increment_version")
+        if ctx is None:
+            published = self._open_publish_version()
+            if published is not None:
+                return self._quick_checks(self._version_of_publish(published, notes, file_format))
         if ctx is None:
             return ActionResult(
                 "increment_version",
@@ -969,13 +987,68 @@ class Session:
             )
         return self._quick_checks(self._increment_version(ctx, notes, file_format=file_format))
 
+    def _open_publish_version(self) -> Optional[str]:
+        """The publish version the open scene is: the one open read-only, or the one
+        whose element the scene file is; None for anything else."""
+        held = self.read_only()
+        if held is not None:
+            return str(held["publish_version_id"])
+        try:
+            scene = self.handler.get_scene_file()
+            found = self.engine.item_at(scene) if scene else None
+        except Exception as exc:  # a scene outside the project is no publish
+            LOG.debug("could not say what the open scene is: %s", exc)
+            return None
+        if found and found.get("kind") == "publish_version":
+            return str(found["id"])
+        return None
+
+    def _version_of_publish(
+        self, publish_version_id: str, notes: str, file_format: Optional[str]
+    ) -> ActionResult:
+        """The open scene saved as the next work version of the work the publish
+        version came from, derived from it."""
+        action = "increment_version"
+        try:
+            published = self.engine.get(publish_version_id)
+            source = self.engine.get(str(published.body.get("work_version_id") or ""))
+        except Exception as exc:
+            return _failed(action, exc)
+        work_id = source.parent_id or ""
+        refused = self._preflight_refusal(action, work_id, "increment")
+        if refused is not None:
+            return refused
+        project = self.set_project()
+        self._load_hooks()
+        try:
+            record = self.engine.new_work_version(
+                work_id,
+                self.handler,
+                notes,
+                derived_from=source.id,
+                file_format=file_format or self._file_format(None),
+                from_publish_version=publish_version_id,
+            )
+        except Exception as exc:
+            return _failed(action, exc)
+        self._forget_read_only()
+        self._track(record.parent_id, record.id)
+        return ActionResult(
+            action,
+            True,
+            "%s from publish v%03d."
+            % (_saved_text(record).rstrip("."), int(published.body.get("number", 0) or 0)),
+            work_version=record,
+            details=project + self._mismatches(work_id) + self._hook_lines(),
+        )
+
     def _refuse_read_only(self, action: str) -> ActionResult:
         held = self._read_only or {}
         return ActionResult(
             action,
             False,
-            "The scene is %s. Use Save New Work or Ingest Version to keep a copy as a "
-            "work version." % held.get("label", "read-only"),
+            "The scene is %s. Use New Version (or Save New Work, Ingest Version) to "
+            "keep a copy as a work version." % held.get("label", "read-only"),
         )
 
     @_one_action
@@ -1544,8 +1617,9 @@ class Session:
         """TM4's Publish Scene: add a publish version of the open work version to its work's
         publish. A publish always comes from a sealed work version (TM5-106): unsaved
         changes, a scene file changed outside Tik Manager, or a validator's fix are saved
-        as a new work version first (with the publish notes), and the publish comes from
-        that one, so its backlink is exact.
+        over the open work version first (decision 0017; a published or someone else's
+        work version has them saved as a new one, with the publish notes), and the publish
+        comes from that one, so its backlink is exact.
 
         ``ignore`` is ``{validator: reason}``: the failed validators the artist chose to
         ignore, and why. The engine refuses an ignore without a reason, and records every
@@ -1654,6 +1728,22 @@ class Session:
                 return ctx, None
             why = "The file of v%03d changed after it was saved" % ctx.number
             held = "the scene as it is on disk"
+        # Publishing says "this is the version I approve" (decision 0017): the changes are
+        # saved over the open work version, which the engine re-records, and the publish
+        # comes from it. Only a version the engine will not let change (published, someone
+        # else's, on another machine) has them saved as the next one.
+        self._load_hooks()
+        try:
+            self.engine.save(ctx.work_version_id, self.handler)
+        except _increment_version_required():
+            pass
+        except Exception as exc:
+            return None, _failed("publish", exc)
+        else:
+            out.append("%s; saved the scene over v%03d to publish from." % (why, ctx.number))
+            self._sealed.append("v%03d holds %s." % (ctx.number, held))
+            self._verified_scene = ctx.work_version_id
+            return ctx, None
         saved = self._increment_version(ctx, notes, action="publish")
         if not saved.ok:
             return None, saved
@@ -2116,6 +2206,8 @@ class Session:
                 try:
                     runner.registry.get("extractor", name, runner.dcc)
                 except KeyError:
+                    if _belongs_elsewhere(str(name), runner.dcc):
+                        continue  # another DCC's extractor (Trigger's rig in Maya)
                     out.append("%s is not available in %s." % (name, runner.dcc))
             workflow = workflow or runner.default_workflow()
         # Every pre-publish hook runs as an action step, pinned in the provenance (TM5-170).

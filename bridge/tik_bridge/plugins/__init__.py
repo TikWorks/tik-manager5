@@ -46,7 +46,19 @@ DCC_MODULES = {
     # Affinity runs no Python and takes no plugins: its plugins run in Tik Manager's own.
     "affinity": "tik_bridge.handlers.affinity",
     "trigger3": "tik.trigger",
+    # Shape Author is a Tik tool, installed with Trigger (``tik dcc install trigger3``).
+    "shape_author": "tik.trigger",
 }
+
+
+def shipped_for(folder: str, name: str) -> List[str]:
+    """The DCCs whose built-in plugins hold ``<dcc>/<folder>/<name>.py`` (``folder``
+    ``extract``, ``validate`` or ``ingest``), by name: where a plugin a category lists
+    belongs (Trigger's ``rig`` extractor, say, is none of Maya's)."""
+    file_name = f"{name}.py"
+    return sorted(
+        dcc for dcc in DCC_MODULES if (BUILTIN_FOLDER / dcc / folder / file_name).is_file()
+    )
 
 
 def builtin_folders(dcc: str) -> List:

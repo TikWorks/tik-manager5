@@ -7,21 +7,21 @@
     <memberTool name="tik5_publish"/>
   </toolshelf>
 
-  <tool name="tik5_hub" label="Tik Manager" icon="tik_hub.png">
+  <tool name="tik5_hub" label="Tik Manager" icon="$TIK_ICONS/tik_hub.png">
     <script scriptType="python"><![CDATA[
 from tik_bridge.houdini_setup import launch
 launch.show_hub()
 ]]></script>
   </tool>
 
-  <tool name="tik5_new_version" label="New Version" icon="tik_new_version.png">
+  <tool name="tik5_new_version" label="New Version" icon="$TIK_ICONS/tik_new_version.png">
     <script scriptType="python"><![CDATA[
 from tik_bridge.houdini_setup import launch
 launch.run_action('increment_version')
 ]]></script>
   </tool>
 
-  <tool name="tik5_publish" label="Publish Scene" icon="tik_publish.png">
+  <tool name="tik5_publish" label="Publish Scene" icon="$TIK_ICONS/tik_publish.png">
     <script scriptType="python"><![CDATA[
 from tik_bridge.houdini_setup import launch
 launch.run_action('publish')

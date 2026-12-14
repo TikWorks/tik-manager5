@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 
 from tik_bridge import actions as _actions
+from tik_bridge import icons as _icons
 from tik_bridge.houdini_setup import HOUDINI_DIR
 
 __all__ = ["ITEMS", "SHELF_NAME", "menu_xml", "shelf_xml", "write_files"]
@@ -23,7 +24,7 @@ SHELF_NAME = "tik_manager5"
 SHELF_LABEL = "Tik Manager 5"
 MENU_ID = "tik_manager5_menu"
 
-#: (tool name, label, icon in ``houdini/config/Icons``, python command), in TM4's order:
+#: (tool name, label, icon in ``tik_bridge.icons``, python command), in TM4's order:
 #: ``tik_bridge.actions``.
 ITEMS = tuple(
     ("tik5_" + a.key, a.label, a.icon, _actions.command("tik_bridge.houdini_setup", a))
@@ -83,7 +84,8 @@ def shelf_xml() -> str:
     for name, label, icon, command in ITEMS:
         lines += [
             "",
-            '  <tool name="%s" label="%s" icon="%s">' % (name, label, icon),
+            # the one icon folder, through the variable the package sets: no copies
+            '  <tool name="%s" label="%s" icon="$%s/%s">' % (name, label, _icons.ENV, icon),
             '    <script scriptType="python"><![CDATA[',
             command,
             "]]></script>",

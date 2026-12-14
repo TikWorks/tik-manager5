@@ -344,3 +344,19 @@ def test_plugin_settings_layer_studio_under_project(studio_dir, engine, shot):
         engine.set_setting("plugins", "alembic", ["not", "an", "object"])
     with pytest.raises(st.InvalidSetting, match="set for the project or studio"):
         st.check_value("plugins", "alembic", {}, "user")
+
+
+def test_a_rig_publishes_trigger_s_rig_and_extras_by_default(engine, shot):
+    # Arda, 2026-12-13: TM5's Rig differs from TM4's (source only), so a new project's
+    # Trigger rig publish carries the session, the rig and the Rig Extras untouched.
+    assert st.default_categories()["Rig"]["extracts"] == ["source", "rig", "rig_extras"]
+    assert st.tm4_default_categories()["Rig"]["extracts"] == ["source"]
+    others = {k: v for k, v in st.default_categories().items() if k != "Rig"}
+    assert others == {k: v for k, v in st.tm4_default_categories().items() if k != "Rig"}
+    resolved = engine.settings().section("categories")
+    assert resolved["Rig"]["extracts"] == ["source", "rig", "rig_extras"]
+    # A project that set its own Rig keeps it whole: the default never fills it in.
+    engine.set_setting(
+        "categories", "Rig", {"type": "asset", "validations": [], "extracts": ["source"]}
+    )
+    assert engine.settings().section("categories")["Rig"]["extracts"] == ["source"]

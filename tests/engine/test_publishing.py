@@ -318,6 +318,28 @@ def test_published_work_version_is_frozen(engine, shot, work_version):
         engine.save(work_version.id, handler)
 
 
+def test_a_published_version_is_saved_over_when_its_publish_holds_the_scene(
+    engine, shot, work_version
+):
+    # Decision 0018: Save never makes a version of its own because of a publish that
+    # carries its own copy; what was published does not change.
+    handler = FakeSceneHandler(content="approved")
+    engine.save(work_version.id, handler)
+    published = engine.publish(
+        work_version.id, _extract({"source": ("scene.ma", b"the scene")}), "source"
+    )
+    assert engine.is_published(work_version.id) and not engine.is_frozen(work_version.id)
+    handler.content = "next idea"
+    assert engine.save(work_version.id, handler).id == work_version.id
+    assert not engine.scene_changed(work_version.id)
+    assert not engine.is_published(work_version.id)  # what is saved now is not published
+    element = engine.project_root / published.body["elements"][0]["path"]
+    assert element.read_bytes() == b"the scene"
+    # A second publish with no copy of the scene makes that file the only record again.
+    engine.publish(work_version.id, _extract({"m": ("a", b"1")}), "m")
+    assert engine.is_frozen(work_version.id)
+
+
 def test_is_frozen(engine, make_engine, work_version):
     assert not engine.is_frozen(work_version.id)
     other = make_engine(ADAM)

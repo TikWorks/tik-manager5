@@ -292,9 +292,11 @@ class Works:
         notes: str,
         validations: Iterable[Mapping[str, Any]] | None = None,
         required: Iterable[str] = (),
+        role: str = SNAPSHOT_ROLE,
     ):
         """TM4's Publish Snapshot: publish a work version's file or folder as it is. The
-        element (role ``snapshot``) is a copy, hashed and compared with the work version's
+        element (role ``role``, ``snapshot`` unless a caller names its data, such as
+        Trigger's ``weights``) is a copy, hashed and compared with the work version's
         recorded hash before the commit; a folder records its sequences and pieces like
         any bundle. Notes are required. Returns the publish version record."""
         if not isinstance(notes, str) or not notes.strip():
@@ -325,7 +327,7 @@ class Works:
                 raise PublishError(
                     f"the copy of {source.name} does not match its work version (sha256)"
                 )
-            return [(SNAPSHOT_ROLE, target)]
+            return [(role, target)]
 
         snapshot = {"source": work_version.body["scene_path"]}
         if work_version.body.get("delivery"):
@@ -334,7 +336,7 @@ class Works:
             work_version_id,
             principal,
             extract,
-            SNAPSHOT_ROLE,
+            role,
             notes=notes.strip(),
             validations=validations,
             required=list(required),

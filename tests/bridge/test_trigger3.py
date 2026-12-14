@@ -7,20 +7,22 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import subprocess
 import types
 from pathlib import Path
 
 import pytest
 
-from tik_bridge import picker, trigger3_setup
+from tik_bridge import icons, picker, trigger3_setup
 from tik_bridge.handlers import handler_for
-from tik_bridge.handlers.trigger3 import Trigger3Handler, session_file_in
+from tik_bridge.handlers.trigger3 import RIG_EXTRAS, Trigger3Handler, session_file_in
 from tik_bridge.plugins import builtin_folders
 from tik_bridge.session import Session
 from tik_bridge.trigger3_setup import provider, publish
 from tik_manager5.core.dccs import spec_for
 from tik_manager5.engine.pick import pick_candidates
+from tik_manager5.engine.protect import unprotect
 from tik_manager5.integrations import Host, detect
 from tik_manager5.integrations.install import install, is_installed, trigger3_dir, uninstall
 from tik_manager5.plugins import (
@@ -38,10 +40,32 @@ BRIDGE = Path(__file__).resolve().parents[2] / "bridge"
 
 
 @pytest.fixture
-def trigger(monkeypatch):
+def trigger(monkeypatch, tmp_path_factory):
     monkeypatch.delenv("TIK_PROJECT_ROOT", raising=False)
+    # The hub's recent projects (where another project's references are looked for) are
+    # a test's own, never this machine's.
+    home = tmp_path_factory.mktemp("hub-home")
+    monkeypatch.setenv("APPDATA", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home))
+    monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(provider, "_ENGINES", {})
-    return fake_trigger.install(monkeypatch)
+    fake = fake_trigger.install(monkeypatch)
+    # The hub's Save New Work dialog (``tik-hub --new-work``): the artist keeps where it
+    # starts and the suggested name, unless a test answers otherwise.
+    fake.new_work_asked = []
+    fake.new_work_answer = None
+
+    fake.new_work_roots = []
+
+    def ask_new_work(root, dcc, category_id, name="", **_kwargs):
+        fake.new_work_asked.append((dcc, category_id, name))
+        fake.new_work_roots.append(str(root))
+        if fake.new_work_answer is not None:
+            return fake.new_work_answer or None
+        return {"category_id": category_id, "name": name, "notes": ""}
+
+    monkeypatch.setattr(picker, "ask_new_work", ask_new_work)
+    return fake
 
 
 @pytest.fixture
@@ -147,7 +171,7 @@ def test_guides_ingest_is_stamped_and_saved_beside_the_session(trigger, tmp_path
 def test_exports_without_a_publish_set(trigger, tmp_path):
     handler = Trigger3Handler()
     with pytest.raises(RuntimeError, match="Save the Trigger session"):
-        handler.write_bundle(str(tmp_path / "out" / "SOURCE_rig_v001"))
+        handler.write_session(str(tmp_path / "out" / "rig_v001.tr"))
     trigger.host.session.guides.modules = ["spine"]
     handler.save_as(str(tmp_path / "rig_v001.tr"))
 
@@ -156,11 +180,15 @@ def test_exports_without_a_publish_set(trigger, tmp_path):
     assert json.loads(trg.read_text()) == {"guides": ["spine"], "drawn": True}
     assert trigger.host.session.guides.drawn is False  # put back as it was
 
-    bundle = tmp_path / "publish" / "SOURCE_rig_v001"
-    bundle.parent.mkdir()
-    handler.write_bundle(str(bundle))
-    assert sorted(p.name for p in bundle.iterdir()) == ["rig_v001.tr", "rig_v001.trg"]
-    assert (bundle.parent / "_store" / "shared.bin").is_file()
+    # The session is the .tr alone; the guides go in the rig extras, with the manifest.
+    published = tmp_path / "publish" / "rig_v001.tr"
+    handler.write_session(str(published))
+    assert sorted(p.name for p in published.parent.iterdir()) == ["_store", "rig_v001.tr"]
+    assert json.loads(published.read_text())["guides"] == ["spine"]
+    extras = tmp_path / "publish" / "rig_rig_extras"
+    pieces = handler.write_extras(str(extras), "rig_v001.tr")
+    assert pieces == {"guides": "rig_v001.trg", "manifest": "manifest.json"}
+    assert json.loads((extras / "manifest.json").read_text())["session"] == "rig_v001.tr"
 
     rig = tmp_path / "rig.mb"
     handler.build_rig(str(rig))
@@ -196,8 +224,14 @@ def test_exports_copy_what_the_publish_set_holds(trigger, tmp_path):
     assert (tmp_path / "rig.mb").read_text() == "trigger's rig"
     assert json.loads((tmp_path / "g.trg").read_text())["guides"] == ["arm"]
     assert trigger.host.session.built == 0 and trigger.cmds.saved == []
-    handler.write_bundle(str(tmp_path / "pub" / "SOURCE_rig_v001"))
-    assert (tmp_path / "pub" / "SOURCE_rig_v001" / "rig_v001.trg").is_file()
+    pieces = handler.write_extras(str(tmp_path / "pub" / "rig_rig_extras"), "rig_v001.tr")
+    assert pieces["guides"] == "built.trg"
+    handler.write_session(str(tmp_path / "pub" / "rig_v001.tr"))
+    assert sorted(p.name for p in (tmp_path / "pub").iterdir()) == [
+        "_store",
+        "rig_rig_extras",
+        "rig_v001.tr",
+    ]
     publish_set.artifacts = []
     with pytest.raises(RuntimeError, match="carries no rig"):
         handler.build_rig(str(tmp_path / "rig2.mb"))
@@ -207,12 +241,17 @@ def test_exports_copy_what_the_publish_set_holds(trigger, tmp_path):
 
 
 def test_every_plugin_loads(registry):
+    # Arda: the session (.tr), the rig (.mb), and everything else in the rig extras.
     assert {i.name for i in registry.plugins("extractor", "trigger3")} == {
         "source",
-        "guides",
         "rig",
+        RIG_EXTRAS,
     }
-    assert {i.name for i in registry.plugins("ingestor", "trigger3")} == {"guides", "source"}
+    assert {i.name for i in registry.plugins("ingestor", "trigger3")} == {
+        "guides",
+        "source",
+        "as_built",
+    }
 
 
 def test_without_trigger_nothing_loads(monkeypatch):
@@ -251,33 +290,47 @@ def test_session_new_version_ingest_and_publish(trigger, project, registry):
     published = session.publish("first")
     assert published.ok, (published.message, published.details)
     elements = {e["role"]: e["path"] for e in published.publish_version.body["elements"]}
-    assert set(elements) == {"source", "guides", "rig"}
+    assert set(elements) == {"source", "rig", RIG_EXTRAS}
     root = Path(project["root"])
-    bundle = root / elements["source"]
-    assert bundle.is_dir() and bundle.name.startswith("SOURCE_") and bundle.name.endswith("_v001")
+    bundle = root / elements["source"]  # the .tr alone, as a work version is
+    assert bundle.is_file() and bundle.name.endswith("_v001.tr")
     assert (bundle.parent / "_store" / "shared.bin").is_file()  # beside it, kept
+    extras = root / elements[RIG_EXTRAS]
+    assert sorted(p.suffix for p in extras.iterdir()) == [".json", ".trg"]
+    (extras_element,) = [
+        e for e in published.publish_version.body["elements"] if e["role"] == RIG_EXTRAS
+    ]
+    assert set(extras_element["pieces"]) == {"guides", "manifest"}
     assert (root / elements["rig"]).suffix == ".mb"
 
-    # The picker offers what was published, then the work versions, newest first.
+    # The picker offers LIVE, what was published, then the work versions, newest first;
+    # every choice names its work and publish.
     work_id = created.work_version.parent_id
     found = pick_candidates(project["engine"], work_id, [".tr"])
     assert [(c["kind"], c["number"], c["role"]) for c in found] == [
+        ("publish", 1, "source"),
         ("publish_version", 1, "source"),
         ("work_version", 2, ""),
         ("work_version", 1, ""),
     ]
-    assert found[0]["path"].endswith(".tr") and str(bundle.as_posix()) in found[0]["path"]
+    publish_id = project["engine"].publish_of(work_id).id
+    assert found[0]["via"] == "live" and {c["publish_id"] for c in found} == {publish_id}
+    assert {c["work_id"] for c in found} == {work_id}
+    assert found[1]["path"] == bundle.as_posix()
+    assert found[0]["path"] == found[1]["path"]
+    published_only = pick_candidates(project["engine"], work_id, [".tr"], published_only=True)
+    assert [c["kind"] for c in published_only] == ["publish", "publish_version"]
     guides_only = pick_candidates(project["engine"], work_id, ["trg"])
-    # The bundle folder offers the guides inside it too.
+    # The rig extras bundle offers the guides inside it.
     assert {(c["kind"], c["role"]) for c in guides_only} == {
-        ("publish_version", "source"),
-        ("publish_version", "guides"),
+        ("publish", RIG_EXTRAS),
+        ("publish_version", RIG_EXTRAS),
     }
     everything = pick_candidates(project["engine"], work_id)
     assert {c["role"] for c in everything if c["kind"] == "publish_version"} == {
         "source",
-        "guides",
         "rig",
+        RIG_EXTRAS,
     }
     assert [c for c in everything if c["role"] == "source"][0]["path"] == bundle.as_posix()
 
@@ -311,22 +364,11 @@ def test_provider(trigger, project, monkeypatch):
     assert asked == [(str(project["root"]), "guides", [".trg"])]
     assert vcs.open(trigger.host) == path and trigger.host.session_path == path
 
-    made = Path(project["root"]) / "incoming" / "weights.json"
-    made.parent.mkdir()
-    made.write_text("{}")
-    vcs.publish_file("weights", made, trigger.host)
-    category_id = session.context().category_id
-    names = [w.body["name"] for w in project["engine"].children(category_id, "work")]
-    assert "anim_Animation_weights" in names, names
-
     stray = fake_trigger.Host()
     stray.session.file_path = Path(project["root"]).parent / "nowhere_v001.tr"
     assert vcs.new_version(stray) == ""
-    vcs.publish_file("weights", made, stray)
-    assert stray.feedback.errors == [
-        "The session is not a Tik Manager work.",
-        "The session is not a Tik Manager work.",
-    ]
+    assert stray.feedback.errors == ["The session is not a Tik Manager work."]
+    assert not hasattr(vcs, "publish_file")  # a stream is found by its reference
     launched = []
     from tik_bridge.trigger3_setup import launch
 
@@ -335,11 +377,309 @@ def test_provider(trigger, project, monkeypatch):
     assert launched == [True]
 
 
+def test_new_version_of_a_publish_is_the_next_version_of_its_work(trigger, project, monkeypatch):
+    # Arda (13 Dec 2026): New Version works on a read-only publish in every tool: a
+    # session (or a Shape Author working file) opened from a publish is saved as the
+    # next version of the work it was published from, and writable there.
+    vcs = provider.register()()
+    session, created = _started(trigger, project)
+    _same_artist(project)
+    assert session.publish().ok
+    engine = project["engine"]
+    engine.refresh()
+    work_id = created.work_version.parent_id
+    (published,) = engine.index.publish_versions(engine.publish_of(work_id).id)
+    source = engine.locate(published.id, "source").path
+    trigger.host.open(str(source))
+    assert vcs.manages(str(source)).kind == "publish"
+    made = vcs.new_version(trigger.host)
+    assert made.endswith("_v002.tr") and trigger.host.session_path == made
+    engine.refresh()
+    newest = max(engine.index.work_versions(work_id), key=lambda v: v.body["number"])
+    assert newest.body["number"] == 2
+    assert newest.body["from_publish_version"] == published.id
+    assert vcs.manages(made).kind == "work" and not vcs.manages(made).frozen
+
+    from tik_bridge.trigger3_setup import shape_author
+
+    monkeypatch.setattr(shape_author, "_vcs", lambda: vcs)
+    store = shape_author.TikManagerStore()
+
+    def save(path):
+        Path(path).write_text("#usda 1.0")
+        return True
+
+    first = store.new_work("elf", save)
+    assert store.publish(first, "first").startswith("published ")
+    engine.refresh()
+    shapes = engine.publish_of(vcs.manages(first, "shape_author").ref.split("?")[0][4:])
+    (shapes_v1,) = engine.index.publish_versions(shapes.id)
+    opened = str(engine.locate(shapes_v1.id).path)
+    assert store.manages(opened) == "publish"
+    second = store.new_version(opened, save)
+    assert second.endswith("_v002.usda") and store.manages(second) == "work"
+
+
+def test_provider_save_saves_over_the_work_version_and_re_records_it(trigger, project):
+    # Trigger's File > Save of a work (Arda's face_Rig_v006): over its own unpublished
+    # version, and Tik Manager records the file, so a publish later finds it unchanged.
+    vcs = provider.register()()
+    session, created = _started(trigger, project)
+    _same_artist(project)
+    path = trigger.host.session_path
+    trigger.host.session.guides.modules = ["spine", "arm"]
+    trigger.host.is_modified = True
+    assert vcs.save(trigger.host) == path
+    engine = project["engine"]
+    assert not engine.scene_changed(created.work_version.id)
+    assert "arm" in Path(path).read_text()
+    engine.refresh()
+    work_id = created.work_version.parent_id
+    assert [v.body["number"] for v in engine.index.work_versions(work_id)] == [1]
+    # Arda (14 Dec 2026): a Save after a publish made a new version each time. The publish
+    # holds its own .tr, so Save stays on the version and the publish does not change.
+    assert session.publish().ok
+    engine.refresh()
+    (published,) = engine.index.publish_versions(engine.publish_of(work_id).id)
+    source = Path(engine.locate(published.id, "source").path)
+    approved = source.read_bytes()
+    for module in ("leg", "tail"):
+        trigger.host.session.guides.modules.append(module)
+        trigger.host.is_modified = True
+        assert vcs.save(trigger.host) == path
+        assert module in Path(path).read_text()
+    engine.refresh()
+    assert [v.body["number"] for v in engine.index.work_versions(work_id)] == [1]
+    assert source.read_bytes() == approved and not engine.scene_changed(created.work_version.id)
+
+    stray = fake_trigger.Host()
+    stray.session.file_path = Path(project["root"]).parent / "nowhere_v001.tr"
+    assert vcs.save(stray) == ""
+    assert stray.feedback.errors == ["The session is not a Tik Manager work."]
+
+
+def _stream(trigger, project, vcs, data=b"weights v1"):
+    """A session saved in the anim task, and a new ``body`` weights stream Capture wrote."""
+    session, created = _started(trigger, project)
+    ref = vcs.new_work("weights", "body")
+    path = vcs.resolve(fake_trigger.parse(ref)).path
+    assert path.read_bytes() == b""  # v001 is an empty file of the kind, for Capture
+    path.write_bytes(data)  # Capture writes the work version
+    return session, created, ref
+
+
+def _number_of(version) -> int:
+    return int(version.body.get("number", 0))
+
+
+def test_provider_references(trigger, project, monkeypatch):
+    vcs = provider.register()()
+    parse = fake_trigger.parse
+    session, created, ref = _stream(trigger, project, vcs)
+    engine = project["engine"]
+    engine.refresh()
+    context = session.context()
+    # Save New Work asked where, starting at the session's own category, with the name
+    assert trigger.new_work_asked == [("trigger3", context.category_id, "body")]
+    works = {w.body["name"]: w for w in engine.children(context.category_id, "work")}
+    assert sorted(works) == ["anim_Animation_body", "anim_Animation_rig"]  # beside the rig
+    work = works["anim_Animation_body"]
+    assert work.body == {"name": "anim_Animation_body", "dcc": "trigger3"}
+    assert ref == f"tik:{work.id}?role=weights&wv=1"
+    assert len(engine.children(context.task_id, "category")) == 1  # none was made
+    other = engine.create_category(context.task_id, "Rig")  # the artist picks elsewhere
+    trigger.new_work_answer = {"category_id": other.id, "name": "hands", "notes": "for hands"}
+    hands = vcs.new_work("weights", "body")
+    engine.refresh()
+    (moved,) = engine.children(other.id, "work")
+    assert moved.body["name"] == "anim_Rig_hands" and hands.startswith(f"tik:{moved.id}?")
+    trigger.new_work_answer = {}  # cancelled
+    assert vcs.new_work("weights", "body") == ""
+    assert vcs.new_work_from_file("weights", "body", trigger.host.session.file_path) == ""
+    trigger.new_work_answer = None
+
+    info = vcs.describe(parse(ref))
+    assert (info.label, info.policy, info.number, info.read_only) == (
+        "anim_Animation_body",
+        "work",
+        1,
+        False,
+    )
+    # Arda (13 Dec 2026): the chip's tooltip leads with where the work is.
+    names = [engine.label(r.id) for r in reversed(engine.index.ancestors(work.id))]
+    assert info.location == "/".join(names[1:]) and info.location.endswith("/Animation")
+    assert vcs.check(parse(ref)) == ""  # changed, but unpublished and ours: recorded
+    pinned = vcs.publish_data(parse(ref), "body weights")
+    engine.refresh()
+    publish = engine.publish_of(work.id)
+    assert pinned == f"tik:{publish.id}?role=weights&v=1"
+    (version,) = engine.index.publish_versions(publish.id)
+    assert [e["role"] for e in version.body["elements"]] == ["weights"]
+    assert vcs.publish_data(parse(ref), "again") == pinned  # unchanged: reused
+    resolved = vcs.resolve(parse(pinned))
+    assert resolved.path.read_bytes() == b"weights v1" and "publish" in str(resolved.path)
+    live = f"tik:{publish.id}?role=weights&via=live"
+    assert vcs.resolve(parse(live)).path == resolved.path
+    with pytest.raises(LookupError, match="no promoted publish version"):
+        vcs.resolve(parse(f"tik:{publish.id}?role=weights&via=promoted"))
+    with pytest.raises(LookupError, match="no work version v009"):
+        vcs.resolve(parse(f"tik:{work.id}?wv=9"))
+
+    # Captured over the published work version: allowed, its publish is a copy.
+    vcs.resolve(parse(ref)).path.write_bytes(b"weights v2")
+    assert vcs.check(parse(ref)) == ""
+    made = vcs.new_data_version(parse(pinned))  # Create a work version of the publish
+    assert made == f"tik:{work.id}?role=weights&wv=2"
+    assert vcs.resolve(parse(made)).path.read_bytes() == b"weights v1"  # what was published
+    vcs.resolve(parse(made)).path.write_bytes(b"weights v3")
+    assert vcs.publish_data(parse(made), "v3") == f"tik:{publish.id}?role=weights&v=2"
+    assert vcs.pinned(parse(live)) == f"tik:{publish.id}?role=weights&v=2"
+
+    listed = [(i.policy, i.number, i.ref) for i in vcs.versions(parse(live))]
+    assert listed == [
+        ("live", 2, live),
+        ("pinned", 2, f"tik:{publish.id}?role=weights&v=2"),
+        ("pinned", 1, pinned),
+    ]
+    writable = [(i.policy, i.number) for i in vcs.versions(parse(live), writable=True)]
+    assert writable[-2:] == [("work", 2), ("work", 1)]
+    assert vcs.describe(parse(pinned)).newest == 2
+    assert vcs.input_ids([pinned, live, "plain/path.trw", made]) == [
+        version.id,
+        engine.resolve(publish.id).id,
+    ]
+
+    # The picker: published only unless the field is written; the choice becomes a reference.
+    asked = []
+
+    held = []
+
+    def pick(root, kind, extensions, published_only=False, current=None, **_kwargs):
+        asked.append(published_only)
+        held.append(current)
+        return chosen
+
+    monkeypatch.setattr(picker, "pick", pick)
+    chosen = {
+        "kind": "publish",
+        "via": "live",
+        "publish_id": publish.id,
+        "role": "weights",
+        "number": 2,
+        "work_id": work.id,
+        "path": "x",
+    }
+    assert vcs.pick("weights", [".trw"], False) == live
+    chosen = dict(chosen, kind="publish_version", number=1)
+    assert vcs.pick("weights", [".trw"], False) == pinned
+    chosen = {"kind": "work_version", "work_id": work.id, "number": 2, "role": "", "path": "x"}
+    assert vcs.pick("weights", [".trw"], True) == made
+    chosen = None
+    assert vcs.pick("weights", [".trw"], True) == ""
+    assert asked == [True, True, False, False]
+    assert held == [None] * 4
+
+    # The field's reference tells the picker where to start and what to mark.
+    chosen = None
+    vcs.pick("weights", [".trw"], False, current=pinned)
+    vcs.pick("weights", [".trw"], True, current=made)
+    vcs.pick("weights", [".trw"], False, current=live)
+    vcs.pick("weights", [".trw"], False, current="plain/path.trw")
+    assert held[4:] == [
+        {"work_id": work.id, "kind": "publish_version", "number": 1},
+        {"work_id": work.id, "kind": "work_version", "number": 2},
+        {"work_id": work.id, "kind": "publish", "via": "live"},
+        None,
+    ]
+
+    # A version from another project keeps that project in its reference, and what is
+    # made from it keeps it too; one this machine does not know says so.
+    chosen = dict(
+        chosen or {},
+        kind="publish_version",
+        publish_id=publish.id,
+        role="weights",
+        number=1,
+        work_id=work.id,
+        project_root=str(project["root"].parent / "elsewhere"),
+        project_id="0190aaaa-0000-7000-8000-000000000000",
+    )
+    away = vcs.pick("weights", [".trw"], False)
+    assert away == f"{pinned}&project=0190aaaa-0000-7000-8000-000000000000"
+    provider._PROJECT_ROOTS.clear()
+    with pytest.raises(LookupError, match="another Tik Manager project"):
+        vcs.resolve(parse(away))
+    own = f"{pinned}&project={engine.ctx.project_id()}"
+    assert vcs.resolve(parse(own)).path == vcs.resolve(parse(pinned)).path
+    assert all(
+        i.ref.endswith(f"project={engine.ctx.project_id()}") for i in vcs.versions(parse(own))
+    )
+    chosen = dict(chosen, project_root=str(project["root"]))
+    assert vcs.pick("weights", [".trw"], False) == pinned  # the session's own: no tag
+    # An artist's own Publish (again=True) is a new publish version even of a work
+    # version published already and unchanged; Tik Publish's pinning reuses it.
+    newest = max(engine.index.publish_versions(publish.id), key=_number_of)
+    again = vcs.publish_data(parse(made), "again", again=True)
+    assert again == f"tik:{publish.id}?role=weights&v={newest.body['number'] + 1}"
+
+
+def test_a_stream_version_carries_what_trigger_keeps_beside_its_data_file(trigger, project):
+    vcs = provider.register()()
+    parse = fake_trigger.parse
+    _session, _created, ref = _stream(trigger, project, vcs)
+    data = vcs.resolve(parse(ref)).path
+    assert data.name == "weights.trw" and data.parent.is_dir()  # the version is a folder
+    payloads = data.with_suffix("")  # where Trigger's weights keep their payloads
+    payloads.mkdir()
+    (payloads / "skinCluster1.twp").write_bytes(b"maps")
+    pinned = vcs.publish_data(parse(ref), "with payloads")
+    published = vcs.resolve(parse(pinned)).path
+    assert published.name == "weights.trw" and published.read_bytes() == b"weights v1"
+    assert (published.with_suffix("") / "skinCluster1.twp").read_bytes() == b"maps"
+    made = vcs.resolve(parse(vcs.new_data_version(parse(pinned)))).path
+    assert (made.with_suffix("") / "skinCluster1.twp").read_bytes() == b"maps"
+    (data.parent / "weights.trw").unlink()
+    (data.parent / "notes.txt").write_text("one file of another kind is read")
+    assert vcs.resolve(parse(ref)).path.name == "notes.txt"
+    (data.parent / "more.txt").write_text("two are not")
+    with pytest.raises(LookupError, match="holds no weights file"):
+        vcs.resolve(parse(ref))
+
+
+def test_save_new_work_brings_a_local_file_in_with_its_payloads(trigger, project, tmp_path):
+    vcs = provider.register()()
+    parse = fake_trigger.parse
+    _started(trigger, project)
+    local = tmp_path / "local"
+    (local / "body_v003").mkdir(parents=True)
+    (local / "body_v003.trw").write_bytes(b"local weights")
+    (local / "body_v003" / "skinCluster1.twp").write_bytes(b"maps")
+    ref = vcs.new_work_from_file("weights", "body", local / "body_v003.trw", local / "body_v003")
+    data = vcs.resolve(parse(ref)).path
+    assert data.name == "body_v003.trw" and data.read_bytes() == b"local weights"
+    assert (data.with_suffix("") / "skinCluster1.twp").read_bytes() == b"maps"
+    assert vcs.check(parse(ref)) == ""  # recorded as it came in: publishable at once
+    pinned = vcs.publish_data(parse(ref), "local weights")
+    published = vcs.resolve(parse(pinned)).path
+    assert (published.with_suffix("") / "skinCluster1.twp").read_bytes() == b"maps"
+    alone = vcs.new_work_from_file("weights", "face", local / "body_v003.trw")
+    assert not vcs.resolve(parse(alone)).path.with_suffix("").exists()
+    with pytest.raises(LookupError, match="there is no file"):
+        vcs.new_work_from_file("weights", "x", local / "missing.trw")
+
+
+def test_references_need_a_project(trigger, project, monkeypatch):
+    vcs = provider.register()()
+    trigger.host.session.file_path = Path(project["root"]).parent / "nowhere_v001.tr"
+    with pytest.raises(LookupError, match="not in a Tik Manager project"):
+        vcs.resolve(fake_trigger.parse("tik:abc?via=live"))
+
+
 def test_tik_publish_action_delivers_trigger_s_publish_set(trigger, project, registry):
     action_cls = publish.register()
     assert trigger.actions["tik_publish"] == (
         action_cls,
-        {"category": "finish", "icon": "tik_publish", "scope": "publish"},
+        {"category": "finish", "icon": icons.path(icons.HUB), "scope": "publish"},
     )
     session, created = _started(trigger, project)
     logged = []
@@ -374,22 +714,118 @@ def test_tik_publish_action_delivers_trigger_s_publish_set(trigger, project, reg
         action.deliver(publish_set, ctx)
 
 
+def test_tik_publish_publishes_the_data_first(trigger, project, registry):
+    vcs = provider.register()()
+    parse = fake_trigger.parse
+    session, created, work_ref = _stream(trigger, project, vcs)
+    face = vcs.new_work("weights", "face")
+    vcs.resolve(parse(face)).path.write_bytes(b"face")
+    face_pinned = vcs.publish_data(parse(face), "face")
+    face_live = face_pinned.replace("v=1", "via=live")
+    root = Path(project["root"])
+    built = root / "built.mb"
+    built.write_text("trigger's rig")
+    guides = _guides(root / "built.trg", ["spine"])
+    publish_set = fake_trigger.PublishSet(
+        trigger.host.session.file_path,
+        guides,
+        [fake_trigger.Artifact("guides", guides), fake_trigger.Artifact("rig", built)],
+        document={"body": work_ref, "face": face_live, "model": "plain/model.abc"},
+    )
+    logged = []
+    ctx = types.SimpleNamespace(session=trigger.host.session, log=logged.append)
+    action = publish.register()()
+    action.notes = "rig v1"
+    action.deliver(publish_set, ctx)
+
+    engine = project["engine"]
+    engine.refresh()
+    body = engine.publish_of(engine.get(parse(work_ref).item).id)
+    body_pinned = f"tik:{body.id}?role=weights&v=1"
+    # The published copy names the data pinned; LIVE stays LIVE; a plain path stays.
+    assert publish_set.document == {
+        "body": body_pinned,
+        "face": face_live,
+        "model": "plain/model.abc",
+    }
+    assert publish_set.inputs == [body_pinned, face_pinned]
+    assert logged[0] == f"body: published {work_ref} as {body_pinned}"
+    assert logged[-1] == "Published to Tik Manager: v001"
+    rig = engine.publish_of(created.work_version.parent_id)
+    (rig_version,) = engine.index.publish_versions(rig.id)
+    expected = [engine.resolve(body.id).id, engine.resolve(parse(face_pinned).item).id]
+    assert sorted(rig_version.body["inputs"]) == sorted(expected)
+
+    # Open as Built pins every reference back to what the rig read.
+    tr = root / [e["path"] for e in rig_version.body["elements"] if e["role"] == "source"][0]
+    meta = json.loads(tr.read_text())["meta"]  # the inputs the publish read
+    assert meta["published_inputs"] == [body_pinned, face_pinned]
+    unprotect(tr)  # the package is read-only (protect.py); Windows refuses the write
+    tr.write_text(json.dumps({"guides": [], "document": publish_set.document, "meta": meta}))
+    vcs.resolve(parse(face)).path.write_bytes(b"face v2")
+    face_v2 = vcs.new_data_version(parse(face_live))
+    vcs.resolve(parse(face_v2)).path.write_bytes(b"face v2")
+    vcs.publish_data(parse(face_v2), "face v2")  # LIVE moves on to v002
+    handler = Trigger3Handler(trigger.host)
+    assert handler.open_as_built(str(tr)) == 1
+    assert trigger.host.session.document["face"] == face_pinned
+    assert trigger.host.session.document["body"] == body_pinned
+    assert trigger.host.session.touched == 1
+    (as_built,) = [i for i in registry.plugins("ingestor", "trigger3") if i.name == "as_built"]
+    assert as_built.label == "Open as Built"
+
+
+def test_a_published_stream_saved_over_is_published_again_not_reused(trigger, project):
+    vcs = provider.register()()
+    parse = fake_trigger.parse
+    _same_artist(project)
+    _session, _created, work_ref = _stream(trigger, project, vcs)
+    first = vcs.publish_data(parse(work_ref), "first")
+    vcs.resolve(parse(work_ref)).path.write_bytes(b"second")
+    engine = project["engine"]
+    _work, version = vcs._work_version(engine, parse(work_ref))
+    engine.save(version.id, provider._Recorded())  # recorded, not published yet
+    second = vcs.publish_data(parse(work_ref), "second")
+    assert second != first and vcs.resolve(parse(second)).path.read_bytes() == b"second"
+    assert vcs.publish_data(parse(work_ref), "unchanged") == second
+
+
+def test_tik_publish_stops_before_publishing_anything(trigger, project, monkeypatch):
+    vcs = provider.register()()
+    parse = fake_trigger.parse
+    session, created, work_ref = _stream(trigger, project, vcs)
+    vcs.publish_data(parse(work_ref), "first")
+    vcs.resolve(parse(work_ref)).path.write_bytes(b"changed after the publish")
+    monkeypatch.setattr(type(project["engine"]), "is_frozen", lambda *_args: True)
+    publish_set = fake_trigger.PublishSet(
+        trigger.host.session.file_path, None, [], document={"body": work_ref}
+    )
+    ctx = types.SimpleNamespace(session=trigger.host.session, log=lambda _m: None)
+    with pytest.raises(fake_trigger.ActionExecutionError, match="tik_publish: nothing was"):
+        publish.register()().deliver(publish_set, ctx)
+    project["engine"].refresh()
+    assert project["engine"].publish_of(created.work_version.parent_id) is None
+
+
 # -- the installer ------------------------------------------------------------------------------
 
 
-def test_install_writes_the_two_plugins(tmp_path):
+def test_install_writes_the_trigger_and_shape_author_plugins(tmp_path):
     written = trigger3_setup.install(str(tmp_path), str(BRIDGE), "/engine")
     assert [Path(p).relative_to(tmp_path).as_posix() for p in written] == [
         "plugins/tik_manager/tik_manager.py",
         "plugins/tik_publish/tik_publish.py",
+        "shape_author_plugins/tik_manager/tik_manager.py",
     ]
+    shapes = Path(written[2]).read_text()
+    assert "from tik_bridge.trigger3_setup.shape_author import register" in shapes
     text = Path(written[0]).read_text()
     ast.parse(text, feature_version=(3, 9))
     assert "from tik_bridge.trigger3_setup.provider import register" in text
     assert "'/engine'" in text
     assert trigger3_setup.plugin_folder(str(tmp_path)) == str(tmp_path / "plugins")
     removed = trigger3_setup.uninstall(str(tmp_path))
-    assert len(removed) == 2 and not (tmp_path / "plugins" / "tik_manager").exists()
+    assert len(removed) == 3 and not (tmp_path / "plugins" / "tik_manager").exists()
     mine = tmp_path / "plugins" / "tik_manager" / "tik_manager.py"
     mine.parent.mkdir(parents=True)
     mine.write_text("# someone else's\n")
@@ -410,6 +846,7 @@ def test_install_trigger_when_named(tmp_path):
     assert module.read_text().splitlines() == [
         f"+ tik_trigger3 5.0.0 {folder.as_posix()}",
         f"TRIGGER_PLUGIN_PATH+={(folder / 'plugins').as_posix()}",
+        f"TIK_SHAPE_AUTHOR_PLUGIN_PATH+={(folder / 'shape_author_plugins').as_posix()}",
     ]
     fake = types.SimpleNamespace(dcc="trigger3", pref_version="")
     assert is_installed(host, fake)
@@ -425,6 +862,7 @@ def test_the_maya_module_is_removed_only_when_ours(tmp_path):
     written = trigger3_setup.install_maya_module(str(tmp_path / "modules"), "C:\\Tik\\trigger3")
     assert Path(written).read_text() == (
         "+ tik_trigger3 5.0.0 C:/Tik/trigger3\nTRIGGER_PLUGIN_PATH+=C:/Tik/trigger3/plugins\n"
+        "TIK_SHAPE_AUTHOR_PLUGIN_PATH+=C:/Tik/trigger3/shape_author_plugins\n"
     )
 
 
@@ -440,6 +878,11 @@ def test_pick_arguments_and_choice():
         "/p",
     ]
     assert picker.pick_arguments(None) == ["--pick", "file"]
+    assert picker.pick_arguments(None, "weights", published_only=True) == [
+        "--pick",
+        "weights",
+        "--published",
+    ]
     line = json.dumps({"id": "pv", "path": "/a/b.trg"})
     assert picker.read_choice("engine 1.0\n" + line + "\n") == {"id": "pv", "path": "/a/b.trg"}
     assert picker.read_choice("") is None
@@ -474,3 +917,543 @@ def test_pick_runs_the_hub(monkeypatch, capsys):
     monkeypatch.setattr(picker, "find_hub_command", lambda: None)
     assert picker.pick("/proj", runner=runner) is None
     assert "could not find the Tik Manager hub" in capsys.readouterr().out
+
+
+def test_the_provider_shows_tik_manager_s_icons(trigger):
+    vcs = provider.register()()
+    assert vcs.icon_path().name == "tik_hub.png" and vcs.icon_path().is_file()
+    assert vcs.verb_icon("new_version").name == "tik_new_version.png"
+    assert vcs.verb_icon("publish").name == "tik_publish.png"
+    assert vcs.verb_icon("something else") is None
+    # the one icon folder (tik_bridge.icons); Save New Work has no icon of its own
+    from tik_bridge import icons
+
+    assert vcs.icon_path().parent == vcs.verb_icon("publish").parent == Path(icons.FOLDER)
+    assert vcs.verb_icon("new_work") is None
+
+
+def test_ask_new_work_runs_the_hub_s_save_new_work(monkeypatch):
+    calls = []
+    answer = {"category_id": "cat", "name": "body", "notes": "n"}
+
+    def runner(args, env):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, "hello\n" + json.dumps(answer) + "\n", "")
+
+    monkeypatch.delenv("TIK_HUB_COMMAND", raising=False)
+    found = picker.ask_new_work("/proj", "trigger3", "cat", "body", ["tik-hub"], runner)
+    assert found == answer
+    assert calls[0] == [
+        "tik-hub",
+        "--new-work",
+        "trigger3",
+        "--category",
+        "cat",
+        "--name",
+        "body",
+        "/proj",
+    ]
+    assert picker.new_work_arguments("/p", "trigger3", "c") == [
+        "--new-work",
+        "trigger3",
+        "--category",
+        "c",
+        "/p",
+    ]
+    assert picker.read_new_work('{"name": "no category"}') is None
+    assert picker.read_new_work("") is None
+
+    def cancelled(args, env):
+        return subprocess.CompletedProcess(args, 1, "", "")
+
+    assert (
+        picker.ask_new_work("/proj", "trigger3", "cat", runner=cancelled, hub_command=["h"]) is None
+    )
+
+    def failed(args, env):
+        return subprocess.CompletedProcess(args, 1, "", "Traceback...\nKeyError: 'nodes'\n")
+
+    with pytest.raises(RuntimeError, match="hub failed: KeyError: 'nodes'"):
+        picker.ask_new_work("/proj", "trigger3", "cat", runner=failed, hub_command=["h"])
+
+
+def test_the_provider_says_what_a_file_is(trigger, project):
+    vcs = provider.register()()
+    parse = fake_trigger.parse
+    session, _created, ref = _stream(trigger, project, vcs)
+    path = vcs.resolve(parse(ref)).path
+    found = vcs.manages(str(path))
+    assert (found.kind, found.ref, found.frozen) == ("work", ref, False)
+    assert found.label == "anim_Animation_body"
+    assert found.status == "Tik Manager work: anim_Animation_body v001"  # the footer's
+    beside = path.parent.parent / "body_v002.trw"  # Trigger's own _v### beside the work
+    assert vcs.manages(str(beside)).kind == "project"
+    assert vcs.manages(str(project["root"].parent / "elsewhere.trw")) is None
+    pinned = vcs.publish_data(parse(ref), "body weights")
+    published = vcs.resolve(parse(pinned)).path
+    found = vcs.manages(str(published))
+    assert (found.kind, found.ref, found.frozen) == ("publish", pinned, True)
+    assert found.status == "Tik Manager publish: anim_Animation_body v001, read-only"
+    found = vcs.manages(str(path))  # published now, and still saved over
+    assert found.published and not found.frozen
+    assert vcs.manages(str(path)).status.endswith(", published")
+    # the kind a designer reads it as goes into the reference
+    assert vcs.manages(str(path), "face_scheme").ref.startswith(f"tik:{parse(ref).item}?role=face")
+
+
+def test_a_new_stream_starts_at_the_scene_s_work_without_a_session(trigger, project, monkeypatch):
+    vcs = provider.register()()
+    session, _created = _started(trigger, project)
+    scene = session.context()
+    saved = trigger.host.session_path
+    trigger.host.session = None  # a Face Designer scheme with no Trigger session
+    assert trigger.host.session_path == ""
+    monkeypatch.setattr(provider, "scene_path", lambda: saved)  # the rig's scene
+    made = vcs.new_work("face_scheme", "face")
+    assert made and trigger.new_work_asked[-1] == ("trigger3", scene.category_id, "face")
+
+
+def test_shape_author_keeps_its_working_file_and_pack_in_tik_manager(trigger, project, monkeypatch):
+    from tik_bridge.trigger3_setup import shape_author
+
+    vcs = provider.register()()
+    monkeypatch.setattr(shape_author, "_vcs", lambda: vcs)
+    _started(trigger, project)
+    store = shape_author.TikManagerStore()
+
+    def writes(text):
+        def save(path):
+            Path(path).write_text(text)
+            return True
+
+        return save
+
+    first = store.new_work("elf", writes("#usda 1.0 first"))
+    # A work of Shape Author's own, asked for as such, starting on the scene's category.
+    assert trigger.new_work_asked[-1] == ("shape_author", project["category"].id, "elf")
+    assert store.manages(first) == "work"
+    # Its version is one .usda file, in the work's usual place, holding what Shape
+    # Author wrote (never a folder with an empty placeholder, never under trigger3).
+    first_path = Path(first)
+    assert first_path.is_file() and first_path.read_text() == "#usda 1.0 first"
+    assert first_path.name.endswith("_elf_v001.usda")
+    assert "shape_author" in first_path.parts and "trigger3" not in first_path.parts
+    engine = project["engine"]
+    engine.refresh()
+    work = engine.get(fake_trigger.parse(vcs.manages(first, "shape_author").ref).item)
+    assert work.body["dcc"] == "shape_author"
+    (version,) = engine.index.work_versions(work.id)
+    assert not version.body.get("folder") and version.body["file_format"] == ".usda"
+    assert version.body["scene_sha256"]  # the real file's hash, recorded as it was saved
+    second = store.new_version(first, writes("#usda 1.0"))
+    assert second != first and store.manages(second) == "work"
+    assert Path(second).read_text() == "#usda 1.0"
+    assert store.publish(second, "first").startswith("published ")
+    assert store.manages(second) == "work"  # published, and still saved over
+    assert store.manages(str(project["root"] / "by_hand.usda")) == "project"
+
+    # Publish: one publish of a version, the working file and its pack together.
+    third = store.new_version(second, writes("#usda 1.0 shapes"))
+    pack = store.pack_path(third)
+    assert str(project["root"]) not in pack  # written outside the project first
+    Path(pack).write_text("#usda 1.0 pack")
+    said = store.publish_pack(third, pack, "with the pack")
+    assert said.startswith("published ") and "with its pack" in said
+    assert store.manages(third) == "work" and not Path(pack).parent.exists()
+    engine.refresh()
+    newest = max(
+        engine.index.publish_versions(engine.publish_of(work.id).id),
+        key=lambda version: version.body["number"],
+    )
+    elements = {e["role"]: e["path"] for e in newest.body["elements"]}
+    assert set(elements) == {"shapes", "pack"}
+    assert (project["root"] / elements["pack"]).read_text() == "#usda 1.0 pack"
+    assert newest.body["notes"] == "with the pack"
+    # Arda (TW-152): published, the same work version publishes again, as in every
+    # DCC: a second publish version from it, with its own pack.
+    pack = store.pack_path(third)
+    Path(pack).write_text("#usda 1.0 pack again")
+    assert store.publish_pack(third, pack, "again").startswith("published ")
+    assert store.publish(third, "and again").startswith("published ")
+    engine.refresh()
+    from_third = [
+        version
+        for version in engine.index.publish_versions(engine.publish_of(work.id).id)
+        if version.body["notes"] in ("with the pack", "again", "and again")
+    ]
+    assert sorted(v.body["notes"] for v in from_third) == ["again", "and again", "with the pack"]
+    assert len({v.body["number"] for v in from_third}) == 3
+    assert len({v.body["work_version_id"] for v in from_third}) == 1
+    assert len(trigger.new_work_asked) == 1
+
+
+def test_every_tool_s_status_bar_says_what_its_file_is_to_tik_manager(
+    trigger, project, monkeypatch
+):
+    # Arda (TW-152): Face Designer said a work it published was no Tik Manager file,
+    # and Shape Author said nothing. Every tool shows vcs.file_status, Trigger's own
+    # answer; asked while Save New Work writes the file, it is no work yet, so the
+    # tools ask again once the verb is done.
+    from tik.trigger import vcs as trigger_vcs
+
+    from tik_bridge.trigger3_setup import shape_author
+
+    vcs = provider.register()()
+    monkeypatch.setattr(shape_author, "_vcs", lambda: vcs)
+    monkeypatch.setattr(trigger_vcs, "active", lambda: vcs, raising=False)
+    _started(trigger, project)
+    store = shape_author.TikManagerStore()
+    loose = project["root"].parent / "loose.usda"
+    loose.write_text("#usda 1.0")
+    assert store.status(str(loose)) == ("Not a Tik Manager work", "none", "")
+    assert store.status("")[0] == "Not a Tik Manager work"  # untitled
+    during = []
+
+    def save(path):
+        Path(path).write_text("#usda 1.0")
+        during.append(store.status(path))
+        return True
+
+    first = store.new_work("elf", save)
+    assert during == [("Not a Tik Manager work", "none", "")]  # not made yet
+    text, state, detail = store.status(first)
+    assert text.endswith("elf · v001") and state == "latest" and detail
+    assert store.publish(first, "first").startswith("published ")
+    text, state, _detail = store.status(first)
+    assert text.endswith("elf · v001 · published") and state == "latest"
+    second = store.new_version(first, save)
+    assert store.status(second)[0].endswith("elf · v002")
+    assert store.status(first)[1] == "older"  # v002 is the newest now
+    engine = project["engine"]
+    engine.refresh()
+    work = engine.get(fake_trigger.parse(vcs.manages(first, "shape_author").ref).item)
+    (published,) = engine.index.publish_versions(engine.publish_of(work.id).id)
+    path = vcs.resolve(
+        fake_trigger.parse(f"tik:{engine.publish_of(work.id).id}?role=shapes&v=1")
+    ).path
+    text, state, _detail = store.status(str(path))
+    assert text.endswith("elf · publish v001 · read-only") and state == "publish"
+
+
+def test_save_new_work_into_another_project_the_dialog_picked(trigger, project, tmp_path_factory):
+    from tik_bridge.session import open_engine
+
+    vcs = provider.register()()
+    _started(trigger, project)
+    root = tmp_path_factory.mktemp("other")
+    other = open_engine(str(root), user="arda")
+    show = other.create_project("Other")
+    asset = other.create_subproject(show.id, "elf", "asset")
+    task = other.create_task(asset.id, "face", ["Rig"])
+    (category,) = other.children(task.id, "category")
+    trigger.new_work_answer = {
+        "root": str(root),
+        "category_id": category.id,
+        "name": "face",
+        "notes": "",
+    }
+    ref = vcs.new_work("face_scheme", "face")
+    assert f"project={show.id}" in ref  # the reference says which project
+    path = vcs.resolve(fake_trigger.parse(ref)).path
+    assert str(root) in str(path) and path.suffix == ".json"  # the fake's face_scheme
+    # Its chip's tooltip names that project before the place in it.
+    assert vcs.describe(fake_trigger.parse(ref)).location == "Other: elf/face/Rig"
+    assert len(project["engine"].children(project["category"].id, "work")) == 1  # the rig only
+
+
+def test_shape_author_ingests_a_mesh_s_shape_joints_from_the_rig_extras(
+    trigger, project, registry, monkeypatch
+):
+    # Arda (TW-152): Tik Publish's elements are the session (.tr), the rig (.mb) and the
+    # Rig Extras bundle (guides, manifest, one Shape Joints file per mesh, each a piece).
+    # Shape Author's rig-joints entries pick one mesh's piece and run the shape_joints
+    # ingestor on it.
+    action = publish.register()()
+    session, created = _started(trigger, project)
+    _same_artist(project)
+    root = Path(project["root"])
+    built = root / "built.mb"
+    built.write_text("trigger's rig")
+    tmp = root / "_publish_tmp"
+    tmp.mkdir()
+    head = tmp / "head_joints.usda"
+    head.write_text("#usda 1.0 head")
+    teeth = tmp / "teeth_joints.usda"
+    teeth.write_text("#usda 1.0 teeth")
+    guides = _guides(root / "built.trg", ["spine"])
+    publish_set = fake_trigger.PublishSet(
+        trigger.host.session.file_path,
+        guides,
+        [
+            fake_trigger.Artifact("guides", guides),
+            fake_trigger.Artifact("rig", built),
+            fake_trigger.Artifact("shape_joints", head),
+            fake_trigger.Artifact("shape_joints", teeth),
+        ],
+    )
+    action.notes = "rig v1"
+    action.deliver(publish_set, types.SimpleNamespace(session=trigger.host.session, log=print))
+    engine = project["engine"]
+    engine.refresh()
+    work_id = created.work_version.parent_id
+    rig = engine.publish_of(work_id)
+    (version,) = engine.index.publish_versions(rig.id)
+    elements = {e["role"]: e for e in version.body["elements"]}
+    assert set(elements) == {"source", "rig", RIG_EXTRAS}
+    assert elements["source"]["path"].endswith("_v001.tr")
+    assert set(elements[RIG_EXTRAS]["pieces"]) == {
+        "guides",
+        "manifest",
+        "shape_joints_head",
+        "shape_joints_teeth",
+    }
+    # The picker offers each mesh's Shape Joints, by piece, and nothing else.
+    found = pick_candidates(engine, work_id, [".usda"], published_only=True, roles=[RIG_EXTRAS])
+    assert {(c["kind"], c["piece"]) for c in found} == {
+        ("publish", "shape_joints_head"),
+        ("publish", "shape_joints_teeth"),
+        ("publish_version", "shape_joints_head"),
+        ("publish_version", "shape_joints_teeth"),
+    }
+    from tik_bridge.trigger3_setup import shape_author
+
+    vcs = provider.register()()
+    asked = []
+
+    def pick(root, kind, extensions, published_only=False, current=None, roles=()):
+        asked.append((kind, published_only, list(roles), current))
+        return next(
+            c for c in found if c["kind"] == "publish" and c["piece"] == "shape_joints_teeth"
+        )
+
+    monkeypatch.setattr(picker, "pick", pick)
+    monkeypatch.setattr(shape_author, "_vcs", lambda: vcs)
+    store = shape_author.TikManagerStore()
+    ingested = []
+    real = shape_author.TikManagerStore._ingest
+    monkeypatch.setattr(
+        shape_author.TikManagerStore,
+        "_ingest",
+        staticmethod(lambda active, ref: ingested.append(real(active, ref)) or ingested[-1]),
+    )
+    ref = store.pick_joints("")
+    assert asked == [(RIG_EXTRAS, True, [RIG_EXTRAS], None)]
+    assert ref == f"tik:{rig.id}?role={RIG_EXTRAS}&via=live&piece=shape_joints_teeth"
+    # The ingestor took that mesh's file, and the reference resolves to it.
+    assert Path(ingested[0]).read_text() == "#usda 1.0 teeth"
+    assert Path(store.resolve(ref)).read_text() == "#usda 1.0 teeth"
+    # The picker marks it when Shape Author asks again.
+    store.pick_joints(ref)
+    assert asked[-1][3] == {
+        "work_id": work_id,
+        "kind": "publish",
+        "via": "live",
+        "piece": "shape_joints_teeth",
+    }
+
+
+def test_the_shape_joints_ingestor_refuses_anything_but_a_joints_file(registry, tmp_path):
+    from tik_bridge.handlers.shape_author import JOINTS_NODE, ShapeAuthorHandler
+
+    handler = ShapeAuthorHandler()
+    joints = tmp_path / "head_joints.usda"
+    joints.write_text("#usda 1.0")
+    assert handler.take_joints(str(joints), "pv-rig", 3) == JOINTS_NODE
+    assert list(handler.iter_input_stamps()) == [("pv-rig", 3, JOINTS_NODE)]
+    with pytest.raises(ValueError, match="Joints .usda"):
+        handler.take_joints(str(tmp_path / "rig.trg"), "pv-rig", 3)
+
+
+def test_save_new_work_saves_the_session_as_a_new_work(trigger, project):
+    vcs = provider.register()()
+    _started(trigger, project)
+    first = trigger.host.session_path
+    trigger.new_work_answer = {"category_id": project["category"].id, "name": "face", "notes": ""}
+    made = vcs.save_new_work(trigger.host)
+    # asked where, starting on the session's work's category; a work suggests no name
+    assert trigger.new_work_asked[-1] == ("trigger3", project["category"].id, "")
+    assert made == trigger.host.session_path and made != first
+    engine = project["engine"]
+    engine.refresh()
+    names = sorted(w.body["name"] for w in engine.children(project["category"].id, "work"))
+    assert names == ["anim_Animation_face", "anim_Animation_rig"]
+    assert vcs.manages(made).kind == "work"
+    trigger.new_work_answer = {}  # cancelled
+    assert vcs.save_new_work(trigger.host) == ""
+
+
+def test_home_project_is_the_file_s_then_the_env_s_then_the_last_used(
+    trigger, project, tmp_path_factory, monkeypatch
+):
+    root = str(project["engine"].project_root)
+    inside = os.path.join(root, "anything.usda")
+    outside = str(tmp_path_factory.mktemp("loose") / "shapes.usda")
+    monkeypatch.setattr(picker, "in_dcc", lambda: None)
+    assert picker.home_project(inside) == root
+    assert picker.home_project("", outside, inside) == root  # the first in a project
+    assert picker.home_project(outside) == ""  # nothing known: the dialog asks
+    monkeypatch.setattr(picker, "in_dcc", lambda: types.SimpleNamespace(last_project=lambda: root))
+    assert picker.home_project(outside) == root  # the project the artist used last
+    monkeypatch.setenv("TIK_PROJECT_ROOT", "/studio/show")
+    assert picker.home_project(outside) == "/studio/show"
+    assert picker.home_project(inside) == root
+
+
+def test_save_new_work_outside_a_project_never_refuses(
+    trigger, project, tmp_path_factory, monkeypatch
+):
+    # Arda's Shape Author file, saved before any project: Save New Work opens the dialog
+    # on the project used last instead of refusing.
+    vcs = provider.register()()
+    root = str(project["engine"].project_root)
+    loose = tmp_path_factory.mktemp("loose") / "loose_rig.tr"
+    trigger.host.save_as(str(loose))
+    monkeypatch.setattr(picker, "in_dcc", lambda: types.SimpleNamespace(last_project=lambda: root))
+    trigger.new_work_answer = {
+        "root": root,
+        "category_id": project["category"].id,
+        "name": "loose",
+        "notes": "",
+    }
+    made = vcs.save_new_work(trigger.host)
+    assert trigger.new_work_roots[-1] == root
+    assert made and vcs.manages(made).kind == "work"
+    # And a designer's data (Face Designer, Shape Author): the same project, no refusal.
+    ref = vcs.new_work("face_scheme", "face")
+    assert trigger.new_work_roots[-1] == root and ref.startswith("tik:")
+    # No project known at all: the dialog is still opened, with no project to start on.
+    trigger.host.save_as(str(loose))
+    monkeypatch.setattr(picker, "in_dcc", lambda: None)
+    trigger.new_work_answer = {}
+    assert vcs.save_new_work(trigger.host) == ""
+    assert trigger.new_work_roots[-1] == ""
+
+
+def test_shape_author_needs_no_trigger_session(trigger, project, monkeypatch):
+    # Arda's case: Shape Author on a file saved before any project, no Trigger session:
+    # Save New Work, then the working file is found and published, never "the session
+    # is not in a Tik Manager project".
+    from tik_bridge.trigger3_setup import shape_author
+
+    vcs = provider.register()()
+    monkeypatch.setattr(shape_author, "_vcs", lambda: vcs)
+    root = str(project["engine"].project_root)
+    monkeypatch.setattr(picker, "in_dcc", lambda: types.SimpleNamespace(last_project=lambda: root))
+    trigger.host.session = None
+    assert trigger.host.session_path == ""
+    trigger.new_work_answer = {
+        "root": root,
+        "category_id": project["category"].id,
+        "name": "Shapes",
+        "notes": "",
+    }
+    store = shape_author.TikManagerStore()
+
+    def save(path):
+        Path(path).write_text("#usda 1.0")
+        return True
+
+    first = store.new_work("Shapes", save)
+    assert Path(first).is_file() and store.manages(first) == "work"
+    assert "project=" in vcs.manages(first, "shape_author").ref  # resolves on its own
+    second = store.new_version(first, save)
+    assert store.publish(second, "n").startswith("published ")
+
+
+def test_a_document_save_that_fails_makes_no_version(trigger, project, monkeypatch):
+    vcs = provider.register()()
+    _started(trigger, project)
+    with pytest.raises(RuntimeError, match="not saved"):
+        vcs.new_document_work("shape_author", "elf", lambda path: False)
+    engine = project["engine"]
+    engine.refresh()
+    works = [w for w in engine.children(project["category"].id, "work")]
+    shape = [w for w in works if w.body["dcc"] == "shape_author"]
+    assert all(not engine.index.work_versions(w.id) for w in shape)
+
+
+def test_a_session_kept_elsewhere_is_never_recorded_as_the_version(trigger, project, monkeypatch):
+    # An older Trigger whose Save As was cancelled answered the old session path; Tik
+    # Manager recorded face_Rig_v001.tr as v002 and v003. It now refuses the version.
+    session, _created = _started(trigger, project)
+    first = trigger.host.session_path
+    monkeypatch.setattr(trigger.host, "save_as", lambda path: Path(first))
+    result = session.increment_version("again")
+    assert not result.ok and "did not save" in result.message
+    engine = project["engine"]
+    engine.refresh()
+    (work,) = engine.children(project["category"].id, "work")
+    assert [v.body["number"] for v in engine.index.work_versions(work.id)] == [1]
+
+
+def _same_artist(project):
+    """The provider's engine for the project is the test's: one artist, as in Maya (the
+    publish action opens its own, as the machine's user, otherwise)."""
+    from tik_bridge.trigger3_setup.provider import project_root
+
+    root = project_root(str(project["root"] / "x.tr")) or str(project["root"])
+    provider._ENGINES[root] = project["engine"]
+
+
+def test_tik_publish_with_unsaved_changes_publishes_the_open_version(trigger, project, registry):
+    # Arda's v006: saved over by hand behind Tik Manager's back, then the publish list
+    # edited, then Tik Publish. It saves the session over the open version (decision 0017),
+    # publishes that one and stays on it: no version on top.
+    action = publish.register()()
+    session, created = _started(trigger, project)
+    _same_artist(project)
+    logged = []
+    ctx = types.SimpleNamespace(session=trigger.host.session, log=logged.append)
+    root = Path(project["root"])
+    built = root / "built.mb"
+    built.write_text("trigger's rig")
+    guides = _guides(root / "built.trg", ["spine"])
+    publish_set = fake_trigger.PublishSet(
+        trigger.host.session.file_path,
+        guides,
+        [fake_trigger.Artifact("guides", guides), fake_trigger.Artifact("rig", built)],
+    )
+    opened = trigger.host.session_path
+    Path(opened).write_text(json.dumps({"guides": ["by hand"]}))
+    trigger.host.is_modified = True
+    action.deliver(publish_set, ctx)
+    assert logged == ["Published to Tik Manager: v001"]
+    assert trigger.host.session_path == opened
+    engine = project["engine"]
+    engine.refresh()
+    work_id = created.work_version.parent_id
+    assert [v.body["number"] for v in engine.index.work_versions(work_id)] == [1]
+    (published,) = engine.index.publish_versions(engine.publish_of(work_id).id)
+    assert published.body["work_version_id"] == created.work_version.id
+    assert not engine.scene_changed(created.work_version.id)
+
+
+def test_tik_publish_of_a_published_version_with_changes_publishes_it_again(
+    trigger, project, registry
+):
+    # Its publish holds its own .tr: the changes are saved over v001, which is published
+    # again (decision 0018).
+    action = publish.register()()
+    session, created = _started(trigger, project)
+    _same_artist(project)
+    assert session.publish().ok
+    logged = []
+    ctx = types.SimpleNamespace(session=trigger.host.session, log=logged.append)
+    root = Path(project["root"])
+    built = root / "built.mb"
+    built.write_text("trigger's rig")
+    guides = _guides(root / "built.trg", ["spine"])
+    publish_set = fake_trigger.PublishSet(
+        trigger.host.session.file_path,
+        guides,
+        [fake_trigger.Artifact("guides", guides), fake_trigger.Artifact("rig", built)],
+    )
+    trigger.host.is_modified = True
+    action.deliver(publish_set, ctx)
+    assert logged == ["Published to Tik Manager: v002"]
+    assert trigger.host.session_path.endswith("_v001.tr")
+    engine = project["engine"]
+    engine.refresh()
+    work_id = created.work_version.parent_id
+    newest = engine.index.publish_versions(engine.publish_of(work_id).id)[-1]
+    assert engine.get(newest.body["work_version_id"]).body["number"] == 1
