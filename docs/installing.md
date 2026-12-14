@@ -64,6 +64,10 @@ Good to know:
    found and asks which to add the Tik Manager menu to (Enter for all, `none` for none),
    and puts `tik` in `~/.local/bin`.
 
+Alpha releases ship macOS as a manual install instead, as Tik Manager 4 did:
+`tik-manager5-<version>-osx-arm64.tar.gz` (or `-osx-x64`) with an `install.sh` that works
+as on Linux (see its README.txt and the release's INSTALL.md).
+
 Start **TikManager** from Applications. If the build is not notarized, macOS refuses the
 first start: right-click TikManager in Applications, choose **Open**, then **Open** again
 (or allow it in **System Settings > Privacy & Security**). The same goes for

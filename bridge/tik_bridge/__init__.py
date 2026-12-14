@@ -14,4 +14,4 @@ Layout:
 - ``maya_setup``: Maya module file, userSetup and menu/shelf installer.
 """
 
-__version__ = "5.0.0.dev0"
+__version__ = "5.0.0a1"
