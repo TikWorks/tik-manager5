@@ -742,10 +742,10 @@ def test_tik_publish_publishes_the_data_first(trigger, project, registry):
     engine.refresh()
     body = engine.publish_of(engine.get(parse(work_ref).item).id)
     body_pinned = f"tik:{body.id}?role=weights&v=1"
-    # The published copy names the data pinned; LIVE stays LIVE; a plain path stays.
+    # The published copy is frozen: the data pinned, LIVE pinned too; a plain path stays.
     assert publish_set.document == {
         "body": body_pinned,
-        "face": face_live,
+        "face": face_pinned,
         "model": "plain/model.abc",
     }
     assert publish_set.inputs == [body_pinned, face_pinned]
@@ -756,12 +756,14 @@ def test_tik_publish_publishes_the_data_first(trigger, project, registry):
     expected = [engine.resolve(body.id).id, engine.resolve(parse(face_pinned).item).id]
     assert sorted(rig_version.body["inputs"]) == sorted(expected)
 
-    # Open as Built pins every reference back to what the rig read.
+    # Open as Built pins every reference back to what the rig read (a publish made
+    # before the copy was pinned names LIVE: write one like it).
     tr = root / [e["path"] for e in rig_version.body["elements"] if e["role"] == "source"][0]
     meta = json.loads(tr.read_text())["meta"]  # the inputs the publish read
     assert meta["published_inputs"] == [body_pinned, face_pinned]
     unprotect(tr)  # the package is read-only (protect.py); Windows refuses the write
-    tr.write_text(json.dumps({"guides": [], "document": publish_set.document, "meta": meta}))
+    older = dict(publish_set.document, face=face_live)
+    tr.write_text(json.dumps({"guides": [], "document": older, "meta": meta}))
     vcs.resolve(parse(face)).path.write_bytes(b"face v2")
     face_v2 = vcs.new_data_version(parse(face_live))
     vcs.resolve(parse(face_v2)).path.write_bytes(b"face v2")

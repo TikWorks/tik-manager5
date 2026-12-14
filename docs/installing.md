@@ -403,7 +403,8 @@ Trigger3 works.
   `rig_extras` to the Rig category's extracts to publish it). First it checks every
   reference, then publishes each data stream the
   session names as a work version (one element whose role is its kind; an unchanged one
-  keeps its publish version), so the published session names publish versions only, and
+  keeps its publish version), so the published session names publish versions only, each
+  pinned (a LIVE or PROMOTED field names the version it resolves to at publish time), and
   every version it reads is an input of the rig's publish version. Nothing is built
   twice, and a failed rig publish leaves no rig publish behind (its data publishes stay:
   they are valid publishes).
