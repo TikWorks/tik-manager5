@@ -1,0 +1,103 @@
+name: Release
+
+# Run by hand only (Actions > Release > Run workflow), as Tik Manager 4 releases are.
+# Nothing is released by a push, a merge or a tag.
+#
+#   1. Checks the version in src/tik_manager5/__init__.py and that its tag v<version> does
+#      not exist yet (bump the version in a pull request first).
+#   2. Builds, installs and smoke-tests every package with package.yml (release: true, so the
+#      Windows installer goes to SignPath when SIGNPATH_API_TOKEN is set).
+#   3. Makes a DRAFT GitHub release v<version> on the commit it ran on, with every package,
+#      a .sha256 per file and SHA256SUMS. Publishing the draft creates the tag.
+#
+# "build only" stops after step 2: the packages are this run's "release-files" artifact.
+# See docs/guide/releasing.md.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "draft release: build, sign and make the draft release (main only). build only: no release."
+        type: choice
+        options:
+          - draft release
+          - build only
+        default: draft release
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check the version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Releases come from main
+        if: inputs.mode == 'draft release' && github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::A release runs on main only (this run is on $GITHUB_REF). Use 'build only' to test a branch."
+          exit 1
+      - name: Version and tag
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(python packaging/build.py version)
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          # PEP 440 pre-releases (5.0.0a1, 5.0.0b2, 5.0.0rc1, 5.1.0.dev0) are GitHub pre-releases.
+          if echo "$v" | grep -Eq '(a|b|rc|\.dev)[0-9]+$'; then pre=true; else pre=false; fi
+          echo "prerelease=$pre" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --tags origin "refs/tags/v$v" >/dev/null; then
+            echo "::error::Tag v$v already exists. Bump __version__ in src/tik_manager5/__init__.py in a pull request first."
+            exit 1
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].name' | grep -qx "v$v"; then
+            echo "::error::A release named v$v already exists (maybe a draft). Delete it or bump the version."
+            exit 1
+          fi
+          echo "**Version:** $v (pre-release: $pre) from \`$GITHUB_REF_NAME\` at \`${GITHUB_SHA::7}\`, mode: ${{ inputs.mode }}" >> "$GITHUB_STEP_SUMMARY"
+
+  package:
+    name: Packages
+    needs: check
+    uses: ./.github/workflows/package.yml
+    with:
+      release: ${{ inputs.mode == 'draft release' }}
+    secrets: inherit
+    permissions:
+      contents: read
+      actions: read # SignPath downloads the unsigned installer artifact with the job's token
+
+  draft:
+    name: Draft release
+    needs: [check, package]
+    if: inputs.mode == 'draft release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-files
+          path: release
+      - uses: softprops/action-gh-release@v3
+        with:
+          tag_name: v${{ needs.check.outputs.version }}
+          name: v${{ needs.check.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          files: release/*
+          draft: true
+          prerelease: ${{ needs.check.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true

@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -232,7 +233,17 @@ def test_a_launched_dcc_attaches_on_its_own_and_lets_go_when_closed(opened, qtbo
     local = window.api
     assert window.launch(info["anim_task_id"], dcc="maya") is not None
     try:
-        qtbot.waitUntil(lambda: bool(window.api.dcc), timeout=30000)
+        try:
+            qtbot.waitUntil(lambda: bool(window.api.dcc), timeout=30000)
+        except Exception:
+            # Say where it stopped: the stand-in exited, never served, or the attach failed.
+            folder = Path(processes[0].args[-1])
+            raise AssertionError(
+                f"not attached: stand-in exit code {[p.poll() for p in processes]}, "
+                f"runtime folder {folder} holds "
+                f"{sorted(os.listdir(folder)) if folder.is_dir() else 'nothing (missing)'}, "
+                f"status {window.status_text.text()!r}"
+            ) from None
         window.settle()
         assert window.api is not local and window.api.remote
         # Scene calls wait as long as on a hub opened from the DCC, not a short handshake limit.

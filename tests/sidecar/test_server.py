@@ -34,6 +34,22 @@ def server():
     srv.close()
 
 
+def test_starting_makes_no_dns_lookup(monkeypatch):
+    """A reverse lookup of 127.0.0.1 can stall for 30 s on macOS: the sidecar never makes one."""
+    import socket
+
+    def lookup(*args, **kwargs):
+        raise AssertionError("the sidecar looked up a host name")
+
+    monkeypatch.setattr(socket, "getfqdn", lookup)
+    api = SidecarApi(Principal("arda", "Arda"), host="ws1")
+    srv = SidecarServer(Dispatcher(api)).start()
+    try:
+        assert SidecarClient(srv.port, srv.token, timeout=10).call("engine.hello")
+    finally:
+        srv.close()
+
+
 @pytest.fixture
 def client(server):
     return SidecarClient(server.port, server.token, timeout=10)

@@ -9,12 +9,16 @@ name: Package
 # Downloads happen only here, at build time (the pinned Python and PySide6, Inno Setup).
 # The packages themselves make no network calls.
 #
+# This workflow never publishes anything by itself. It runs on every pull request (build,
+# install and smoke-test each package, unsigned) and is called by release.yml, the manual
+# release workflow, which passes release: true, signs and makes the draft release.
+#
 # Signing runs only when the secrets exist (forks and PRs from forks build unsigned):
 #   Windows: SignPath (free for open source, certificate by SignPath Foundation; TM5-53),
-#            release tags only: secret SIGNPATH_API_TOKEN. The SignPath organization is the
-#            one Tik Manager 4 signs with; in it, project "tik_manager5", signing policy
-#            "release-signing", artifact configuration "zip-pe-signing" (the same names as
-#            TM4's; packaging/windows/signpath-artifact-configuration.xml).
+#            release builds only (release.yml): secret SIGNPATH_API_TOKEN. The SignPath
+#            organization is the one Tik Manager 4 signs with; in it, project "tik_manager5",
+#            signing policy "release-signing", artifact configuration "zip-pe-signing" (the
+#            same names as TM4's; packaging/windows/signpath-artifact-configuration.xml).
 #            Each request waits for a manual approval there (docs/code-signing-policy.md).
 #            Or a certificate of our own: WINDOWS_CERT_PFX (base64 .pfx), WINDOWS_CERT_PASSWORD
 #   macOS:   MACOS_CERT_P12 (base64 .p12), MACOS_CERT_PASSWORD, MACOS_SIGN_IDENTITY
@@ -22,10 +26,19 @@ name: Package
 #            APPLE_TEAM_ID, APPLE_APP_PASSWORD (an app-specific password)
 
 on:
-  workflow_dispatch:
   pull_request:
-  push:
-    tags: ["v*"]
+  workflow_call:
+    inputs:
+      release:
+        description: "A release build: sign through SignPath when its token is set."
+        type: boolean
+        default: false
+
+# A newer push to the same pull request cancels the older build. A release build (called
+# from release.yml) gets a group of its own and is never cancelled.
+concurrency:
+  group: package-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -42,10 +55,10 @@ jobs:
       actions: read # SignPath downloads the unsigned installer artifact with the job's token
     env:
       HAS_WINDOWS_CERT: ${{ secrets.WINDOWS_CERT_PFX != '' }}
-      SIGNPATH: ${{ startsWith(github.ref, 'refs/tags/v') && secrets.SIGNPATH_API_TOKEN != '' }}
+      SIGNPATH: ${{ inputs.release == true && secrets.SIGNPATH_API_TOKEN != '' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -56,12 +69,9 @@ jobs:
           $n = python packaging/build.py version --format numeric
           "TIK_VERSION=$v" >> $env:GITHUB_ENV
           "TIK_VERSION_NUMERIC=$n" >> $env:GITHUB_ENV
-          if ($env:GITHUB_REF -like 'refs/tags/v*' -and $env:GITHUB_REF_NAME -ne "v$v") {
-            throw "tag $env:GITHUB_REF_NAME does not match src/tik_manager5/__init__.py version $v"
-          }
 
       - name: Cache the pinned Python
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: build/python-win-x64.tar.gz
           key: python-win-x64-${{ hashFiles('packaging/python-pins.json') }}
@@ -73,7 +83,7 @@ jobs:
         run: python -m pip wheel . --no-deps -w build/dist
 
       - name: Cache the pinned PySide6
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: build/qt-win-x64
           key: qt-win-x64-${{ hashFiles('packaging/python-pins.json') }}
@@ -130,7 +140,7 @@ jobs:
       - name: Upload the unsigned installer for SignPath
         id: unsigned
         if: env.SIGNPATH == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: unsigned-windows-installer
           path: ${{ env.SETUP_EXE }}
@@ -178,7 +188,7 @@ jobs:
             "**Windows:** unsigned build (no WINDOWS_CERT_PFX secret). SmartScreen shows 'Windows protected your PC': More info > Run anyway." >> $env:GITHUB_STEP_SUMMARY
           }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: tik-manager5-windows-installer
           path: build/installers/
@@ -199,7 +209,7 @@ jobs:
           $hash = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLower()
           "$hash  $($zip.Name)" | Out-File -Encoding ascii "$($zip.FullName).sha256"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: tik-manager5-server-win-x64
           path: build/server/
@@ -272,7 +282,7 @@ jobs:
           if (Test-Path "$env:APPDATA\Blender Foundation\Blender\4.2\scripts\addons\tik_manager5.py") { throw "Blender add-on left behind" }
           "Uninstalled: files, PATH entry and DCC integrations removed." >> $env:GITHUB_STEP_SUMMARY
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: smoke-windows
@@ -283,23 +293,26 @@ jobs:
 
   macos:
     name: macOS dmg (${{ matrix.rid }})
-    runs-on: macos-latest
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          # macos-latest is Apple silicon: the arm64 build is installed and smoke-tested,
-          # the Intel build is built and checked (its Python cannot run here without Rosetta).
+          # The arm64 build is installed and smoke-tested on Apple silicon. The Intel build is
+          # built and checked on an Intel runner, a separate pool: GitHub's Apple silicon
+          # runners are scarce and drop queued jobs "due to capacity constraints".
           - rid: osx-arm64
+            runner: macos-latest
             smoke: true
           - rid: osx-x64
+            runner: macos-15-intel
             smoke: false
     env:
       HAS_MACOS_CERT: ${{ secrets.MACOS_CERT_P12 != '' }}
       HAS_NOTARY: ${{ secrets.APPLE_ID != '' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -307,7 +320,7 @@ jobs:
         run: echo "TIK_VERSION=$(python packaging/build.py version)" >> "$GITHUB_ENV"
 
       - name: Cache the pinned Python
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: build/python-${{ matrix.rid }}.tar.gz
           key: python-${{ matrix.rid }}-${{ hashFiles('packaging/python-pins.json') }}
@@ -319,7 +332,7 @@ jobs:
         run: python -m pip wheel . --no-deps -w build/dist
 
       - name: Cache the pinned PySide6
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: build/qt-${{ matrix.rid }}
           key: qt-${{ matrix.rid }}-${{ hashFiles('packaging/python-pins.json') }}
@@ -392,7 +405,7 @@ jobs:
             echo "**macOS ${{ matrix.rid }}:** unsigned (ad-hoc signature; no MACOS_CERT_P12 secret). First start: right-click Tik Manager > Open, or allow it in System Settings > Privacy & Security." >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: tik-manager5-macos-${{ matrix.rid }}
           path: build/installers/
@@ -408,7 +421,7 @@ jobs:
           APP="$HOME/Applications/TikManager.app"
           python packaging/smoke.py --home "$APP/Contents/Resources/tik" --work build/smoke --transcript build/smoke-macos.txt --summary "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always() && matrix.smoke
         with:
           name: smoke-macos-${{ matrix.rid }}
@@ -419,8 +432,8 @@ jobs:
     name: Linux deb and tarball
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -428,7 +441,7 @@ jobs:
         run: echo "TIK_VERSION=$(python packaging/build.py version)" >> "$GITHUB_ENV"
 
       - name: Cache the pinned Python
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: build/python-linux-x64.tar.gz
           key: python-linux-x64-${{ hashFiles('packaging/python-pins.json') }}
@@ -440,7 +453,7 @@ jobs:
         run: python -m pip wheel . --no-deps -w build/dist
 
       - name: Cache the pinned PySide6
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: build/qt-linux-x64
           key: qt-linux-x64-${{ hashFiles('packaging/python-pins.json') }}
@@ -457,7 +470,7 @@ jobs:
           for f in *.tar.gz *.deb; do sha256sum "$f" > "$f.sha256"; done
           echo "**Linux:** .deb and tar.gz (not signed; check them against their .sha256 files)." >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: tik-manager5-linux-x64
           path: build/installers/
@@ -472,7 +485,7 @@ jobs:
           build/server-stage/bin/tik-gateway serve --help
           cd build/server && sha256sum *.tar.gz > "tik-manager5-server-${TIK_VERSION}-linux-x64.tar.gz.sha256"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: tik-manager5-server-linux-x64
           path: build/server/
@@ -520,29 +533,32 @@ jobs:
           test ! -e "$HOME/.config/blender/4.2/scripts/addons/tik_manager5.py"
           echo "Uninstalled: files and DCC integrations removed." >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: smoke-linux
           path: build/smoke-linux*.txt
           if-no-files-found: ignore
 
-  release:
-    name: Attach to the GitHub release
-    if: startsWith(github.ref, 'refs/tags/v')
+  # Every package in one artifact with one checksum list: what release.yml publishes, and
+  # on a pull request the check that all of them were built.
+  collect:
+    name: Collect the packages
     needs: [windows, macos, linux]
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: tik-manager5-*
           path: release
           merge-multiple: true
       - name: One checksum list for every file
-        run: cd release && sha256sum $(ls | grep -v '\.sha256$') > SHA256SUMS
-      - uses: softprops/action-gh-release@v2
+        run: |
+          cd release
+          sha256sum $(ls | grep -v '\.sha256$') > SHA256SUMS
+          ls -l >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
         with:
-          files: release/*
-          draft: true
+          name: release-files
+          path: release/
+          if-no-files-found: error

@@ -637,7 +637,10 @@ def test_install_sh_writes_absolute_paths_for_a_relative_prefix(tmp_path):
     wrapper = tmp_path / "rel" / "bin" / "tik"
     assert f'exec "{prefix}/bin/tik"' in wrapper.read_text()
     desktop = tmp_path / "home" / ".local/share/applications/tik-manager5-hub.desktop"
-    assert f'Exec="{prefix}/bin/tik-hub"' in desktop.read_text()
+    if sys.platform == "darwin":
+        assert not desktop.exists()  # macOS has no .desktop menu entries
+    else:
+        assert f'Exec="{prefix}/bin/tik-hub"' in desktop.read_text()
     runner = ["sh"] if sys.platform == "win32" else []  # no #! on Windows
     elsewhere = subprocess.run([*runner, str(wrapper), "--version"], cwd=unpacked, env=env)
     assert elsewhere.returncode == 0
@@ -896,13 +899,22 @@ def test_inno_studio_keeps_a_trailing_backslash():
 
 def test_workflow_is_valid_yaml():
     yaml = pytest.importorskip("yaml")
-    for name in ("package.yml", "ci.yml"):
-        data = yaml.safe_load((REPO / ".github" / "workflows" / name).read_text())
+    workflows = REPO / ".github" / "workflows"
+    for name in ("package.yml", "ci.yml", "release.yml"):
+        data = yaml.safe_load((workflows / name).read_text())
         assert data["jobs"], name
-    package = yaml.safe_load((REPO / ".github" / "workflows" / "package.yml").read_text())
-    triggers = package[True]  # YAML 1.1 reads the "on" key as True
-    assert {"workflow_dispatch", "pull_request", "push"} <= set(triggers)
-    assert set(package["jobs"]) == {"windows", "macos", "linux", "release"}
+    # YAML 1.1 reads the "on" key as True.
+    ci = yaml.safe_load((workflows / "ci.yml").read_text())
+    assert set(ci[True]) == {"push", "pull_request"}
+    assert ci[True]["push"]["branches"] == ["main"]
+    package = yaml.safe_load((workflows / "package.yml").read_text())
+    # Builds on every pull request and when release.yml calls it; never releases by itself.
+    assert set(package[True]) == {"pull_request", "workflow_call"}
+    assert set(package["jobs"]) == {"windows", "macos", "linux", "collect"}
+    release = yaml.safe_load((workflows / "release.yml").read_text())
+    assert set(release[True]) == {"workflow_dispatch"}  # manual only, as Tik Manager 4
+    assert release["jobs"]["package"]["uses"] == "./.github/workflows/package.yml"
+    assert release["jobs"]["draft"]["if"] == "inputs.mode == 'draft release'"
 
 
 def test_the_engine_never_imports_the_services():

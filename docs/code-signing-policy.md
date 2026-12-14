@@ -7,8 +7,8 @@ Free code signing for the Windows installer is provided by
 ## What is signed
 
 Only the Windows installer (`TikManager5-<version>-win-x64-setup.exe`) built from this
-repository's source by the **Package** workflow (`.github/workflows/package.yml`) on
-GitHub-hosted runners, for a release tag `v*`. Nothing built on a personal machine is
+repository's source by the **Release** workflow (`.github/workflows/release.yml`, run by
+hand by a maintainer on `main`) on GitHub-hosted runners. Nothing built on a personal machine is
 signed with this certificate. The Python and PySide6 the installer carries are their
 maintainers' own builds, included unmodified.
 

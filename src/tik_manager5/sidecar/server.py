@@ -26,6 +26,7 @@ import json
 import logging
 import secrets
 import socket
+import socketserver
 import sys
 import threading
 import time
@@ -63,6 +64,14 @@ class _HTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
     sidecar: SidecarServer
+
+    def server_bind(self) -> None:
+        # HTTPServer.server_bind names the server with socket.getfqdn(host), a reverse DNS
+        # lookup the sidecar never uses. On macOS it can stall for 30 s or more, so a DCC's
+        # Tik Manager start (and a hub attaching to it) waited that long.
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name, self.server_port = str(host), int(port)
 
     def handle_error(self, request, client_address) -> None:
         # The client gave up on a request (the hub closed, or cancelled a long poll): nothing
