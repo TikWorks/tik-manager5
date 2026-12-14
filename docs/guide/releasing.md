@@ -25,8 +25,8 @@ Trunk-based, with `main` as the only long-lived branch. There is no `dev` branch
 Releases are manual, as Tik Manager 4's are: nothing is released by a merge, a push or a tag.
 
 1. Open a pull request titled "Release 5.0.0b1" that only sets `__version__` in
-   `src/tik_manager5/__init__.py` (label it `skip-changelog`) and merge it. PEP 440 pre-release versions (`a`, `b`, `rc`, `.dev`) become
-   GitHub pre-releases.
+   `src/tik_manager5/__init__.py` (label it `skip-changelog`) and merge it. PEP 440
+   pre-release versions (`a`, `b`, `rc`, `.dev`) become GitHub pre-releases.
 2. On GitHub: **Actions > Release > Run workflow**, branch `main`, mode **draft release**.
    The workflow refuses to run when the tag `v<version>` or a release of that name already
    exists, or when it is not on `main`.
@@ -37,7 +37,9 @@ Releases are manual, as Tik Manager 4's are: nothing is released by a merge, a p
    Windows installer, both macOS dmgs, the Linux `.deb` and tarball, the server packages, a
    `.sha256` per file and `SHA256SUMS`, and GitHub's generated list of merged pull requests.
    Edit the notes and press **Publish release**; publishing creates the tag `v<version>`.
-5. Bump `__version__` on `main` to the next version in a pull request.
+
+Mode **build only** runs step 3 without signing and makes no release: the packages are the
+run's `release-files` artifact. It works on any branch.
 
 ### Versions and release notes
 
@@ -47,9 +49,6 @@ file, so they never conflict with each other. Label each pull request instead: `
 release lists every pull request merged since the last release, grouped by those labels
 (`.github/release.yml`); tidy that text before publishing. The only change that touches the
 version is the small release pull request of step 1.
-
-Mode **build only** runs step 3 without signing and makes no release: the packages are the
-run's `release-files` artifact. It works on any branch.
 
 | Platform | File | Signed by |
 |---|---|---|
