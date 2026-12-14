@@ -1,7 +1,6 @@
 # 0018: Save saves over a published work version whose publish holds its own copy
 
-Status: proposed on 2026-12-14, built locally for Arda's review. Amends decision 0017,
-points 2 and 3.
+Status: accepted on 2026-12-14 by Arda. Amends decision 0017, points 2 and 3.
 
 ## Context
 
@@ -12,6 +11,10 @@ automagically increments a number. This is very wrong."
 
 The rule protected what was published. A publish version is a read-only package of its own
 files, so it does not need the work file when it holds the scene itself.
+
+Asked "When a publish has no Source copy, should Save still protect that work version?",
+Arda chose "Keep protecting it": Save makes a new version only in that case, because the work
+file is the only copy of what was published.
 
 ## Decision
 
