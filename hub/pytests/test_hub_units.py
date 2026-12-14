@@ -757,3 +757,38 @@ def test_work_rows_keep_open_by_short_and_the_rest_in_the_tooltip():
     assert "2 versions" in tip and "created by Mary King" in tip
     assert "Open by Mary King, leo" in tip and tip.endswith("ever published from this work.")
     assert "Published." in work_tip({**work, "publish_id": "p1", "open_by": []})
+
+
+def test_import_publish_takes_the_element_the_dcc_can_when_the_entry_is_not():
+    """Right-click Reference / double-click on a Trigger rig publish in Maya: its entry
+    is the session (.tr), which Maya cannot take, so the rig (.mb) goes in."""
+    from types import SimpleNamespace
+
+    from tik_manager5_hub.actions import DccActions
+
+    asked = []
+    window = SimpleNamespace(
+        api=SimpleNamespace(dcc={"name": "maya"}),
+        settings=SimpleNamespace(ingestors={}),
+        ingestors=[
+            {
+                "name": "source",
+                "roles": ["source"],
+                "extensions": [".ma", ".mb"],
+                "modes": ["import", "reference"],
+            }
+        ],
+        ingest_element=lambda version, element, ingestor, mode: asked.append(
+            (element["role"] if element else None, ingestor, mode)
+        ),
+    )
+    source = {"role": "source", "path": "face_Rig_rig_v003.tr", "entry": True}
+    rig = {"role": "rig", "path": "face_Rig_rig_v003.mb"}
+    extras = {"role": "rig_extras", "path": "rig_extras", "bundled": True, "pieces": {}}
+    version = {"folder": "/p/publish/v003", "elements": [source, extras, rig]}
+    DccActions.import_publish(window, version, reference=True)
+    assert asked == [("rig", None, "reference")]
+    # A Maya scene entry stays the entry.
+    scene = dict(source, path="hero.mb")
+    DccActions.import_publish(window, dict(version, elements=[rig, scene]), reference=False)
+    assert asked[-1] == ("source", None, "import")
