@@ -248,9 +248,15 @@ def pin_to_inputs(document, inputs):
 
 def publish_dependencies(publish_set, provider, notes="", log=None):
     """Trigger's data step over a dict document: check all, publish the work versions,
-    re-point the copy, fill ``inputs``."""
+    pin every reference of the copy, fill ``inputs``."""
     values = [v for v in publish_set.document.values() if is_reference(v)]
     problems = [p for p in (provider.check(parse(v)) for v in values) if p]
+    pins = {}
+    for value in values:
+        if parse(value).policy not in (WORK, PINNED):
+            pins[value] = pins.get(value) or provider.pinned(parse(value))
+            if not pins[value]:
+                problems.append(f"{value}: cannot say which version it resolves to")
     if problems:
         raise ActionExecutionError("nothing was published:\n" + "\n".join(problems))
     published = {}
@@ -260,13 +266,12 @@ def publish_dependencies(publish_set, provider, notes="", log=None):
             publish_set.document[field] = published[value]
             if log:
                 log(f"{field}: published {value} as {published[value]}")
+        elif value in pins:
+            publish_set.document[field] = pins[value]
     inputs = []
     for value in publish_set.document.values():
-        if is_reference(value):
-            ref = parse(value)
-            pinned = value if ref.policy == PINNED else provider.pinned(ref)
-            if pinned and pinned not in inputs:
-                inputs.append(pinned)
+        if is_reference(value) and value not in inputs:
+            inputs.append(value)
     publish_set.inputs = inputs
     return published
 

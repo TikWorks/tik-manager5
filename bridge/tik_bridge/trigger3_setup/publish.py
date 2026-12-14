@@ -13,9 +13,11 @@ the action is the one published: TM4 required it to be the one Trigger's host he
 A published rig depends only on publish versions: before the rig, every work version
 its fields name is published as data (``tik.trigger.actions.publish.data``, through the
 ``tik_manager`` provider's ``check`` and ``publish_data``; an unchanged one keeps its
-publish version), the published copy of the ``.tr`` names those pinned, and every
-version the copy reads is an input of the rig's publish version (the Source element's
-``inputs``), which Open as built pins back. TM5 cannot commit several publishes as one,
+publish version), the published copy of the ``.tr`` names those pinned and every LIVE
+or PROMOTED field pinned to the version it resolves to now, so a publish and its
+dependencies are frozen in time. Every version the copy reads is an input of the rig's
+publish version (the Source element's ``inputs``), which Open as built pins back (for a
+publish made before the copy was pinned). TM5 cannot commit several publishes as one,
 so a rig publish failing after its data was published leaves those data publishes: they
 are valid publishes.
 
