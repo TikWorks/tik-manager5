@@ -293,16 +293,19 @@ jobs:
 
   macos:
     name: macOS dmg (${{ matrix.rid }})
-    runs-on: macos-latest
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          # macos-latest is Apple silicon: the arm64 build is installed and smoke-tested,
-          # the Intel build is built and checked (its Python cannot run here without Rosetta).
+          # The arm64 build is installed and smoke-tested on Apple silicon. The Intel build is
+          # built and checked on an Intel runner, a separate pool: GitHub's Apple silicon
+          # runners are scarce and drop queued jobs "due to capacity constraints".
           - rid: osx-arm64
+            runner: macos-latest
             smoke: true
           - rid: osx-x64
+            runner: macos-15-intel
             smoke: false
     env:
       HAS_MACOS_CERT: ${{ secrets.MACOS_CERT_P12 != '' }}
