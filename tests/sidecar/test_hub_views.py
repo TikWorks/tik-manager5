@@ -373,7 +373,8 @@ def test_projects_index_in_a_local_cache(tmp_path):
 
 def test_a_local_cache_keeps_no_connection_per_request_and_closes_with_its_handle(tmp_path):
     """The server answers each request on a new thread: a thread that ended leaves no open
-    SQLite connection behind, and project.close releases the file handles at once."""
+    SQLite connection behind, and project.close releases the file handles (at once, or as
+    soon as a snapshot being written is done)."""
     import threading
 
     from tik_manager5.sidecar.api import Dispatcher, SidecarApi
@@ -390,7 +391,9 @@ def test_a_local_cache_keeps_no_connection_per_request_and_closes_with_its_handl
         thread.join()
     assert len(cache._conns) <= 2
     rpc.call("project.close", {"handle": handle})
-    assert cache._conns == []
+    # A snapshot still being written (the tree reads above start one) leaves the close to a
+    # background thread that runs once it is done (OpenProject.release): wait for it.
+    _wait_until(lambda: cache._conns == [])
 
 
 def _open_cached_project(tmp_path):
