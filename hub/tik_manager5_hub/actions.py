@@ -2666,24 +2666,35 @@ class DccActions:
 
     def import_publish(self: MainWindow, version: dict[str, Any], reference: bool) -> None:
         """Import or Reference the publish version's entry element, with the ingestor last
-        used for its role when it takes it (else the DCC picks the best match)."""
+        used for its role when it takes it (else the DCC picks the best match). When no
+        ingestor of the DCC takes the entry (a Trigger rig publish's ``.tr`` in Maya), the
+        first element one does take (its ``.mb`` rig) goes in instead."""
         if not version.get("folder") or not self.api.dcc:
             return
-        entry = next((e for e in version.get("elements") or [] if e.get("entry")), None)
+        mode = "reference" if reference else "import"
+
+        def ranked(element: dict[str, Any]) -> list[dict[str, Any]]:
+            return rank_ingestors(
+                self.ingestors or [],
+                str(element.get("role", "")),
+                str(element.get("path", "")),
+                mode,
+                folder=bundle_extensions(element),
+            )
+
+        elements = list(version.get("elements") or [])
+        entry = next((e for e in elements if e.get("entry")), None)
+        if self.ingestors is not None and (entry is None or not ranked(entry)):
+            entry = next(
+                (e for e in elements if e.get("exists", True) is not False and ranked(e)),
+                entry,
+            )
         ingestor = None
         if entry is not None:
             preferred = self.settings.ingestors.get(str(entry.get("role", "")))
-            mode = "reference" if reference else "import"
-            ranked = rank_ingestors(
-                self.ingestors or [],
-                str(entry.get("role", "")),
-                str(entry.get("path", "")),
-                mode,
-                folder=bundle_extensions(entry),
-            )
-            if preferred in [e["name"] for e in ranked]:
+            if preferred in [e["name"] for e in ranked(entry)]:
                 ingestor = preferred
-        self.ingest_element(version, entry, ingestor, "reference" if reference else "import")
+        self.ingest_element(version, entry, ingestor, mode)
 
     def ingest_element(
         self: MainWindow,

@@ -337,7 +337,10 @@ def test_builtin_folder_needs_maya(monkeypatch):
     [
         ("source", "source", "a.ma", "reference", True),
         ("source", "source", "a.MB", "import", True),
-        ("source", "alembic", "a.ma", "import", False),
+        # A Trigger rig (role "rig") is a Maya scene: reference or import it (TM4 did).
+        ("source", "rig", "a.mb", "reference", True),
+        ("source", "rig", "a.mb", "import", True),
+        ("source", "alembic", "a.ma", "import", True),
         ("source", "source", "a.abc", "import", False),
         ("alembic", "alembic", "a.abc", "reference", True),
         ("fbx", "fbx", "a.fbx", "reference", True),

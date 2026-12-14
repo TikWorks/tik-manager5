@@ -344,3 +344,27 @@ def test_publish_open_button_shows_its_own_arrow(attached):
     attached.show_publish_version(WORK, _version())
     opener = attached.findChild(QPushButton, "open_publish")
     assert opener.property("role") == "small-menu" and not opener.icon().isNull()
+
+
+def test_rig_scene_offers_reference_and_import_with_the_scene_ingestor(panel, qtbot):
+    """A Trigger rig publish: its ``rig`` element is a Maya scene, so Maya's source
+    ingestor (written for ``source``) still references or imports it, as in TM4."""
+    panel.dcc = dict(MAYA)
+    panel.ingestors = [
+        {
+            "name": "source",
+            "label": "Ingest Source Scene",
+            "roles": ["source"],
+            "extensions": [".ma", ".mb"],
+            "modes": ["import", "reference"],
+        }
+    ]
+    rig = {"role": "rig", "path": "hero_rig_v003.mb", "abs_path": "/p/publish/v003/rig.mb"}
+    asked = []
+    panel.ingest_requested.connect(lambda *a: asked.append(a[2:4]))
+    panel.show_publish_version(WORK, _version(elements=[rig]))
+    reference = panel.findChild(QPushButton, "reference:rig")
+    assert reference is not None and reference.isEnabled()
+    assert panel.findChild(QPushButton, "import:rig").isEnabled()
+    reference.click()
+    assert asked == [("source", "reference")]

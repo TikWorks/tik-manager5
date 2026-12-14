@@ -319,7 +319,7 @@ def test_a_categorys_publish_is_edited_here(qtbot, opened):
     dialog = _dialog(qtbot, opened, "project/categories")
     page = dialog.pages["project/categories"]
     row = page._row_of("Rig")
-    assert page.table.cellWidget(row, 3).text() == "2 validations · 1 extract"
+    assert page.table.cellWidget(row, 3).text() == "2 validations · 3 extracts"
     editor = page.edit_publish("Rig", exec_dialog=False)
     qtbot.addWidget(editor)
     assert editor.validations.names() == ["forbidden_nodes", "turtle"]
@@ -343,7 +343,7 @@ def test_a_categorys_publish_is_edited_here(qtbot, opened):
     )
     value = editor.value()
     assert value["validations"] == ["forbidden_nodes", "unique_names", "ngons"]
-    assert value["extracts"] == ["source", "alembic"]
+    assert value["extracts"] == ["source", "rig", "rig_extras", "alembic"]
     assert value["label"] == "Rigging" and value["type"] == "asset"
 
     page.publish_edited("Rig", value)
@@ -356,7 +356,7 @@ def test_a_categorys_publish_is_edited_here(qtbot, opened):
     houdini = next(line for line in lines if "Houdini" in line)
     assert houdini == (
         "Rig in Houdini runs 0 validators and produces source (.hip, .hiplc, .hipnc), "
-        "alembic (.abc); not in Houdini: forbidden_nodes, unique_names, ngons."
+        "alembic (.abc); not in Houdini: forbidden_nodes, unique_names, ngons, rig, rig_extras."
     )
 
 

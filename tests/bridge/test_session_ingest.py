@@ -215,6 +215,29 @@ def test_rank_ingestors_role_then_extension_then_any():
     assert [e["name"] for e in rank_ingestors(entries, "preview", "x.jpg")] == ["any"]
 
 
+def test_rank_ingestors_takes_another_roles_file_by_extension():
+    entries = [
+        {
+            "name": "source",
+            "roles": ["source"],
+            "extensions": [".ma", ".mb"],
+            "modes": ["import", "reference"],
+        },
+        {"name": "rig_only", "roles": ["rig"], "modes": ["import"]},
+        {"name": "guides", "roles": ["guides"], "modes": ["import"]},
+    ]
+    ranked = rank_ingestors(entries, "rig", "C:\\pub\\rig\\hero_rig_v003.mb")
+    assert [(e["name"], e["match"]) for e in ranked] == [
+        ("rig_only", "role"),
+        ("source", "extension"),
+    ]
+    assert [e["name"] for e in rank_ingestors(entries, "rig", "x.mb", "reference")] == ["source"]
+    assert [e["name"] for e in rank_ingestors(entries, "rig", "x.abc")] == ["rig_only"]
+    assert [e["name"] for e in rank_ingestors(entries, "rig", "no_suffix")] == ["rig_only"]
+    folder = rank_ingestors(entries, "extras", "pub/extras", folder=[".mb"])
+    assert [(e["name"], e["match"]) for e in folder] == [("source", "extension")]
+
+
 def test_inventory_says_what_the_scene_uses_and_updates_a_reference_in_place(published, handler):
     session, pv = published
     assert session.inventory() == []
