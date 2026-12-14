@@ -3,12 +3,15 @@ Setup script (its structure; it compiles only on Windows, in .github/workflows/p
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import io
 import json
 import os
 import py_compile
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import tarfile
@@ -421,6 +424,43 @@ def test_python_archive_is_named_after_the_pin(tmp_path, monkeypatch):
     new = make.python_archive("linux-x64")
     assert old == tmp_path / "cpython-3.13.1+2026-x86_64.tar.gz"
     assert new == tmp_path / "cpython-3.13.2+2026-x86_64.tar.gz"
+
+
+def test_downloads_accept_any_trusted_certificate_as_the_chain_end(tmp_path, monkeypatch):
+    # Windows may hold a root and a cross-signed copy of it; Python loads them in a random
+    # order, and without this flag OpenSSL refused github.com on some runs and not others.
+    seen = []
+
+    def urlopen(url, timeout, context):
+        seen.append(context)
+        return io.BytesIO(b"python")
+
+    digest = hashlib.sha256(b"python").hexdigest()
+    pin = {"url": "https://example.invalid/python.tar.gz", "sha256": digest}
+    monkeypatch.setattr(build, "pins", lambda: {"targets": {"linux-x64": pin}})
+    monkeypatch.setattr(build.urllib.request, "urlopen", urlopen)
+    out = build.fetch_python("linux-x64", tmp_path / "python.tar.gz")
+    assert out.read_bytes() == b"python"
+    assert [path.name for path in tmp_path.iterdir()] == ["python.tar.gz"]  # no .part left
+    (context,) = seen
+    assert context.verify_flags & 0x80000  # X509_V_FLAG_PARTIAL_CHAIN
+    assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
+
+
+def test_lint_skips_local_scratch_in_dot_folders(tmp_path):
+    # Scripts left in .speed-results failed "make release" at its first step.
+    pytest.importorskip("ruff")
+    shutil.copy2(REPO / "pyproject.toml", tmp_path)
+    for folder in (".scratch", "src"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "messy.py").write_text("import sys\n", encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-m", "ruff", "check", ".", "--no-cache", "--output-format", "concise"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    assert "src" in result.stdout and ".scratch" not in result.stdout, result.stderr
 
 
 def test_linux_tarball(staged, tmp_path):
