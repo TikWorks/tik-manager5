@@ -277,7 +277,8 @@ class Context:
 
 
 class Managed:
-    def __init__(self, kind, ref="", label="", frozen=False, status=""):
+    def __init__(self, kind, ref="", label="", frozen=False, status="", published=False):
+        self.published = published
         self.kind, self.ref, self.label, self.frozen = kind, ref, label, frozen
         self.status = status
 
@@ -380,7 +381,7 @@ def file_status(provider, path, kind=""):
         text = context.label
         if context.version is not None:
             text = f"{text} · v{context.version:03d}"
-        if found is not None and found.frozen:
+        if found is not None and (found.frozen or found.published):
             text = f"{text} · published"
         return FileStatus(text, "latest" if context.is_latest else "older", context.detail)
     if found is not None and found.kind == "publish":

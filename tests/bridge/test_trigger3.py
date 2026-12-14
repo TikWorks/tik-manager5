@@ -436,10 +436,21 @@ def test_provider_save_saves_over_the_work_version_and_re_records_it(trigger, pr
     engine.refresh()
     work_id = created.work_version.parent_id
     assert [v.body["number"] for v in engine.index.work_versions(work_id)] == [1]
-    # Published, it is frozen: Save makes the next version, as in every DCC.
+    # Arda (14 Dec 2026): a Save after a publish made a new version each time. The publish
+    # holds its own .tr, so Save stays on the version and the publish does not change.
     assert session.publish().ok
-    trigger.host.is_modified = True
-    assert vcs.save(trigger.host).endswith("_v002.tr")
+    engine.refresh()
+    (published,) = engine.index.publish_versions(engine.publish_of(work_id).id)
+    source = Path(engine.locate(published.id, "source").path)
+    approved = source.read_bytes()
+    for module in ("leg", "tail"):
+        trigger.host.session.guides.modules.append(module)
+        trigger.host.is_modified = True
+        assert vcs.save(trigger.host) == path
+        assert module in Path(path).read_text()
+    engine.refresh()
+    assert [v.body["number"] for v in engine.index.work_versions(work_id)] == [1]
+    assert source.read_bytes() == approved and not engine.scene_changed(created.work_version.id)
 
     stray = fake_trigger.Host()
     stray.session.file_path = Path(project["root"]).parent / "nowhere_v001.tr"
@@ -514,9 +525,9 @@ def test_provider_references(trigger, project, monkeypatch):
     with pytest.raises(LookupError, match="no work version v009"):
         vcs.resolve(parse(f"tik:{work.id}?wv=9"))
 
-    # Capture over the published work version: it is frozen, so the publish is refused.
+    # Captured over the published work version: allowed, its publish is a copy.
     vcs.resolve(parse(ref)).path.write_bytes(b"weights v2")
-    assert "changed after it was saved, and it is published" in vcs.check(parse(ref))
+    assert vcs.check(parse(ref)) == ""
     made = vcs.new_data_version(parse(pinned))  # Create a work version of the publish
     assert made == f"tik:{work.id}?role=weights&wv=2"
     assert vcs.resolve(parse(made)).path.read_bytes() == b"weights v1"  # what was published
@@ -764,12 +775,28 @@ def test_tik_publish_publishes_the_data_first(trigger, project, registry):
     assert as_built.label == "Open as Built"
 
 
-def test_tik_publish_stops_before_publishing_anything(trigger, project):
+def test_a_published_stream_saved_over_is_published_again_not_reused(trigger, project):
+    vcs = provider.register()()
+    parse = fake_trigger.parse
+    _same_artist(project)
+    _session, _created, work_ref = _stream(trigger, project, vcs)
+    first = vcs.publish_data(parse(work_ref), "first")
+    vcs.resolve(parse(work_ref)).path.write_bytes(b"second")
+    engine = project["engine"]
+    _work, version = vcs._work_version(engine, parse(work_ref))
+    engine.save(version.id, provider._Recorded())  # recorded, not published yet
+    second = vcs.publish_data(parse(work_ref), "second")
+    assert second != first and vcs.resolve(parse(second)).path.read_bytes() == b"second"
+    assert vcs.publish_data(parse(work_ref), "unchanged") == second
+
+
+def test_tik_publish_stops_before_publishing_anything(trigger, project, monkeypatch):
     vcs = provider.register()()
     parse = fake_trigger.parse
     session, created, work_ref = _stream(trigger, project, vcs)
     vcs.publish_data(parse(work_ref), "first")
     vcs.resolve(parse(work_ref)).path.write_bytes(b"changed after the publish")
+    monkeypatch.setattr(type(project["engine"]), "is_frozen", lambda *_args: True)
     publish_set = fake_trigger.PublishSet(
         trigger.host.session.file_path, None, [], document={"body": work_ref}
     )
@@ -967,7 +994,8 @@ def test_the_provider_says_what_a_file_is(trigger, project):
     found = vcs.manages(str(published))
     assert (found.kind, found.ref, found.frozen) == ("publish", pinned, True)
     assert found.status == "Tik Manager publish: anim_Animation_body v001, read-only"
-    assert vcs.manages(str(path)).frozen  # its work version is published now
+    found = vcs.manages(str(path))  # published now, and still saved over
+    assert found.published and not found.frozen
     assert vcs.manages(str(path)).status.endswith(", published")
     # the kind a designer reads it as goes into the reference
     assert vcs.manages(str(path), "face_scheme").ref.startswith(f"tik:{parse(ref).item}?role=face")
@@ -1021,7 +1049,7 @@ def test_shape_author_keeps_its_working_file_and_pack_in_tik_manager(trigger, pr
     assert second != first and store.manages(second) == "work"
     assert Path(second).read_text() == "#usda 1.0"
     assert store.publish(second, "first").startswith("published ")
-    assert store.manages(second) == "frozen"
+    assert store.manages(second) == "work"  # published, and still saved over
     assert store.manages(str(project["root"] / "by_hand.usda")) == "project"
 
     # Publish: one publish of a version, the working file and its pack together.
@@ -1031,7 +1059,7 @@ def test_shape_author_keeps_its_working_file_and_pack_in_tik_manager(trigger, pr
     Path(pack).write_text("#usda 1.0 pack")
     said = store.publish_pack(third, pack, "with the pack")
     assert said.startswith("published ") and "with its pack" in said
-    assert store.manages(third) == "frozen" and not Path(pack).parent.exists()
+    assert store.manages(third) == "work" and not Path(pack).parent.exists()
     engine.refresh()
     newest = max(
         engine.index.publish_versions(engine.publish_of(work.id).id),
@@ -1400,11 +1428,11 @@ def test_tik_publish_with_unsaved_changes_publishes_the_open_version(trigger, pr
     assert not engine.scene_changed(created.work_version.id)
 
 
-def test_tik_publish_of_a_published_version_with_changes_publishes_the_next(
+def test_tik_publish_of_a_published_version_with_changes_publishes_it_again(
     trigger, project, registry
 ):
-    # A published version is frozen: the changes become the next version, the publish
-    # comes from it and the session moves there (it is that file now).
+    # Its publish holds its own .tr: the changes are saved over v001, which is published
+    # again (decision 0018).
     action = publish.register()()
     session, created = _started(trigger, project)
     _same_artist(project)
@@ -1423,9 +1451,9 @@ def test_tik_publish_of_a_published_version_with_changes_publishes_the_next(
     trigger.host.is_modified = True
     action.deliver(publish_set, ctx)
     assert logged == ["Published to Tik Manager: v002"]
-    assert trigger.host.session_path.endswith("_v002.tr")
+    assert trigger.host.session_path.endswith("_v001.tr")
     engine = project["engine"]
     engine.refresh()
     work_id = created.work_version.parent_id
     newest = engine.index.publish_versions(engine.publish_of(work_id).id)[-1]
-    assert engine.get(newest.body["work_version_id"]).body["number"] == 2
+    assert engine.get(newest.body["work_version_id"]).body["number"] == 1

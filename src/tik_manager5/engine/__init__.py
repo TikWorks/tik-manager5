@@ -1099,9 +1099,10 @@ class Engine:
             _log.debug("could not queue the send of %s: %s", record.id, exc)
 
     def save(self, work_version_id: str, handler: SceneHandler) -> Record:
-        """Save over a work version (its author's, unpublished). The new scene hash goes in
-        a ``scene_sha256`` annotation, so the work version stays sealed (TM5-106). Pre hooks
-        may veto the save; post hooks get the work version (TM5-170)."""
+        """Save over a work version (its author's, published or not: decision 0018). The
+        new scene hash goes in a ``scene_sha256`` annotation, so the work version stays
+        sealed (TM5-106). Pre hooks may veto the save; post hooks get the work version
+        (TM5-170)."""
         from tik_manager5.engine.publishing import current_scene_sha256
 
         self._pre_hooks("work_version", "save", work_version_id)
@@ -1388,11 +1389,11 @@ class Engine:
 
     def item_at(self, abs_path: str | os.PathLike[str]) -> dict[str, Any] | None:
         """What Tik Manager item the file ``abs_path`` belongs to: ``{kind, id, work_id,
-        publish_id, number, frozen}``, ``kind`` ``work_version`` (its scene, or a file inside
-        a work version saved as a folder) or ``publish_version`` (one of its elements, or a
-        file inside one); ``{kind: "project"}`` for any other path inside the project; None
-        outside it. For a tool that writes files by its own naming (an increment, a Save
-        As), so it never leaves a file beside a work or inside a publish."""
+        publish_id, number, frozen, published}``, ``kind`` ``work_version`` (its scene, or a
+        file inside a work version saved as a folder) or ``publish_version`` (one of its
+        elements, or a file inside one); ``{kind: "project"}`` for any other path inside the
+        project; None outside it. For a tool that writes files by its own naming (an
+        increment, a Save As), so it never leaves a file beside a work or inside a publish."""
         rel = self.work_versions.rel_for_path(abs_path)
         if rel is None:
             return None
@@ -1410,6 +1411,7 @@ class Engine:
                     "publish_id": None,
                     "number": opened.number,
                     "frozen": self.is_frozen(opened.work_version_id),
+                    "published": self.is_published(opened.work_version_id),
                 }
         from tik_manager5.engine.publishing import inputs_from_paths
 
@@ -1424,6 +1426,7 @@ class Engine:
                 "publish_id": publish.id,
                 "number": int(version.body.get("number", 0)),
                 "frozen": True,
+                "published": True,
             }
         return {"kind": "project"}
 
@@ -1435,8 +1438,17 @@ class Engine:
             return RootMap()
 
     def is_frozen(self, work_version_id: str) -> bool:
-        """True once the work version was published: ``save`` over it is refused."""
+        """True once a publish depends on the work version's file (it holds no copy of the
+        scene): ``save`` over it is refused (decision 0018)."""
         return self.work_versions.is_frozen(work_version_id, self.principal)
+
+    def is_published(self, work_version_id: str) -> bool:
+        """True when the work version, as it was last saved, is published."""
+        return self.work_versions.is_published(work_version_id, self.principal)
+
+    def publishes_as_saved(self, work_version_id: str) -> list[Record]:
+        """The publish versions made from the work version as it was last saved."""
+        return self.work_versions.publishes_as_saved(work_version_id, self.principal)
 
     def latest_work_version(self, work_id: str, *, reachable: bool = False) -> Record | None:
         """The newest work version; with ``reachable`` the newest this machine can open

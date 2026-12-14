@@ -103,9 +103,20 @@ def test_panel_smoke(session, project, handler):
     assert panel.buttons["save"].isEnabled()
     assert panel.notes_text() == ""
 
-    # Publish, then Save: the panel says Save became Increment Version.
+    # Publish, then Save: saved over the same version (decision 0018).
     panel.buttons["publish"].click()
     assert panel.last_result.ok, panel.last_result.message
+    handler.modified = True
+    panel.buttons["save"].click()
+    assert panel.last_result.ok and not panel.last_result.fell_back
+    assert panel.context_label.text() == "anim / Animation / v001, yours"
+
+    # Published with no copy of the scene: the panel says Save became Increment Version.
+    def extract(folder):
+        (folder / "mesh.abc").write_bytes(b"mesh")
+        return [("model", folder / "mesh.abc")]
+
+    project["engine"].publish(panel.last_result.work_version.id, extract, "model")
     handler.modified = True
     panel.buttons["save"].click()
     assert panel.last_result.fell_back

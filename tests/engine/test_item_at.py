@@ -21,7 +21,8 @@ def test_a_file_is_a_work_version_a_publish_or_only_in_the_project(engine, shot,
     )
     assert found["frozen"] is False
     published = engine.publish_snapshot(version.id, "first", role="weights")
-    assert engine.item_at(inside)["frozen"] is True  # its work version, now published
+    found = engine.item_at(inside)  # published, and the publish holds its own copy
+    assert found["published"] is True and found["frozen"] is False
     element = engine.project_root / published.body["elements"][0]["path"]
     target = element / "body.trw" if element.is_dir() else element
     found = engine.item_at(target)

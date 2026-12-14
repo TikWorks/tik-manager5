@@ -126,10 +126,29 @@ def test_increment_version_with_notes_keeps_format(session, project, handler):
     assert session.context().number == 2
 
 
-def test_save_on_published_work_version_becomes_increment_version(session, project, handler):
+def test_save_on_a_published_work_version_saves_over_it(session, project, handler):
+    # Arda (14 Dec 2026): a Save after a publish made a new version every time. The
+    # publish holds its own source, so Save stays on the version (decision 0018).
     start(session, project)
-    published = session.publish("first publish")
-    assert published.ok, published.message
+    assert session.publish("first publish").ok
+    assert session.context().label.endswith("v001, yours, published")
+    for _round in range(2):
+        handler.modified = True
+        result = session.save("tweak")
+        assert result.ok and not result.fell_back, result.message
+        assert session.context().number == 1
+    assert session.context().label.endswith("v001, yours")  # changed since the publish
+
+
+def test_save_over_the_only_copy_of_a_publish_becomes_increment_version(session, project, handler):
+    start(session, project)
+    engine = project["engine"]
+
+    def extract(folder):
+        (folder / "mesh.abc").write_bytes(b"mesh")
+        return [("model", folder / "mesh.abc")]
+
+    engine.publish(session.context().work_version_id, extract, "model")
     assert session.context().frozen
     assert session.context().label.endswith("v001, yours, published")
 
@@ -207,21 +226,21 @@ def test_publish_saves_unsaved_changes_over_the_work_version_it_publishes(
     assert body["work_version_sha256"] == recorded_scene_sha256(engine.ctx, engine.get(first.id))
 
 
-def test_publish_with_unsaved_changes_on_a_published_version_seals_a_new_one(
+def test_publish_with_unsaved_changes_on_a_published_version_publishes_it_again(
     session, project, handler
 ):
-    # A published work version is frozen: its unsaved changes go in the next version.
+    # Its publish holds its own source: saved over, and published again (decision 0018).
     start(session, project)
     assert session.publish().ok
     handler.modified = True
     result = session.publish("lighting fixes")
     assert result.ok, result.message
     assert result.details == [
-        "The scene had unsaved changes; saved the scene as v002 to publish from."
+        "The scene had unsaved changes; saved the scene over v001 to publish from."
     ]
     sealed = session.context()
-    assert sealed.number == 2
-    assert project["engine"].get(sealed.work_version_id).body["notes"] == "lighting fixes"
+    assert sealed.number == 1 and sealed.published
+    assert result.publish_version.body["number"] == 2
     assert result.publish_version.body["work_version_id"] == sealed.work_version_id
 
 

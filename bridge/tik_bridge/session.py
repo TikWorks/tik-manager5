@@ -470,6 +470,8 @@ class SessionContext:
     latest_number: Optional[int] = None
     latest_id: Optional[str] = None
     latest_author: str = ""
+    #: What was last saved is published (``frozen``: and it may not be saved over).
+    published: bool = False
 
     @property
     def is_latest(self) -> bool:
@@ -490,7 +492,7 @@ class SessionContext:
         task = self.path[-1] if self.path else ""
         who = "yours" if self.mine else "by %s" % self.author
         text = "%s / %s / v%03d, %s" % (task, self.category, self.number, who)
-        if self.frozen:
+        if self.published:
             text += ", published"
         if not self.is_latest:
             text += ", " + self.latest_text
@@ -696,6 +698,7 @@ class Session:
             author=author,
             mine=_is_me(self.engine.principal, author),
             frozen=self.engine.is_frozen(work_version.id),
+            published=self.engine.is_published(work_version.id),
             path=subprojects + [index.label(task.id)],
             category=index.label(category.id),
             work_name=index.label(work.id),

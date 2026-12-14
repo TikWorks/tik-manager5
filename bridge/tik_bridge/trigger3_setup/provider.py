@@ -757,12 +757,14 @@ def provider_class():
                     status=f"Tik Manager publish: {label} v{number:03d}, read-only",
                 )
             frozen = bool(found["frozen"])
-            said = ", published" if frozen else ""
+            published = bool(found.get("published"))
+            said = ", published" if published else ""
             return Managed(
                 WORK,
                 reference(found["work_id"], role, wv=number, **tag),
                 label,
                 frozen=frozen,
+                published=published,
                 status=f"Tik Manager work: {label} v{number:03d}{said}",
             )
 
@@ -888,8 +890,9 @@ def provider_class():
         # -- publishing data -----------------------------------------------------------
 
         def check(self, ref) -> str:
-            """A work version whose file changed after it was frozen (published, or
-            someone else's) cannot be published: its record says otherwise."""
+            """A work version whose file changed and that may not change (someone else's,
+            or the only copy of what was published) cannot be published: its record says
+            otherwise."""
             if ref.work_version is None:
                 return ""
             engine = self._engine(ref)
@@ -898,8 +901,8 @@ def provider_class():
                 return engine.locate(version.id).reason
             if not engine.scene_changed(version.id):
                 return ""
-            if engine.index.publish_versions_of_work_version(version.id):
-                why = "it is published"
+            if engine.is_frozen(version.id):
+                why = "its publish holds no copy of it"
             elif not engine.principal.is_me(version.body.get("author")):
                 why = "it is %s's" % version.body.get("author")
             else:
@@ -918,7 +921,7 @@ def provider_class():
             _work, version = self._work_version(engine, ref)
             role = ref.role or SNAPSHOT_ROLE
             changed = engine.scene_changed(version.id)
-            done = engine.index.publish_versions_of_work_version(version.id)
+            done = engine.publishes_as_saved(version.id)
             if done and not changed and not again:
                 newest = max(done, key=_number)
                 return reference(newest.parent_id, ref.role, v=_number(newest), **_tag(ref))

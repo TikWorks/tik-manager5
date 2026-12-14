@@ -3,6 +3,9 @@
 Status: accepted on 2026-12-13. Arda decided it after a Trigger publish made a work version
 nobody asked for. Amends decision 0012, point 5.
 
+*Points 2 and 3 amended on 2026-12-14 by decision 0018: a published work version is saved over too,
+unless its publish holds no copy of the scene.*
+
 ## Context
 
 Decision 0012, point 5, said a scene with unsaved changes is versioned up before it is

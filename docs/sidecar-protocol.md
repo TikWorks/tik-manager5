@@ -1228,7 +1228,7 @@ WorkVersionDetail = {
   thumbnail_path: string | null,  // absolute path, only when the image file exists
                                   // (with check_files: false, whenever one was recorded)
   status: string | null, deleted: boolean,
-  published: boolean,             // a publish version was made from it (it is frozen)
+  published: boolean,             // a publish version was made from it
   inputs: Input[],                // what it stands for now (TM5-175): {id, number,
                                   // publish_id, publish_label, sources, in_scene}; see
                                   // publish_versions.tracked_inputs
@@ -2478,7 +2478,7 @@ extracts and publishes the open work version. The publish comes only from a seal
 version (TM5-106): unsaved changes, a scene file saved over outside Tik Manager, or a
 scene check's fix are first saved over the open work version, which the engine re-records
 (decision 0017), and `details` says so. Only when that work version may not change
-(published, someone else's, on another machine) are they saved as a new work version with
+(its publish holds no copy of it, someone else's, on another machine; decision 0018) are they saved as a new work version with
 the publish's notes; the publish version then points at that one. `ignore` names the failed checks the
 artist chose to ignore, each with the reason; an ignore without a reason refuses the
 publish. Every check's result, ignored ones with their reason, is recorded on the

@@ -159,8 +159,9 @@ def _context(inv: Inventory, store, project_root: Path) -> EngineContext:
 def _check_work_versions(
     inv: Inventory, ctx: EngineContext, problems: list[str], notes: list[str]
 ) -> None:
-    """A published work version must still be what its publish versions recorded (TM5-106);
-    an unpublished one that changed since its save is only a note."""
+    """A published work version must still be what its publish versions recorded (TM5-106),
+    or what Tik Manager's own Save over it recorded since (decision 0018); an unpublished
+    one that changed since its save is only a note."""
     published: dict[str, set[str]] = {}
     for record in inv.records.values():
         if record.kind == "publish_version" and record.body.get("work_version_sha256"):
@@ -178,7 +179,7 @@ def _check_work_versions(
             if recorded:
                 problems.append(f"{_name(inv, record.id)}: its file is missing")
             continue
-        if recorded and current not in recorded:
+        if recorded and current not in recorded and current != sealed:
             problems.append(
                 f"{_name(inv, record.id)}: changed after it was published"
                 + _changed_files(ctx, record)

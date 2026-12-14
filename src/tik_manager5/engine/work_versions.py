@@ -56,6 +56,21 @@ LOG = logging.getLogger(__name__)
 DEFAULT_THUMBNAIL_SIZE = (220, 124)
 
 
+def holds_scene(published: Record) -> bool:
+    """Whether a publish version holds its own copy of the scene it was made from: a
+    ``source`` element, a snapshot (the work version's file as it was), or an element that
+    is that file byte for byte. Saving over the work version then loses nothing that was
+    published (decision 0018)."""
+    body = published.body
+    if body.get("snapshot"):
+        return True
+    sha = body.get("work_version_sha256")
+    return any(
+        element.get("role") == "source" or (sha and element.get("sha256") == sha)
+        for element in body.get("elements") or ()
+    )
+
+
 def latest_pointer(work_id: str) -> str:
     return f"latest/{work_id}"
 
@@ -289,8 +304,9 @@ class WorkVersions:
     def save(self, work_version_id: str, principal: Principal, handler: SceneHandler) -> Record:
         """Overwrite the scene of an existing work version. Never creates one.
 
-        Allowed only for the work version's author and only while no publish
-        version references it. Otherwise raises ``IncrementVersionRequired``.
+        Allowed only for the work version's author, and only while no publish version
+        depends on its file (:meth:`is_frozen`, decision 0018). Otherwise raises
+        ``IncrementVersionRequired``.
         """
         self.ctx.authorize(principal, "save", work_version_id)
         work_version = self.ctx.get(work_version_id, "work_version")
@@ -301,11 +317,11 @@ class WorkVersions:
             raise IncrementVersionRequired(
                 f"v{number:03d} was saved by {author}; increment the version to keep your changes"
             )
-        published = self.ctx.index.publish_versions_of_work_version(work_version_id)
-        if published:
+        if self._depending_publishes(work_version_id):
             raise IncrementVersionRequired(
-                f"v{number:03d} is published ({len(published)} publish version(s) reference it) "
-                "and is frozen; increment the version to keep your changes"
+                f"v{number:03d} is published without a copy of its scene (no Source), so its "
+                "file is the only record of what was published; increment the version to "
+                "keep your changes"
             )
         if work_version.body.get("storage") == "local":
             path = self.ctx.file_path(work_version)
@@ -335,10 +351,39 @@ class WorkVersions:
         return bool(recorded) and current_scene_sha256(self.ctx, work_version) != recorded
 
     def is_frozen(self, work_version_id: str, principal: Principal | None = None) -> bool:
-        """True once any publish version (deleted ones too) was made from the work version."""
+        """True once a publish version (deleted ones too) depends on the work version's
+        file: it was made from it and holds no copy of the scene (decision 0018). Such a
+        work version never changes; any other one is saved over."""
         if principal is not None:
             self.ctx.authorize(principal, "read", work_version_id)
-        return bool(self.ctx.index.publish_versions_of_work_version(work_version_id))
+        return bool(self._depending_publishes(work_version_id))
+
+    def is_published(self, work_version_id: str, principal: Principal | None = None) -> bool:
+        """True when the work version as it was last saved is published: False again once
+        it was saved over with changes."""
+        return bool(self.publishes_as_saved(work_version_id, principal))
+
+    def publishes_as_saved(
+        self, work_version_id: str, principal: Principal | None = None
+    ) -> list[Record]:
+        """The publish versions made from the work version as it was last saved."""
+        from tik_manager5.engine.publishing import recorded_scene_sha256
+
+        if principal is not None:
+            self.ctx.authorize(principal, "read", work_version_id)
+        recorded = recorded_scene_sha256(self.ctx, self.ctx.get(work_version_id, "work_version"))
+        return [
+            published
+            for published in self.ctx.index.publish_versions_of_work_version(work_version_id)
+            if not recorded or published.body.get("work_version_sha256") in (None, "", recorded)
+        ]
+
+    def _depending_publishes(self, work_version_id: str) -> list[Record]:
+        return [
+            published
+            for published in self.ctx.index.publish_versions_of_work_version(work_version_id)
+            if not holds_scene(published)
+        ]
 
     def open_work_version(self, work_version_id: str, principal: Principal) -> OpenContext:
         """Where the scene is. Claims nothing; the DCC opens the file itself."""
