@@ -16,5 +16,8 @@ agree that your change is released under the same license.
    ```
 
 5. Keep a pull request to one change and say how you tested it (and in which DCC, if any).
+6. Branch from `main` and target `main`: it is the only long-lived branch (trunk-based, no
+   `dev`). CI and the installer builds run on every pull request and must be green before
+   it merges. Releases are cut by hand from `main` ([releasing](docs/guide/releasing.md)).
 
 Use universal placeholder names in examples and tests (John Smith, Jane Doe).

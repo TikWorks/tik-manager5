@@ -64,6 +64,15 @@ def split_aliases(value: object) -> list[str]:
     return out
 
 
+def _realpath(path: str | os.PathLike[str]) -> str:
+    """``os.path.realpath`` that never raises. On Windows, Python 3.9's raises for a network
+    path it cannot reach (WinError 53, fixed in 3.10); such a path has no links to resolve."""
+    try:
+        return os.path.realpath(path)
+    except OSError:
+        return os.fspath(path)
+
+
 class RootMap:
     """Every alias of the root, per OS; ``local`` is the one this machine uses."""
 
@@ -133,7 +142,7 @@ class RootMap:
         """``path`` relative to ``project_root`` (POSIX), wherever either is mounted:
         directly, after resolving links, or through the aliases. None when outside."""
         candidates = [(norm(path), norm(project_root))]
-        real = (norm(os.path.realpath(path)), norm(os.path.realpath(project_root)))
+        real = (norm(_realpath(path)), norm(_realpath(project_root)))
         if real not in candidates:
             candidates.append(real)
         for candidate, root in list(candidates):

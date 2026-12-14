@@ -1,20 +1,45 @@
 # Releasing and signing
 
-How a Tik Manager 5 release is built, signed and published, and the one-time setup each
-signing service needs. Release builds come only from the **Package** workflow
-(`.github/workflows/package.yml`) on GitHub-hosted runners, never from a personal machine.
+How Tik Manager 5 is branched, tested, built, signed and published, and the one-time setup
+each signing service needs. Release builds come only from GitHub Actions on GitHub-hosted
+runners, never from a personal machine.
+
+## Branches
+
+Trunk-based, with `main` as the only long-lived branch. There is no `dev` branch.
+
+- Every change is a short-lived branch and a pull request into `main`.
+- **CI** (`.github/workflows/ci.yml`) runs on every pull request and every push to `main`:
+  ruff and pytest on Windows, macOS and Linux for Python 3.9, 3.10, 3.11 and 3.13, the
+  Python 3.9 compile of the engine and the DCC bridge, and the hub tests on all three.
+- **Package** (`.github/workflows/package.yml`) runs on every pull request too: it builds the
+  Windows installer, both macOS dmgs and the Linux `.deb` and tarball, installs each one on
+  a clean runner and smoke-tests it, unsigned. Its artifacts are handy test builds.
+- Merge only when both are green. `main` must always be releasable.
+- A release is a commit on `main`, chosen by running the Release workflow on it. A fix for an
+  old release goes to `main` and ships in the next one.
 
 ## Cutting a release
 
-1. Set `__version__` in `src/tik_manager5/__init__.py` (for example `5.0.0b1`) and merge it.
-2. Tag that commit `v<version>` (for example `v5.0.0b1`) and push the tag. The workflow
-   refuses a tag that does not match `__version__`.
-3. The workflow builds and smoke-tests every package. For the Windows installer it sends a
-   signing request to SignPath and waits (up to three hours) for a maintainer to approve it
-   there.
-4. It attaches everything to a **draft** release: the Windows installer, both macOS dmgs,
-   the Linux `.deb` and tarball, the server packages, a `.sha256` per file and `SHA256SUMS`.
-   Write the release notes and publish it.
+Releases are manual, as Tik Manager 4's are: nothing is released by a merge, a push or a tag.
+
+1. In a pull request, set `__version__` in `src/tik_manager5/__init__.py` (for example
+   `5.0.0b1`) and merge it. PEP 440 pre-release versions (`a`, `b`, `rc`, `.dev`) become
+   GitHub pre-releases.
+2. On GitHub: **Actions > Release > Run workflow**, branch `main`, mode **draft release**.
+   The workflow refuses to run when the tag `v<version>` or a release of that name already
+   exists, or when it is not on `main`.
+3. It builds and smoke-tests every package (the Package workflow, called with
+   `release: true`). When `SIGNPATH_API_TOKEN` is set, the Windows installer goes to SignPath
+   and the run waits (up to three hours) for a maintainer to approve it there.
+4. It makes a **draft** release `v<version>` on that commit with everything attached: the
+   Windows installer, both macOS dmgs, the Linux `.deb` and tarball, the server packages, a
+   `.sha256` per file and `SHA256SUMS`, and GitHub's generated list of merged pull requests.
+   Edit the notes and press **Publish release**; publishing creates the tag `v<version>`.
+5. Bump `__version__` on `main` to the next version in a pull request.
+
+Mode **build only** runs steps 3 without signing and makes no release: the packages are the
+run's `release-files` artifact. It works on any branch.
 
 | Platform | File | Signed by |
 |---|---|---|
@@ -36,7 +61,8 @@ authentication for every team member, a "Code signing policy" on the home page
 signing request. So the Tik Manager 5 project can only be added once the repository is
 public and has one (unsigned) release.
 
-1. **Make the repository public and publish one release** built by the workflow.
+1. **Publish one release** built by the Release workflow (the repository is public since
+   2026-12-14).
 2. **Ask SignPath Foundation to add the project** to the existing organization (through the
    SignPath Foundation contact or support, naming the TM4 organization). What to tell them:
    - Project: Tik Manager 5, https://github.com/TikWorks/tik-manager5, the successor of
@@ -44,7 +70,8 @@ public and has one (unsigned) release.
    - License: LGPL-3.0-or-later for all of it; the bundled Python is PSF, PySide6/Qt
      LGPL-3.0, both unmodified upstream builds.
    - What is signed: the Inno Setup installer `TikManager5-<version>-win-x64-setup.exe`,
-     built by GitHub Actions on GitHub-hosted runners (`.github/workflows/package.yml`).
+     built by GitHub Actions on GitHub-hosted runners (`.github/workflows/release.yml`, which
+     runs `.github/workflows/package.yml`).
    - Team: Arda Kutlu (author, reviewer, approver). MFA on GitHub and SignPath.
    - Code signing policy: https://github.com/TikWorks/tik-manager5/blob/main/docs/code-signing-policy.md
    - Privacy: https://github.com/TikWorks/tik-manager5/blob/main/docs/privacy.md (no

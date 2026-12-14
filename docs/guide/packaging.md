@@ -101,6 +101,7 @@ checkout `tik dcc install` records the `.venv` Python.
 ## In CI
 
 `.github/workflows/package.yml` runs the same `packaging/build.py` steps on GitHub's
-Windows, macOS and Linux runners, installs each package, smoke-tests it and attaches the
-files to a draft release on a `v*` tag. It also signs and notarizes when the repository has
-the signing secrets ([Installing](../installing.md), "For developers").
+Windows, macOS and Linux runners on every pull request, installs each package and
+smoke-tests it. The manual Release workflow (`.github/workflows/release.yml`) runs it again,
+signs and notarizes when the repository has the signing secrets, and attaches the files to a
+draft release ([Releasing](releasing.md); [Installing](../installing.md), "For developers").
