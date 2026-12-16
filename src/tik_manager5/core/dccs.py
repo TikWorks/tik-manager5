@@ -19,8 +19,8 @@ import os
 from dataclasses import dataclass
 
 LOG = logging.getLogger(__name__)
-#: Folders of tool files (``*.tiktool.json``): tools outside Tik Manager that declare themselves (see
-#: :func:`load_tools`), separated as ``PATH`` is.
+#: Folders of tool files (``*.tiktool.json``): tools outside Tik Manager that declare
+#: themselves (see :func:`load_tools`), separated as ``PATH`` is.
 TOOL_PATH = "TIK_TOOL_PATH"
 TOOL_SUFFIX = ".tiktool.json"
 
@@ -222,8 +222,11 @@ def load_tools(path: str | None = None) -> list:
             try:
                 with open(file_path, encoding="utf-8") as handle:
                     data = json.load(handle)
-                spec = DccSpec(str(data["id"]), str(data.get("name") or data["id"]),
-                               tuple(str(ext) for ext in data.get("extensions") or ()))
+                spec = DccSpec(
+                    str(data["id"]),
+                    str(data.get("name") or data["id"]),
+                    tuple(str(ext) for ext in data.get("extensions") or ()),
+                )
             except (OSError, ValueError, KeyError, TypeError) as error:
                 LOG.warning("tool file %s cannot be read: %s", file_path, error)
                 continue

@@ -1,4 +1,5 @@
-"""Tools outside Tik Manager declare themselves (``dccs.load_tools``), so Tik Manager names no tool it does not ship."""
+"""Tools outside Tik Manager declare themselves (``dccs.load_tools``), so Tik Manager
+names no tool it does not ship."""
 
 import json
 
@@ -9,7 +10,9 @@ def test_a_tool_file_registers_the_tool_and_its_document_kind(tmp_path, monkeypa
     folder = tmp_path / "tools"
     folder.mkdir()
     (folder / "drawer.tiktool.json").write_text(
-        json.dumps({"id": "drawer", "name": "Drawer", "extensions": [".drw"], "document_kind": "drawing"}),
+        json.dumps(
+            {"id": "drawer", "name": "Drawer", "extensions": [".drw"], "document_kind": "drawing"}
+        ),
         encoding="utf-8",
     )
     (folder / "broken.tiktool.json").write_text("{not json", encoding="utf-8")

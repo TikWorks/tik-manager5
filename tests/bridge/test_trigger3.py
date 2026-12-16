@@ -1459,3 +1459,52 @@ def test_tik_publish_of_a_published_version_with_changes_publishes_it_again(
     work_id = created.work_version.parent_id
     newest = engine.index.publish_versions(engine.publish_of(work_id).id)[-1]
     assert engine.get(newest.body["work_version_id"]).body["number"] == 1
+
+
+def test_a_tool_registered_from_its_own_package_keeps_its_documents_as_works(
+    trigger, project, monkeypatch, tmp_path_factory
+):
+    # A tool Tik Manager does not ship declares itself (a *.tiktool.json on
+    # TIK_TOOL_PATH); its documents are then works of its own, as Shape Author's are,
+    # with nothing of the tool in Tik Manager.
+    from tik_manager5.core import dccs
+
+    folder = tmp_path_factory.mktemp("tools")
+    (folder / "drawer.tiktool.json").write_text(
+        json.dumps(
+            {"id": "drawer", "name": "Drawer", "extensions": [".drw"], "document_kind": "drawing"}
+        )
+    )
+    monkeypatch.setenv(dccs.TOOL_PATH, str(folder))
+    vcs = provider.register()()
+    _started(trigger, project)
+
+    def writes(text):
+        def save(path):
+            Path(path).write_text(text)
+            return True
+
+        return save
+
+    made = vcs.new_document_work("drawing", "sketch", writes("first"))
+    assert trigger.new_work_asked[-1] == ("drawer", project["category"].id, "sketch")
+    first = Path(vcs.resolve(fake_trigger.parse(made)).path)
+    assert first.suffix == ".drw" and first.read_text() == "first"
+    engine = project["engine"]
+    engine.refresh()
+    work = engine.get(fake_trigger.parse(vcs.manages(str(first), "drawing").ref).item)
+    assert work.body["dcc"] == "drawer"
+    second = vcs.new_document_version(fake_trigger.parse(made), writes("second"))
+    second_path = Path(vcs.resolve(fake_trigger.parse(second)).path)
+    assert second_path != first and second_path.read_text() == "second"
+
+    extra = tmp_path_factory.mktemp("extra") / "notes.json"
+    extra.write_text("{}")
+    published = vcs.publish_elements(
+        fake_trigger.parse(vcs.manages(str(second_path), "drawing").ref),
+        [("drawing", str(second_path)), ("notes", str(extra))],
+        "drawing",
+        "first publish",
+    )
+    resolved = Path(vcs.resolve(fake_trigger.parse(published)).path)
+    assert resolved.suffix == ".drw" and resolved.read_text() == "second"
