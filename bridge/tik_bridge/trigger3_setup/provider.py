@@ -783,10 +783,13 @@ def provider_class():
             return {"project": project_id}
 
         def _document(self, kind: str, write):
-            dcc = DOCUMENT_DCCS.get(kind)
+            from tik_manager5.core import dccs
+
+            dcc = DOCUMENT_DCCS.get(kind) or dccs.document_kinds().get(kind)
             if dcc is None:
                 raise LookupError("%s is not a document Tik Manager keeps as files" % kind)
-            formats = kinds.EXTENSIONS.get(kind) or ()
+            spec = dccs.spec_for(dcc)
+            formats = kinds.EXTENSIONS.get(kind) or (spec.extensions if spec is not None else ())
             return documents.DocumentHandler(dcc, formats, write), (formats or ("",))[0]
 
         def new_document_work(self, kind: str, name: str, write) -> str:

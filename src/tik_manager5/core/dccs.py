@@ -13,12 +13,25 @@ Standard library only, Python 3.9 syntax: the bridge imports it inside DCCs.
 
 from __future__ import annotations
 
+import json
+import logging
+import os
 from dataclasses import dataclass
+
+LOG = logging.getLogger(__name__)
+#: Folders of tool files (``*.tiktool.json``): tools outside Tik Manager that declare themselves (see
+#: :func:`load_tools`), separated as ``PATH`` is.
+TOOL_PATH = "TIK_TOOL_PATH"
+TOOL_SUFFIX = ".tiktool.json"
 
 __all__ = [
     "DCC_SPECS",
     "TOOL_SPECS",
     "DccSpec",
+    "document_kinds",
+    "load_tools",
+    "register_tool",
+    "tool_specs",
     "dcc_ids",
     "display_name",
     "extensions",
@@ -166,6 +179,68 @@ for _spec in DCC_SPECS:
     for _alias in _spec.aliases:
         _BY_NAME[_alias] = _spec
 _BY_EXTENSION: dict[str, DccSpec] = {ext: spec for spec in DCC_SPECS for ext in spec.all_extensions}
+#: Tools registered from outside (:func:`register_tool`), in order.
+_REGISTERED: dict[str, DccSpec] = {}
+#: A registered tool's document kind (as Trigger's version control names it) and the tool id.
+_DOCUMENT_KINDS: dict[str, str] = {}
+_LOADED: set = set()
+
+
+def register_tool(spec: DccSpec, document_kind: str = "") -> DccSpec:
+    """Make ``spec`` a tool whose documents are works of their own, as the built-in
+    :data:`TOOL_SPECS` are: its works open, list and publish like theirs. ``document_kind``
+    names its document for Trigger's version control (a tool's Save New Work, New
+    Version and Publish). Like the built-in tools it claims no extension. A tool already
+    known keeps its first registration."""
+    key = spec.id.strip().lower()
+    if key in _BY_ID and key not in _REGISTERED:
+        return _BY_ID[key]
+    if key not in _REGISTERED:
+        _REGISTERED[key] = spec
+        _BY_ID[key] = _BY_NAME[key] = spec
+    if document_kind:
+        _DOCUMENT_KINDS.setdefault(document_kind, key)
+    return _REGISTERED.get(key, spec)
+
+
+def load_tools(path: str | None = None) -> list:
+    """Register every tool declared in the folders of ``path`` (default ``$TIK_TOOL_PATH``):
+    each ``*.tiktool.json`` is ``{"id", "name", "extensions": [...], "document_kind"}``,
+    shipped by the tool's own package, so Tik Manager names no tool it does not ship. A
+    folder is read once; a file it cannot read is logged and left out. The specs found."""
+    found = []
+    value = os.environ.get(TOOL_PATH, "") if path is None else path
+    for folder in [item for item in value.split(os.pathsep) if item.strip()]:
+        key = os.path.normcase(os.path.abspath(folder))
+        if key in _LOADED or not os.path.isdir(folder):
+            continue
+        _LOADED.add(key)
+        for name in sorted(os.listdir(folder)):
+            if not name.endswith(TOOL_SUFFIX):
+                continue
+            file_path = os.path.join(folder, name)
+            try:
+                with open(file_path, encoding="utf-8") as handle:
+                    data = json.load(handle)
+                spec = DccSpec(str(data["id"]), str(data.get("name") or data["id"]),
+                               tuple(str(ext) for ext in data.get("extensions") or ()))
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                LOG.warning("tool file %s cannot be read: %s", file_path, error)
+                continue
+            found.append(register_tool(spec, str(data.get("document_kind") or "")))
+    return found
+
+
+def tool_specs() -> tuple[DccSpec, ...]:
+    """The tools: the built-in :data:`TOOL_SPECS`, then those registered from outside."""
+    load_tools()
+    return TOOL_SPECS + tuple(_REGISTERED.values())
+
+
+def document_kinds() -> dict[str, str]:
+    """``{document kind: tool id}`` of the tools registered from outside."""
+    load_tools()
+    return dict(_DOCUMENT_KINDS)
 
 
 def dcc_ids() -> tuple[str, ...]:
@@ -174,8 +249,11 @@ def dcc_ids() -> tuple[str, ...]:
 
 
 def spec_for(name: str | None) -> DccSpec | None:
-    """The spec for a DCC id or alias (case-insensitive); None when unknown."""
-    return _BY_NAME.get(str(name or "").strip().lower())
+    """The spec for a DCC id or alias (case-insensitive), a tool's too; None when unknown."""
+    key = str(name or "").strip().lower()
+    if key not in _BY_NAME:
+        load_tools()
+    return _BY_NAME.get(key)
 
 
 def normalise(name: str | None) -> str | None:
