@@ -104,6 +104,12 @@ class TikManagerStore:
         """Tik Manager's main window."""
         _vcs().launch(None)
 
+    def launch_document(self, path, save, open_path=None) -> None:
+        """Tik Manager's main window attached to the working file (``path()``), so its Save
+        New Work and New Version write a ``.usda`` through ``save(path)``, never a Trigger
+        session."""
+        _vcs().launch_document(WORKING_KIND, path, save, open_path)
+
     def pick_joints(self, current: str) -> str:
         """A rig publish's Shape Joints, picked (one mesh's piece of its Rig Extras) and
         ingested by the ``shape_joints`` ingestor: its reference (``via=live`` when the

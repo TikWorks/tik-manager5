@@ -396,6 +396,18 @@ def provider_class():
 
             launch.ATTACH.show_hub()
 
+        def launch_document(self, kind: str, path, write, open_path=None, modified=None) -> None:
+            """Tik Manager's main window attached to a tool's document of ``kind`` (a Face
+            Designer scheme, a Shape Author working file, a registered tool's file), not to
+            the Trigger session: its Save New Work and New Version have the tool write the
+            document in its own format (``write(path) -> bool``), Load has the tool open a
+            file (``open_path(path) -> bool``). ``path()`` is the document's file now."""
+            from tik_bridge.trigger3_setup import document_launch
+
+            handler, _extension = self._document(kind, write)
+            source = document_launch.DocumentSource(path, write, open_path, modified)
+            document_launch.launch_document(kind, handler.name, handler.formats, source)
+
         # -- what a reference names ----------------------------------------------------
 
         def _engine(self, ref=None):

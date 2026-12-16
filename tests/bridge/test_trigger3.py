@@ -1508,3 +1508,39 @@ def test_a_tool_registered_from_its_own_package_keeps_its_documents_as_works(
     )
     resolved = Path(vcs.resolve(fake_trigger.parse(published)).path)
     assert resolved.suffix == ".drw" and resolved.read_text() == "second"
+
+
+def test_a_tool_s_main_ui_attaches_to_its_document_never_to_the_session(
+    trigger, project, monkeypatch, tmp_path
+):
+    # Arda: Tik Manager opened from Gandalf's File menu saved a .tr. A tool's Main UI is
+    # the hub attached to the tool's document: its Save New Work writes the tool's file.
+    from tik_bridge.hub_attach import HubAttach
+    from tik_bridge.trigger3_setup import document_launch, launch
+
+    shown = []
+    monkeypatch.setattr(HubAttach, "show_hub", lambda self: shown.append(self) or self)
+    monkeypatch.setattr(document_launch, "_ATTACHED", {})
+    monkeypatch.setattr(launch.MAIN, "install", lambda: None, raising=False)
+    vcs = provider.register()()
+    written = []
+
+    def write(path):
+        Path(path).write_text("scheme")
+        written.append(path)
+        return True
+
+    current = tmp_path / "face_ui.trf"
+    vcs.launch_document("face_scheme", lambda: str(current), write)
+    (attached,) = shown
+    assert attached is not launch.ATTACH
+    handler = attached.handler_factory()
+    assert handler.name == "face_designer" and handler.formats == [".json"]
+    assert handler.current_scene() == os.path.normpath(str(current))
+    target = tmp_path / "face_Rig_faceUI_v001.json"
+    assert handler.save_as(str(target)) == str(target) and written == [str(target)]
+    with pytest.raises(ValueError, match="cannot save"):
+        handler.save_as(str(tmp_path / "session.tr"))
+    # A second document of another kind gets its own hub, never this one.
+    vcs.launch_document("shape_author", lambda: "", write)
+    assert shown[1] is not attached and shown[1].handler_factory().name == "shape_author"
