@@ -129,3 +129,17 @@ def test_the_link_and_id_name_the_record_across_renames(engine, shot):
     assert found["id"] == shot["task"].id
     assert found["link"] == f"tik://{shot['project'].id}/{shot['task'].id}"
     assert found["local"] is None
+
+
+def test_a_text_shape_author_work_takes_a_binary_version(engine, shot):
+    # Shape Author's working files went .usdc; a work of .usda versions from before
+    # takes the next one, as a Maya .ma work takes a .mb.
+    from .conftest import FakeSceneHandler
+
+    work = engine.create_work(shot["category"].id, "shapes", "shape_author")
+    engine.new_work_version(work.id, FakeSceneHandler(name="shape_author", formats=[".usda"]))
+    plan = plan_new_work(
+        engine.ctx, shot["category"].id, "shapes", "shape_author", ".usdc", check_format=True
+    )
+    assert plan["ok"] and plan["problem"] == "", plan["problem"]
+    assert plan["existing_work_id"] == work.id and plan["file_name"].endswith("_v002.usdc")

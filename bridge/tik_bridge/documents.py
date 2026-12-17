@@ -2,7 +2,7 @@
 
 A Shape Author working file or a Face Designer scheme is a work whose ``dcc`` is the
 tool (``tik_manager5.core.dccs.TOOL_SPECS``): each work version is one file of the
-tool's format (``face_Model_Shapes_v002.usda``), in the work's usual place, written by
+tool's format (``face_Model_Shapes_v002.usdc``), in the work's usual place, written by
 the tool itself through :class:`DocumentHandler` while Tik Manager saves the version, so
 the version records the real file. There is no placeholder, no folder, and nothing reads
 a DCC's open scene.

@@ -11,7 +11,7 @@ A publish is the session (the ``.tr``, the same file a work version is, with the
 was authored in and the inputs its publish read in its ``meta``; nothing is copied, unless
 the publish action's *Self-contained copy* is ticked, when its paths are rewritten into
 ``_store`` beside it), the built rig (a Maya binary scene) and the rig extras (a bundle:
-the guides ``.trg``, one Shape Joints ``.usda`` per mesh the rig declares, and the manifest
+the guides ``.trg``, one Shape Joints ``.usdc`` per mesh the rig declares, and the manifest
 of every file the session depends on, each a piece). When Trigger's own **Tik Publish**
 action runs, it hands its publish set over (``publish_set``) and the extracts copy from it
 instead of collecting or building again.

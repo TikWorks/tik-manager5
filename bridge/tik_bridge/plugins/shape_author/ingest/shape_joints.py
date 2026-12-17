@@ -17,7 +17,7 @@ class ShapeJoints(Ingestor):
     label = "Take Rig Joints"
     dcc = "shape_author"
     roles = (RIG_EXTRAS,)
-    extensions = (".usda",)
+    extensions = (".usdc", ".usda")
     modes = ("import",)
 
     def ingest(self, request: IngestRequest, context: PluginContext) -> InputStamp:
