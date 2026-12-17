@@ -264,6 +264,24 @@ Worked examples: `docs/examples/plugins/scene_report.py` (runs in any DCC, with 
 preview) and Tik Manager's own Set FPS, Set Frame Range and Apply Project Settings in
 `bridge/tik_bridge/extensions.py`.
 
+## A tool of your own
+
+A tool outside Tik Manager (a standalone editor whose documents are files of its own
+format) can keep those documents as works, the way Face Designer's schemes and Shape
+Author's working files are kept, without Tik Manager naming it. The tool's package ships
+a tool file, `<id>.tiktool.json`, and puts its folder on `TIK_TOOL_PATH` (separated as
+`PATH` is):
+
+```json
+{"id": "drawer", "name": "Drawer", "extensions": [".drw"], "document_kind": "drawing"}
+```
+
+`id` is the works' `dcc`, `name` the one the hub shows, `extensions` the document's
+formats (preferred first) and `document_kind` the kind Trigger's version control asks for
+(`new_document_work`, `new_document_version`, `publish_elements`, `pick`). A tool claims
+no scene extension, so a DCC never opens its files, and a tool Tik Manager ships keeps its
+own entry. `tik_manager5.core.dccs.register_tool` does the same from Python.
+
 ## Approval
 
 Plugin files in the studio and project folders run on every artist's machine. Plugin

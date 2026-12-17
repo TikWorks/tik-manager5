@@ -80,6 +80,15 @@ _ENGINES: Dict[str, object] = {}
 DOCUMENT_DCCS = {"shape_author": "shape_author", "face_scheme": "face_designer"}
 
 
+def _tool_extensions(kind: str) -> tuple:
+    """The extensions of a document kind a tool registered from outside declares
+    (``dccs.register_tool``, a ``*.tiktool.json``); () for any other kind."""
+    from tik_manager5.core import dccs
+
+    spec = dccs.spec_for(dccs.document_kinds().get(kind or ""))
+    return tuple(spec.extensions) if spec is not None else ()
+
+
 def project_root(path: Optional[str]) -> Optional[str]:
     """The project ``path`` is in, else ``TIK_PROJECT_ROOT``'s, else the open DCC
     scene's (a Face Designer scheme or a Shape Author file made in an unsaved Trigger
@@ -387,6 +396,18 @@ def provider_class():
 
             launch.ATTACH.show_hub()
 
+        def launch_document(self, kind: str, path, write, open_path=None, modified=None) -> None:
+            """Tik Manager's main window attached to a tool's document of ``kind`` (a Face
+            Designer scheme, a Shape Author working file, a registered tool's file), not to
+            the Trigger session: its Save New Work and New Version have the tool write the
+            document in its own format (``write(path) -> bool``), Load has the tool open a
+            file (``open_path(path) -> bool``). ``path()`` is the document's file now."""
+            from tik_bridge.trigger3_setup import document_launch
+
+            handler, _extension = self._document(kind, write)
+            source = document_launch.DocumentSource(path, write, open_path, modified)
+            document_launch.launch_document(kind, handler.name, handler.formats, source)
+
         # -- what a reference names ----------------------------------------------------
 
         def _engine(self, ref=None):
@@ -476,7 +497,9 @@ def provider_class():
             if piece and ref.work_version is None:
                 path = self._piece_file(version, ref, piece, where.path)
             else:
-                extensions = tuple(e.lower() for e in kinds.EXTENSIONS.get(ref.role) or ())
+                extensions = tuple(
+                    e.lower() for e in kinds.EXTENSIONS.get(ref.role) or _tool_extensions(ref.role)
+                )
                 path = _data_file(where.path, ref.role, extensions)
             info = self.describe(ref)
             return Resolved(path, info.log_line() if info is not None else "")
@@ -684,7 +707,7 @@ def provider_class():
             empty file of the kind for Capture to write (Trigger reads an empty file as
             nothing captured yet). A name the category already has is the next work
             version of that work. ``""`` when cancelled."""
-            extension = (kinds.EXTENSIONS.get(kind) or (".dat",))[0]
+            extension = (kinds.EXTENSIONS.get(kind) or _tool_extensions(kind) or (".dat",))[0]
 
             def fill(folder: str) -> None:
                 open(os.path.join(folder, (kind or "data") + extension), "wb").close()
@@ -783,10 +806,12 @@ def provider_class():
             return {"project": project_id}
 
         def _document(self, kind: str, write):
-            dcc = DOCUMENT_DCCS.get(kind)
+            from tik_manager5.core import dccs
+
+            dcc = DOCUMENT_DCCS.get(kind) or dccs.document_kinds().get(kind)
             if dcc is None:
                 raise LookupError("%s is not a document Tik Manager keeps as files" % kind)
-            formats = kinds.EXTENSIONS.get(kind) or ()
+            formats = kinds.EXTENSIONS.get(kind) or _tool_extensions(kind)
             return documents.DocumentHandler(dcc, formats, write), (formats or ("",))[0]
 
         def new_document_work(self, kind: str, name: str, write) -> str:

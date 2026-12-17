@@ -1459,3 +1459,88 @@ def test_tik_publish_of_a_published_version_with_changes_publishes_it_again(
     work_id = created.work_version.parent_id
     newest = engine.index.publish_versions(engine.publish_of(work_id).id)[-1]
     assert engine.get(newest.body["work_version_id"]).body["number"] == 1
+
+
+def test_a_tool_registered_from_its_own_package_keeps_its_documents_as_works(
+    trigger, project, monkeypatch, tmp_path_factory
+):
+    # A tool Tik Manager does not ship declares itself (a *.tiktool.json on
+    # TIK_TOOL_PATH); its documents are then works of its own, as Shape Author's are,
+    # with nothing of the tool in Tik Manager.
+    from tik_manager5.core import dccs
+
+    folder = tmp_path_factory.mktemp("tools")
+    (folder / "drawer.tiktool.json").write_text(
+        json.dumps(
+            {"id": "drawer", "name": "Drawer", "extensions": [".drw"], "document_kind": "drawing"}
+        )
+    )
+    monkeypatch.setenv(dccs.TOOL_PATH, str(folder))
+    vcs = provider.register()()
+    _started(trigger, project)
+
+    def writes(text):
+        def save(path):
+            Path(path).write_text(text)
+            return True
+
+        return save
+
+    made = vcs.new_document_work("drawing", "sketch", writes("first"))
+    assert trigger.new_work_asked[-1] == ("drawer", project["category"].id, "sketch")
+    first = Path(vcs.resolve(fake_trigger.parse(made)).path)
+    assert first.suffix == ".drw" and first.read_text() == "first"
+    engine = project["engine"]
+    engine.refresh()
+    work = engine.get(fake_trigger.parse(vcs.manages(str(first), "drawing").ref).item)
+    assert work.body["dcc"] == "drawer"
+    second = vcs.new_document_version(fake_trigger.parse(made), writes("second"))
+    second_path = Path(vcs.resolve(fake_trigger.parse(second)).path)
+    assert second_path != first and second_path.read_text() == "second"
+
+    extra = tmp_path_factory.mktemp("extra") / "notes.json"
+    extra.write_text("{}")
+    published = vcs.publish_elements(
+        fake_trigger.parse(vcs.manages(str(second_path), "drawing").ref),
+        [("drawing", str(second_path)), ("notes", str(extra))],
+        "drawing",
+        "first publish",
+    )
+    resolved = Path(vcs.resolve(fake_trigger.parse(published)).path)
+    assert resolved.suffix == ".drw" and resolved.read_text() == "second"
+
+
+def test_a_tool_s_main_ui_attaches_to_its_document_never_to_the_session(
+    trigger, project, monkeypatch, tmp_path
+):
+    # Arda: Tik Manager opened from Gandalf's File menu saved a .tr. A tool's Main UI is
+    # the hub attached to the tool's document: its Save New Work writes the tool's file.
+    from tik_bridge.hub_attach import HubAttach
+    from tik_bridge.trigger3_setup import document_launch, launch
+
+    shown = []
+    monkeypatch.setattr(HubAttach, "show_hub", lambda self: shown.append(self) or self)
+    monkeypatch.setattr(document_launch, "_ATTACHED", {})
+    monkeypatch.setattr(launch.MAIN, "install", lambda: None, raising=False)
+    vcs = provider.register()()
+    written = []
+
+    def write(path):
+        Path(path).write_text("scheme")
+        written.append(path)
+        return True
+
+    current = tmp_path / "face_ui.trf"
+    vcs.launch_document("face_scheme", lambda: str(current), write)
+    (attached,) = shown
+    assert attached is not launch.ATTACH
+    handler = attached.handler_factory()
+    assert handler.name == "face_designer" and handler.formats == [".json"]
+    assert handler.current_scene() == os.path.normpath(str(current))
+    target = tmp_path / "face_Rig_faceUI_v001.json"
+    assert handler.save_as(str(target)) == str(target) and written == [str(target)]
+    with pytest.raises(ValueError, match="cannot save"):
+        handler.save_as(str(tmp_path / "session.tr"))
+    # A second document of another kind gets its own hub, never this one.
+    vcs.launch_document("shape_author", lambda: "", write)
+    assert shown[1] is not attached and shown[1].handler_factory().name == "shape_author"
