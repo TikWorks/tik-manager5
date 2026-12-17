@@ -223,7 +223,8 @@ class Works:
                     exc.existing,
                     exc.existing_id,
                     f"the deleted work {exc.existing!r} still owns that folder: restore it "
-                    "(Show deleted), or pick another name",
+                    "(Show deleted), delete it permanently to free the name, or pick another "
+                    "name",
                 ) from None
         delivery = {
             "source_path": str(source),

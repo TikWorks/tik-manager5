@@ -148,12 +148,15 @@ class DeletePermanentlyDialog(FormDialog):
             top.setExpanded(len(self.items) == 1)
         self.add_widget(listing)
         self.listing = listing
-        summary = QLabel(
+        text = (
             f"{_count(len(files), 'file')}, {human_size(size)} freed. The record stays and "
             "says what was removed, with each file's hash; it can no longer be restored."
             if files
             else "Its files are already gone from disk. It will be deleted and cannot be restored."
         )
+        if any(i.get("kind") not in ("work_version", "publish_version") for i in self.items):
+            text += " It leaves the tree, and its name is free for a new one."
+        summary = QLabel(text)
         summary.setWordWrap(True)
         set_role(summary, "muted")
         self.add_widget(summary)

@@ -440,3 +440,75 @@ def test_a_thumbnail_written_twice_is_purged_once(engine, shot, handler, tmp_pat
     marker = engine.index.value(version.id, "purged")
     assert [f["path"] for f in marker["files"]].count(kept.body["value"]["path"]) == 1
     assert not marker.get("missing")
+
+
+def test_a_work_deleted_permanently_frees_its_name(engine, shot, handler):
+    from tik_manager5.engine.deletion import erased
+    from tik_manager5.engine.locations import plan_new_work
+
+    category_id = shot["category"].id
+    old = engine.create_work(category_id, "foo", "maya")
+    v1 = engine.new_work_version(old.id, handler)
+    engine.delete_work(old.id, "wrong asset")
+    refused = plan_new_work(engine.ctx, category_id, "foo", "maya", ".ma")
+    assert not refused["ok"] and "delete it permanently to free the name" in refused["problem"]
+    with pytest.raises(NameCollision, match="delete it permanently"):
+        engine.create_work(category_id, "foo", "maya")
+
+    result = delete_permanently(engine, [old.id])
+    assert result.purged == [old.id] and erased(engine.index, old.id)
+    plan_now = plan_new_work(engine.ctx, category_id, "foo", "maya", ".ma")
+    assert plan_now["ok"] and plan_now["existing_work_id"] is None and plan_now["number"] == 1
+    new = engine.create_work(category_id, "foo", "maya")
+    v1_new = engine.new_work_version(new.id, handler)
+    assert v1_new.body["number"] == 1 and v1_new.body["scene_path"] == v1.body["scene_path"]
+    assert engine.index.work_version_by_scene_path(v1.body["scene_path"]).id == v1_new.id
+    with pytest.raises(ValueError, match="purged from disk"):
+        engine.restore_work(old.id)
+
+
+def test_an_empty_or_already_purged_work_can_be_deleted_permanently(engine, shot, handler):
+    from tik_manager5.engine.deletion import erased
+
+    category_id = shot["category"].id
+    empty = engine.create_work(category_id, "empty", "maya")
+    engine.delete_work(empty.id)
+    assert plan(engine) == []  # nothing on disk: the owner's purge list leaves it out
+    # Its versions purged one by one first, then the work deleted (and restored once).
+    restored = engine.create_work(category_id, "restored", "maya")
+    version = engine.new_work_version(restored.id, handler)
+    delete_permanently(engine, [version.id])
+    engine.delete_work(restored.id)
+    engine.restore_work(restored.id)
+    engine.delete_work(restored.id)
+    result = delete_permanently(engine, [empty.id, restored.id])
+    assert sorted(result.purged) == sorted([empty.id, restored.id]) and result.freed == 0
+    assert erased(engine.index, empty.id) and erased(engine.index, restored.id)
+    engine.create_work(category_id, "empty", "maya")
+    engine.create_work(category_id, "restored", "maya")
+
+
+def test_purged_structure_frees_its_name(engine, shot, handler):
+    engine.new_work_version(shot["work"].id, handler)
+    engine.delete(shot["shot"].id)
+    delete_permanently(engine, [shot["shot"].id])
+    again = engine.create_subproject(shot["seq"].id, "SH010", "shot")
+    assert engine.label(again.id) == "SH010"
+
+
+def test_a_partly_failed_purge_keeps_the_name(engine, shot, handler):
+    from tik_manager5.engine.deletion import erased
+
+    engine.new_work_version(shot["work"].id, handler)
+    engine.delete_work(shot["work"].id)
+    engine.projects.annotate(
+        engine.principal,
+        shot["work"].id,
+        "purged",
+        {"at": "x", "by": "arda", "files": [], "failed": [{"path": "a", "error": "locked"}]},
+        reserved=True,
+        action="purge",
+    )
+    assert not erased(engine.index, shot["work"].id)
+    with pytest.raises(NameCollision):
+        engine.create_work(shot["category"].id, "main", "maya")

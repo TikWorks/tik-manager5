@@ -11,12 +11,15 @@ part may be a subproject, a task or a category:
     tik omit ROOT Assets/Hero/model/Model/model_Model_main --publish
     tik revive ROOT Assets/Hero/model
     tik purge ROOT --older-than 30 --dry-run
+    tik delete-permanently ROOT tik://<project id>/<work id> --dry-run
 
 Every edit is an annotation (records are write-once). Renaming changes the label only:
 folders on disk keep their names. Deleting hides the record and everything under it;
 no file is touched. Omitting (TM4's soft hide) marks a task, a work or a work's publish
 as omitted; it is separate from deleting, and ``tik revive`` undoes it. ``tik purge``
 removes deleted records' files from disk for good, recording what went (TM5-148).
+``tik delete-permanently`` is the hub's Delete Permanently: it deletes (if needed) and
+purges the named records at once, and frees their names for new ones.
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ from tik_manager5.commands.create import _open, _parts
 from tik_manager5.core.errors import TikError
 from tik_manager5.core.records import Record
 from tik_manager5.engine import Engine
+from tik_manager5.engine.deletion import erased
 from tik_manager5.engine.errors import InvalidName
 from tik_manager5.engine.naming import collision_key
 
@@ -96,6 +100,28 @@ def register(subparsers) -> None:
     purge.add_argument("--user", help="principal id to write as (default: $TIK_USER or login)")
     purge.set_defaults(func=run_purge)
 
+    erase = subparsers.add_parser(
+        "delete-permanently",
+        help="delete works, versions or structure for good and free their names",
+        description="Delete (when not deleted yet) and purge the named records at once, as "
+        "the hub's Delete Permanently: their files leave the disk, they can never be "
+        "restored, and their names are free for new ones. TARGET is a path (as the hub "
+        "shows it), a record id or a tik:// link; deleted records are found too. Records "
+        "other versions still use are refused unless --allow-used.",
+    )
+    add_project_arguments(erase)
+    erase.add_argument("targets", nargs="+", metavar="TARGET", help="path, id or tik:// link")
+    erase.add_argument("--reason", default="", help="why, kept as a note (when not deleted)")
+    erase.add_argument("--dry-run", action="store_true", help="list, remove nothing")
+    erase.add_argument("--yes", action="store_true", help="do not ask before removing")
+    erase.add_argument(
+        "--allow-used",
+        action="store_true",
+        help="go ahead although other work or publish versions use them (breaks their scenes)",
+    )
+    erase.add_argument("--user", help="principal id to write as (default: $TIK_USER or login)")
+    erase.set_defaults(func=run_delete_permanently)
+
     omit = subparsers.add_parser(
         "omit",
         help="omit a task or work, or a work's publish (TM4's soft hide)",
@@ -142,13 +168,19 @@ def _find(engine: Engine, project: Record, path: str, *, want_deleted: bool) -> 
         else:
             kinds = ("subproject", "task")
         key = _key(name)
-        found = [
+        named = [
             r
             for r in engine.children(parent.id, include_deleted=True)
             if r.kind in kinds and key is not None and _key(engine.label(r.id)) == key
         ]
+        found = [r for r in named if not erased(engine.index, r.id)]  # erased: gone
         if not found:
             where = "/".join(parts[: i + 1])
+            if named:
+                raise CommandError(
+                    f"{where!r} was deleted permanently (its files were purged from disk): "
+                    "it cannot come back"
+                )
             raise CommandError(f"nothing named {where!r} in this project")
         last = i == len(parts) - 1
         prefer_deleted = want_deleted and last
@@ -287,6 +319,73 @@ def run_purge(args: argparse.Namespace) -> int:
     if result.failed:
         count = _count(len(result.failed), "file")
         print(f"{count} could not be removed; purge again, or remove by hand:")
+        for failure in result.failed:
+            print(f"  {failure['path']}: {failure['error']}")
+        return 1
+    return 0
+
+
+def _target(engine: Engine, project: Record, target: str) -> Record:
+    """A record by id, ``tik://`` link or path (deleted ones preferred, for a purge)."""
+    from tik_manager5.engine.locations import TIK_LINK_PREFIX
+
+    text = target.strip()
+    if text.startswith(TIK_LINK_PREFIX):
+        text = text[len(TIK_LINK_PREFIX) :].rsplit("/", 1)[-1]
+    found = engine.index.find(text) if text else None
+    if found is not None and found.kind != "annotation":
+        return found
+    return _find(engine, project, text, want_deleted=True)
+
+
+def run_delete_permanently(args: argparse.Namespace) -> int:
+    import sys
+
+    from tik_manager5.engine.purge import StillUsed, delete_permanently, human, preview
+
+    engine, project = _open(args)
+    records = [_target(engine, project, t) for t in args.targets]
+    for record in records:
+        if erased(engine.index, record.id):
+            raise CommandError(f"{_describe(engine, record)} is already deleted permanently")
+    try:
+        items = preview(engine, [r.id for r in records])
+    except (TikError, ValueError) as exc:
+        raise CommandError(str(exc)) from None
+    for item in items:
+        state = "deleted" if item.deleted else "not deleted yet"
+        print(
+            f"{item.kind} {item.path} ({state}): {_count(len(item.files), 'file')}, "
+            f"{human(item.size)}"
+        )
+        for user in item.used_by:
+            print(f"  still used by {user['path']} ({user['uses']})")
+        for live in item.live:
+            print(f"  {live['number']} is LIVE")
+    if args.dry_run:
+        print("Dry run: nothing was removed.")
+        return 0
+    if not args.yes:
+        if not sys.stdin.isatty():
+            raise CommandError("this cannot be undone: add --yes to delete permanently")
+        answer = input("Delete these for good? Type delete to continue: ").strip()
+        if answer != "delete":
+            print("Nothing was removed.")
+            return 1
+    try:
+        result = delete_permanently(
+            engine, [r.id for r in records], args.reason.strip(), allow_used=args.allow_used
+        )
+    except StillUsed as exc:
+        raise CommandError(f"{exc} (add --allow-used to go ahead anyway)") from None
+    except (TikError, ValueError, OSError) as exc:
+        raise CommandError(str(exc)) from None
+    print(
+        f"Deleted permanently {_count(len(result.purged), 'record')}: {human(result.freed)} freed"
+    )
+    if result.failed:
+        count = _count(len(result.failed), "file")
+        print(f"{count} could not be removed (open in an application?); run it again:")
         for failure in result.failed:
             print(f"  {failure['path']}: {failure['error']}")
         return 1

@@ -96,8 +96,8 @@ def test_purge_deleted_files(window, project, dialogs, monkeypatch):
     assert dialog.items == []
     window.tree_panel.show_deleted.setChecked(True)
     window.settle()
-    tip = window.tree_panel._items[lantern["id"]].toolTip(0)
-    assert "Its files were purged by " in tip
+    # Purged with nothing left over: gone for good, even with Show deleted.
+    assert lantern["id"] not in window.tree_panel._items
 
 
 def test_purge_plans_once_for_the_cutoff_stopped_on(qtbot, window, project, monkeypatch):
@@ -257,3 +257,32 @@ def test_purge_deleted_files_leaves_used_items_unticked(window, project, dialogs
     assert row["used_by"]  # the shots' animation and layout use its model
     top = dialog.list.topLevelItem(dialog.items.index(row))
     assert top.checkState(0).name == "Unchecked" and top.text(4).endswith("versions")
+
+
+def test_delete_permanently_a_deleted_work_frees_its_name(window, project, dialogs):
+    """A deleted work blocks a new one of its name; Delete Permanently (Show deleted, the
+    work's menu) erases it: it leaves the tree even with Show deleted, and the name is free."""
+    root, info = project
+    window.open_project(str(root))
+    window.settle()
+    work_id = info["anim_work_id"]
+    work = next(n for n in window.nodes if n["id"] == work_id)
+    name = work["name"]
+    window.api.call("works.delete", work_id=work_id, reason="wrong shot")
+    window.tree_panel.show_deleted.setChecked(True)
+    window.reload()
+    window.settle()
+    work = next(n for n in window.nodes if n["id"] == work_id)
+    assert work["deleted"]
+    dialogs.answers = [{"typed": work["label"]}]
+    _actions(window.build_work_menu(work))["Delete Permanently..."].trigger()
+    window.settle()
+    asked = dialogs.seen[-1]
+    texts = " ".join(label.text() for label in asked.findChildren(QLabel))
+    assert "its name is free for a new one" in texts
+    assert all(n["id"] != work_id for n in window.nodes)
+    typed = name.split("_", 2)[-1]
+    again = window.api.call(
+        "create.work", category_id=info["anim_category_id"], name=typed, dcc="maya"
+    )
+    assert again["body"]["name"] == name

@@ -199,6 +199,11 @@ send in the inbox: `tik inbox list|validate|accept|reject`
 `--dry-run`) lists what is deleted with its files and sizes, then removes them. Purged
 records cannot be restored. It needs the Admin role or higher.
 
+**Delete Permanently...** in a work's or version's right-click menu (turn on Show deleted
+for a deleted one), or `tik delete-permanently PROJECT <path, id or tik:// link>`, does the
+same for one record at once. A work or folder deleted permanently leaves the tree, even
+with Show deleted, and its name is free: a new work of the same name starts again at v001.
+
 ### Coming from Tik Manager 4
 
 See [Migrating from TM4](migrating-from-tm4.md).

@@ -529,3 +529,14 @@ def test_save_template_for_the_studio_and_manage_it(rpc, tmp_path, monkeypatch):
     assert "studio_show" not in {t["id"] for t in rpc.call("project.templates")["templates"]}
     error = error_of(rpc, "templates.delete", {"source": str(tmp_path / "nope.json")})
     assert error["data"]["type"] == "InvalidTemplate"
+
+
+def test_a_work_deleted_permanently_leaves_the_tree_and_frees_its_name(opened):
+    c, work = opened["call"], opened["work"]
+    c("purge.delete_permanently", record_ids=[work["id"]])
+    for include_deleted in (False, True):
+        nodes = c("project.tree", include_deleted=include_deleted)["nodes"]
+        assert work["id"] not in {n["id"] for n in nodes}
+    again = c("create.work", category_id=opened["category"]["id"], name="main", dcc="maya")
+    nodes = c("project.tree", include_deleted=True)["nodes"]
+    assert [n["id"] for n in nodes if n["kind"] == "work"] == [again["id"]]

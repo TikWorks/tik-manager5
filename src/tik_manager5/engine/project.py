@@ -32,7 +32,13 @@ from tik_manager5.engine.auth import (
     Principal,
 )
 from tik_manager5.engine.context import EngineContext
-from tik_manager5.engine.deletion import DELETE_PREFIX, delete_action, impact, rename_action
+from tik_manager5.engine.deletion import (
+    DELETE_PREFIX,
+    delete_action,
+    erased,
+    impact,
+    rename_action,
+)
 from tik_manager5.engine.errors import (
     BatchRefused,
     InvalidName,
@@ -165,15 +171,17 @@ class Projects:
 
     def _check_collision(self, name: str, siblings: Iterable[Record]) -> None:
         naming.sanitize_component(name)  # raises InvalidName early
-        siblings = list(siblings)
-        # Deleted siblings still own their folders on disk, so they count.
+        # Deleted siblings still own their folders on disk, so they count; one deleted
+        # permanently (purged, nothing left over) owns nothing any more.
+        siblings = [s for s in siblings if not erased(self.ctx.index, s.id)]
         hit = naming.find_collision(name, [s.body.get("name", "") for s in siblings])
         if hit is not None:
             owner = next(s for s in siblings if s.body.get("name", "") == hit)
             if self.ctx.index.is_deleted(owner.id):
                 message = (
                     f"{name!r} is taken by the deleted {owner.kind} {hit!r}, whose folder is "
-                    "still on disk: restore it, or pick another name"
+                    "still on disk: restore it, delete it permanently to free the name, or pick "
+                    "another name"
                 )
             else:
                 message = f"{name!r} is taken: the {owner.kind} {hit!r} uses that folder on disk"
