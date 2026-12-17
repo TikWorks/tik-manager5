@@ -282,6 +282,13 @@ formats (preferred first) and `document_kind` the kind Trigger's version control
 no scene extension, so a DCC never opens its files, and a tool Tik Manager ships keeps its
 own entry. `tik_manager5.core.dccs.register_tool` does the same from Python.
 
+A tool whose result comes from a long job (a training) can take its publish version
+number before the job starts: `reserve_publish(ref)` claims the next number of the work
+version's publish and returns a reservation (a dict to keep as JSON, its `label` the
+number as an artist reads it). `publish_elements(..., reserved=reservation)` then
+publishes into that number, whatever was published meanwhile; `release_publish(reservation,
+reason)` gives it up, and the hub shows it as abandoned. A number is never used twice.
+
 ## Approval
 
 Plugin files in the studio and project folders run on every artist's machine. Plugin

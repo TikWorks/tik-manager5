@@ -1510,6 +1510,58 @@ def test_a_tool_registered_from_its_own_package_keeps_its_documents_as_works(
     assert resolved.suffix == ".drw" and resolved.read_text() == "second"
 
 
+def test_a_publish_number_taken_before_a_long_job_is_the_one_its_result_gets(
+    trigger, project, monkeypatch, tmp_path_factory
+):
+    # Arda: Train and Publish takes the publish slot first and keeps it through the
+    # training; a publish made meanwhile takes the next number, and the result lands in
+    # the slot taken. A slot given up is abandoned at once, never used again.
+    import json as _json
+
+    from tik_manager5.core import dccs
+
+    folder = tmp_path_factory.mktemp("tools")
+    (folder / "drawer.tiktool.json").write_text(
+        _json.dumps(
+            {"id": "drawer", "name": "Drawer", "extensions": [".drw"], "document_kind": "drawing"}
+        )
+    )
+    monkeypatch.setenv(dccs.TOOL_PATH, str(folder))
+    vcs = provider.register()()
+    _started(trigger, project)
+
+    def save(path):
+        Path(path).write_text("drawing")
+        return True
+
+    made = vcs.new_document_work("drawing", "sketch", save)
+    path = Path(vcs.resolve(fake_trigger.parse(made)).path)
+    ref = fake_trigger.parse(vcs.manages(str(path), "drawing").ref)
+    reserved = vcs.reserve_publish(ref)
+    assert reserved["number"] == 1 and reserved["label"].endswith("v001")
+    _json.dumps(reserved)  # kept on disk while the job runs
+
+    meanwhile = vcs.publish_elements(ref, [("drawing", str(path))], "drawing", "meanwhile")
+    assert fake_trigger.parse(meanwhile).version == 2
+    path.write_text("the job's result")
+    landed = vcs.publish_elements(
+        ref, [("drawing", str(path))], "drawing", "after the job", reserved=reserved
+    )
+    assert fake_trigger.parse(landed).version == 1
+    assert Path(vcs.resolve(fake_trigger.parse(landed)).path).read_text() == "the job's result"
+
+    given_up = vcs.reserve_publish(ref)
+    assert given_up["number"] == 3
+    vcs.release_publish(given_up, "the training failed")
+    engine = project["engine"]
+    engine.refresh()
+    publish_id = engine.publish_of(ref.item).id
+    abandoned = engine.publishing.abandoned_claims(engine.principal, publish_id)
+    assert [claim.number for claim in abandoned] == [3]
+    with pytest.raises(Exception, match="abandoned"):
+        vcs.publish_elements(ref, [("drawing", str(path))], "drawing", "late", reserved=given_up)
+
+
 def test_a_tool_s_main_ui_attaches_to_its_document_never_to_the_session(
     trigger, project, monkeypatch, tmp_path
 ):
