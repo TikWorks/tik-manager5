@@ -242,6 +242,25 @@ def _number(record) -> int:
     return int(record.body.get("number", 0) or 0)
 
 
+def _ticket(reserved: dict):
+    """The engine's ticket back from what :meth:`reserve_publish` gave."""
+    from pathlib import Path
+
+    from tik_manager5.engine.publishing import PublishTicket
+
+    if not isinstance(reserved, dict) or reserved.get("format") != "tik-publish-reservation":
+        raise ValueError("not a Tik Manager publish reservation: %r" % (reserved,))
+    return PublishTicket(
+        publish_id=str(reserved["publish_id"]),
+        number=int(reserved["number"]),
+        owner_token=str(reserved["owner_token"]),
+        work_version_id=str(reserved["work_version_id"]),
+        directory=Path(str(reserved["directory"])),
+        rel_dir=str(reserved["rel_dir"]),
+        mode=str(reserved.get("mode") or "direct"),
+    )
+
+
 def provider_class():
     """The provider class, built on Trigger's ``VersionControl``."""
     from tik.trigger.core.references import ItemRef, Resolved
@@ -957,13 +976,25 @@ def provider_class():
             )
             return reference(published.parent_id, ref.role, v=_number(published), **_tag(ref))
 
-        def publish_elements(self, ref, elements, entry: str, notes: str) -> str:
+        def publish_elements(
+            self, ref, elements, entry: str, notes: str, reserved: Optional[dict] = None
+        ) -> str:
             """One publish of the work version ``ref`` names carrying ``elements``,
             ``[(role, path)]``, each file copied in (Shape Author's working file and
             its pack); ``entry`` is the role a reference without one reads. The work
-            version's file is recorded first, as :meth:`publish_data` does."""
+            version's file is recorded first, as :meth:`publish_data` does.
+
+            ``reserved``: a number :meth:`reserve_publish` took for this work version;
+            the publish takes that number. It stays taken if the publish fails, for a
+            second try."""
             engine = self._engine(ref)
             _work, version = self._work_version(engine, ref)
+            ticket = _ticket(reserved) if reserved is not None else None
+            if ticket is not None and ticket.work_version_id != version.id:
+                raise ValueError(
+                    "v%03d was reserved for another work version than %s"
+                    % (ticket.number, ref.text())
+                )
             if engine.scene_changed(version.id):
                 engine.save(version.id, _Recorded())
 
@@ -975,10 +1006,45 @@ def provider_class():
                     out.append((role, target))
                 return out
 
-            published = engine.publish(
-                version.id, extract, entry, notes=notes or "Published from Trigger"
-            )
+            said = notes or "Published from Trigger"
+            if ticket is None:
+                published = engine.publish(version.id, extract, entry, notes=said)
+            else:
+                published = engine.commit_publish(
+                    ticket, extract(ticket.directory), entry, notes=said
+                )
             return reference(published.parent_id, entry, v=_number(published), **_tag(ref))
+
+        def reserve_publish(self, ref) -> dict:
+            """Take the next publish version number of the work version ``ref`` names
+            now, for a publish made later (the result of a long job): nobody else gets
+            it, and the hub shows it as claimed until :meth:`publish_elements` uses it
+            or :meth:`release_publish` gives it up. A dict to keep as it is (JSON), its
+            ``label`` the number as an artist reads it."""
+            engine = self._engine(ref)
+            work, version = self._work_version(engine, ref)
+            ticket = engine.prepare_publish(version.id)
+            return {
+                "format": "tik-publish-reservation",
+                "ref": ref.text(),
+                "label": "%s v%03d" % (engine.label(work.id), ticket.number),
+                "publish_id": ticket.publish_id,
+                "number": ticket.number,
+                "owner_token": ticket.owner_token,
+                "work_version_id": ticket.work_version_id,
+                "directory": str(ticket.directory),
+                "rel_dir": ticket.rel_dir,
+                "mode": ticket.mode,
+            }
+
+        def release_publish(self, reserved: dict, reason: str = "") -> None:
+            """Give up a number :meth:`reserve_publish` took (the job failed or was
+            cancelled): the hub shows it as abandoned at once. A number is never used
+            again."""
+            from tik.trigger.core import references
+
+            engine = self._engine(references.parse(str(reserved["ref"])))
+            engine.abandon_publish(_ticket(reserved), reason)
 
         def input_ids(self, values) -> List[str]:
             """The publish version ids of pinned references (a publish's inputs)."""
