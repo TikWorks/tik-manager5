@@ -1,6 +1,6 @@
 """Rig Extras: what a rig publish carries besides its session and its rig, as one bundle:
 the guides (``.trg``), one Shape Joints file for each mesh the rig declares
-(``<mesh>_joints.usda``, which Shape Author poses on) and the manifest of every file the
+(``<mesh>_joints.usdc``, which Shape Author poses on) and the manifest of every file the
 session depends on. Each is a piece (``guides``, ``shape_joints_<mesh>``, ``manifest``),
 so one of them can be ingested on its own.
 
@@ -23,7 +23,7 @@ class RigExtras(Extractor):
     label = "Rig Extras"
     dcc = "trigger3"
     role = RIG_EXTRAS
-    extensions = (".trg", ".usda", ".json")
+    extensions = (".trg", ".usdc", ".usda", ".json")
     uses_publish_version = False
 
     def extract(self, output_dir: Path, context: PluginContext) -> List[ExtractedElement]:

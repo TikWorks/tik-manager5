@@ -169,7 +169,7 @@ DCC_SPECS: tuple[DccSpec, ...] = (
 #: nothing detects or installs them, and they claim no extension (a ``.usda`` brought
 #: in from elsewhere is not a Shape Author file), so only the tool makes their works.
 TOOL_SPECS: tuple[DccSpec, ...] = (
-    DccSpec("shape_author", "Shape Author", (".usda",)),
+    DccSpec("shape_author", "Shape Author", (".usdc", ".usda")),
     DccSpec("face_designer", "Face Designer", (".trf",)),
 )
 

@@ -29,7 +29,8 @@ class ShapeAuthorHandler(DccHandler):
     caller that has no window of its own to do it."""
 
     name = "shape_author"
-    formats = [".usda"]
+    #: Binary first (what Shape Author writes); text, from before, still read.
+    formats = [".usdc", ".usda"]
     CAPABILITIES = frozenset({"ingest"})
 
     def __init__(self, working: str = "", take: Optional[Callable[[str], Any]] = None):
@@ -50,8 +51,8 @@ class ShapeAuthorHandler(DccHandler):
     def take_joints(self, path: str, publish_version_id: str, number: int) -> str:
         """Pose on the joints file at ``path`` (a rig publish's Shape Joints piece), and
         stamp it as the working file's joints input."""
-        if not str(path).lower().endswith(".usda") or not os.path.isfile(path):
-            raise ValueError("Shape Author poses on a Joints .usda, not %s" % path)
+        if not str(path).lower().endswith(tuple(self.formats)) or not os.path.isfile(path):
+            raise ValueError("Shape Author poses on a Joints file (.usdc or .usda), not %s" % path)
         if self._take is not None:
             self._take(path)
         self.taken = str(path)

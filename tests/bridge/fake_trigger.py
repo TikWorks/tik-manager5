@@ -222,7 +222,8 @@ def write_extras(publish_set, target, session_name, store_root):
         elif artifact.kind == "shape_joints":
             name = artifact.path.name
             (target / name).write_text(Path(artifact.path).read_text())
-            pieces["shape_joints_" + name[: -len("_joints.usda")]] = name
+            mesh = name.rsplit("_joints.", 1)[0]  # .usdc, or .usda from before
+            pieces["shape_joints_" + mesh] = name
     manifest = {"session": session_name, "inputs": list(publish_set.inputs)}
     (target / "manifest.json").write_text(json.dumps(manifest))
     pieces["manifest"] = "manifest.json"
@@ -296,7 +297,13 @@ def kind_for(extensions, declared=""):
     if declared:
         return declared
     wanted = {e if e.startswith(".") else "." + e for e in extensions}
-    known = {".trw": "weights", ".json": "face_scheme", ".usda": "shape_author", ".tr": "session"}
+    known = {
+        ".trw": "weights",
+        ".json": "face_scheme",
+        ".usdc": "shape_author",
+        ".usda": "shape_author",
+        ".tr": "session",
+    }
     return next((known[e] for e in wanted if e in known), "file")
 
 
@@ -432,7 +439,7 @@ def install(monkeypatch, version="3.1.0"):
         EXTENSIONS={
             "weights": (".trw",),
             "face_scheme": (".json",),
-            "shape_author": (".usda",),
+            "shape_author": (".usdc", ".usda"),
         },
         kind_for=kind_for,
     )

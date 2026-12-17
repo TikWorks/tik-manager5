@@ -417,7 +417,7 @@ def test_new_version_of_a_publish_is_the_next_version_of_its_work(trigger, proje
     opened = str(engine.locate(shapes_v1.id).path)
     assert store.manages(opened) == "publish"
     second = store.new_version(opened, save)
-    assert second.endswith("_v002.usda") and store.manages(second) == "work"
+    assert second.endswith("_v002.usdc") and store.manages(second) == "work"
 
 
 def test_provider_save_saves_over_the_work_version_and_re_records_it(trigger, project):
@@ -1034,18 +1034,18 @@ def test_shape_author_keeps_its_working_file_and_pack_in_tik_manager(trigger, pr
     # A work of Shape Author's own, asked for as such, starting on the scene's category.
     assert trigger.new_work_asked[-1] == ("shape_author", project["category"].id, "elf")
     assert store.manages(first) == "work"
-    # Its version is one .usda file, in the work's usual place, holding what Shape
+    # Its version is one .usdc file, in the work's usual place, holding what Shape
     # Author wrote (never a folder with an empty placeholder, never under trigger3).
     first_path = Path(first)
     assert first_path.is_file() and first_path.read_text() == "#usda 1.0 first"
-    assert first_path.name.endswith("_elf_v001.usda")
+    assert first_path.name.endswith("_elf_v001.usdc")
     assert "shape_author" in first_path.parts and "trigger3" not in first_path.parts
     engine = project["engine"]
     engine.refresh()
     work = engine.get(fake_trigger.parse(vcs.manages(first, "shape_author").ref).item)
     assert work.body["dcc"] == "shape_author"
     (version,) = engine.index.work_versions(work.id)
-    assert not version.body.get("folder") and version.body["file_format"] == ".usda"
+    assert not version.body.get("folder") and version.body["file_format"] == ".usdc"
     assert version.body["scene_sha256"]  # the real file's hash, recorded as it was saved
     second = store.new_version(first, writes("#usda 1.0"))
     assert second != first and store.manages(second) == "work"
@@ -1058,6 +1058,7 @@ def test_shape_author_keeps_its_working_file_and_pack_in_tik_manager(trigger, pr
     third = store.new_version(second, writes("#usda 1.0 shapes"))
     pack = store.pack_path(third)
     assert str(project["root"]) not in pack  # written outside the project first
+    assert pack.endswith("_pack.usdc")  # binary, as Shape Author writes it
     Path(pack).write_text("#usda 1.0 pack")
     said = store.publish_pack(third, pack, "with the pack")
     assert said.startswith("published ") and "with its pack" in said
@@ -1163,6 +1164,33 @@ def test_save_new_work_into_another_project_the_dialog_picked(trigger, project, 
     assert len(project["engine"].children(project["category"].id, "work")) == 1  # the rig only
 
 
+def test_a_text_shape_author_work_takes_its_next_version_binary(trigger, project, monkeypatch):
+    # The Elf's working file is a work of .usda versions from before the files went
+    # binary: its next version is a .usdc, and the format check lets it through.
+    import sys
+
+    from tik_bridge.trigger3_setup import shape_author
+
+    vcs = provider.register()()
+    monkeypatch.setattr(shape_author, "_vcs", lambda: vcs)
+    _started(trigger, project)
+    store = shape_author.TikManagerStore()
+
+    def save(path):
+        Path(path).write_text("shapes")
+        return True
+
+    extensions = sys.modules["tik.trigger.vcs"].kinds.EXTENSIONS
+    monkeypatch.setitem(extensions, "shape_author", (".usda",))
+    first = store.new_work("elf", save)
+    assert first.endswith("_elf_v001.usda")
+    monkeypatch.setitem(extensions, "shape_author", (".usdc", ".usda"))
+    second = store.new_version(first, save)
+    assert second.endswith("_elf_v002.usdc") and store.manages(second) == "work"
+    again = store.new_work("elf", save)  # the quick Save New Work by the same name
+    assert again.endswith("_elf_v003.usdc")
+
+
 def test_shape_author_ingests_a_mesh_s_shape_joints_from_the_rig_extras(
     trigger, project, registry, monkeypatch
 ):
@@ -1178,8 +1206,9 @@ def test_shape_author_ingests_a_mesh_s_shape_joints_from_the_rig_extras(
     built.write_text("trigger's rig")
     tmp = root / "_publish_tmp"
     tmp.mkdir()
-    head = tmp / "head_joints.usda"
-    head.write_text("#usda 1.0 head")
+    # head binary, as Trigger writes it now; teeth text, as one published before
+    head = tmp / "head_joints.usdc"
+    head.write_text("PXR-USDC head")
     teeth = tmp / "teeth_joints.usda"
     teeth.write_text("#usda 1.0 teeth")
     guides = _guides(root / "built.trg", ["spine"])
@@ -1210,7 +1239,9 @@ def test_shape_author_ingests_a_mesh_s_shape_joints_from_the_rig_extras(
         "shape_joints_teeth",
     }
     # The picker offers each mesh's Shape Joints, by piece, and nothing else.
-    found = pick_candidates(engine, work_id, [".usda"], published_only=True, roles=[RIG_EXTRAS])
+    found = pick_candidates(
+        engine, work_id, [".usdc", ".usda"], published_only=True, roles=[RIG_EXTRAS]
+    )
     assert {(c["kind"], c["piece"]) for c in found} == {
         ("publish", "shape_joints_head"),
         ("publish", "shape_joints_teeth"),
@@ -1262,8 +1293,23 @@ def test_the_shape_joints_ingestor_refuses_anything_but_a_joints_file(registry, 
     joints.write_text("#usda 1.0")
     assert handler.take_joints(str(joints), "pv-rig", 3) == JOINTS_NODE
     assert list(handler.iter_input_stamps()) == [("pv-rig", 3, JOINTS_NODE)]
-    with pytest.raises(ValueError, match="Joints .usda"):
+    binary = tmp_path / "teeth_joints.usdc"
+    binary.write_bytes(b"PXR-USDC")
+    assert handler.take_joints(str(binary), "pv-rig", 4) == JOINTS_NODE
+    with pytest.raises(ValueError, match="Joints file"):
         handler.take_joints(str(tmp_path / "rig.trg"), "pv-rig", 3)
+
+
+def test_shape_author_s_files_are_binary_first_and_text_still_read():
+    from tik_bridge.handlers.shape_author import ShapeAuthorHandler
+    from tik_bridge.plugins.shape_author.ingest.shape_joints import ShapeJoints
+    from tik_bridge.plugins.trigger3.extract.rig_extras import RigExtras
+    from tik_bridge.trigger3_setup import shape_author
+
+    assert ShapeAuthorHandler.formats == [".usdc", ".usda"]
+    assert shape_author.EXTENSIONS == [".usdc", ".usda"]
+    assert ShapeJoints.extensions == (".usdc", ".usda")
+    assert {".usdc", ".usda"} <= set(RigExtras.extensions)
 
 
 def test_save_new_work_saves_the_session_as_a_new_work(trigger, project):

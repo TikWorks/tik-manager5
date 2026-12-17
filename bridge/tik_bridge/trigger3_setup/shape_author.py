@@ -4,7 +4,7 @@ Shape Author (tikworks' ``tik.tools.shape_author``) never imports a pipeline: it
 loads plugins from ``TIK_SHAPE_AUTHOR_PLUGIN_PATH``, which the Trigger Maya module
 appends to, and this module's :func:`register` (run by that plugin) hands it a
 **store**: the working file kept as an ordinary Tik Manager work of the
-``shape_author`` tool, each version one ``.usda`` file Shape Author writes itself
+``shape_author`` tool, each version one ``.usdc`` file Shape Author writes itself
 (``tik_bridge.documents``; Open from, Save New Work, New Version), whose Publish is one
 publish with two elements, the working file (``shapes``) and the pack (``pack``),
 which the morph action picks. Shape Author also poses on a rig publish's Shape Joints:
@@ -25,7 +25,8 @@ import tempfile
 
 #: The data kind, as tik.trigger.core.kinds names it.
 WORKING_KIND = "shape_author"
-EXTENSIONS = [".usda"]
+#: Binary first (what Shape Author writes); text, from before, still read.
+EXTENSIONS = [".usdc", ".usda"]
 #: The publish's elements: the working file (its entry) and the pack.
 SHAPES_ROLE = "shapes"
 PACK_ROLE = "pack"
@@ -106,7 +107,7 @@ class TikManagerStore:
 
     def launch_document(self, path, save, open_path=None) -> None:
         """Tik Manager's main window attached to the working file (``path()``), so its Save
-        New Work and New Version write a ``.usda`` through ``save(path)``, never a Trigger
+        New Work and New Version write a ``.usdc`` through ``save(path)``, never a Trigger
         session."""
         _vcs().launch_document(WORKING_KIND, path, save, open_path)
 
@@ -185,7 +186,7 @@ class TikManagerStore:
         self._work(working)
         stem = os.path.splitext(os.path.basename(working))[0]
         folder = tempfile.mkdtemp(prefix="shape_author_pack_")
-        return os.path.join(folder, f"{stem}_pack.usda")
+        return os.path.join(folder, f"{stem}_pack{EXTENSIONS[0]}")
 
     def publish_pack(self, working: str, pack: str, notes: str) -> str:
         """One publish of the working file's version: the working file (``shapes``)
