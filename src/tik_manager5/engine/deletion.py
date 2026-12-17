@@ -17,6 +17,7 @@ __all__ = [
     "DELETE_PREFIX",
     "IMPACT_KINDS",
     "deleted_info",
+    "erased",
     "impact",
     "delete_action",
     "rename_action",
@@ -25,6 +26,17 @@ __all__ = [
 DELETE_PREFIX = "Deleted: "
 #: What ``impact`` counts, from the top of the tree down.
 IMPACT_KINDS = ("subproject", "task", "category", "work", "work_version", "publish_version")
+
+
+def erased(index, record_id: str) -> bool:
+    """``record_id`` is deleted and purged with nothing left over (Delete Permanently):
+    its files are gone and it can never be restored, so it no longer owns its name or its
+    folder. A new sibling may take the name, and the tree leaves it out, even with Show
+    deleted. The records stay (write-once): ids that point at it still resolve."""
+    if not index.is_deleted(record_id):
+        return False
+    done = index.value(record_id, "purged")
+    return isinstance(done, dict) and not done.get("failed")
 
 
 def deleted_info(index, record_id: str) -> dict[str, Any] | None:

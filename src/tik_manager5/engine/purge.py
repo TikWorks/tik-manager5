@@ -419,7 +419,10 @@ def plan(
                 continue
             item = _item(engine, record, info)
             item.action = action
-            if item.versions:
+            # Named on purpose (Delete Permanently), a record with no files left (an empty
+            # work, or one whose versions were purged one by one) is planned too: its
+            # purge frees its name.
+            if item.versions or (only is not None and done is None):
                 items.append(item)
     items.sort(key=lambda i: (i.deleted_at, i.record_id))
     _mark_use(engine, items)
@@ -546,6 +549,17 @@ def purge(
             result.blocked.append(
                 {"record_id": item.record_id, "path": item.path, "used_by": item.used_by}
             )
+            continue
+        if not item.versions:  # nothing on disk: only the name to free
+            engine.projects.annotate(
+                engine.principal,
+                item.record_id,
+                "purged",
+                {"at": utc_now(), "by": by, "files": [], "versions": [], "failed": []},
+                reserved=True,
+                action=item.action,
+            )
+            result.purged.append(item.record_id)
             continue
         purged_versions, item_failed = [], []
         for version_id, files in item.versions.items():

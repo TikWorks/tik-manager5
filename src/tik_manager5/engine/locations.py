@@ -20,6 +20,7 @@ from tik_manager5.core.errors import TikError
 from tik_manager5.core.records import Record
 from tik_manager5.engine import naming
 from tik_manager5.engine.context import EngineContext
+from tik_manager5.engine.deletion import erased
 from tik_manager5.engine.publishing import publish_id_for
 
 __all__ = [
@@ -240,10 +241,13 @@ def plan_new_work(
             continue
         if naming.collision_key(work.body.get("name", "") or "_") != key:
             continue
+        if erased(ctx.index, work.id):
+            continue  # deleted permanently: the name is free
         if ctx.index.is_deleted(work.id):
             return _empty(
                 f"The deleted work {work.body.get('name')!r} still owns that folder: restore "
-                "it (Show deleted), or pick another name.",
+                "it (Show deleted), delete it permanently to free the name, or pick another "
+                "name.",
                 work_name=full,
                 existing_work_id=None,
             )

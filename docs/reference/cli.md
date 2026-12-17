@@ -4,7 +4,7 @@
 
 Every command, subcommand and argument of the `tik` command line, from its argument parsers. `tik COMMAND --help` prints the same on any machine. See the user guide (`docs/guide/user-guide.md`) for what to do with them.
 
-Commands: `access`, `conflicts`, `create`, `dcc`, `defaults`, `deps`, `rename`, `delete`, `restore`, `purge`, `omit`, `revive`, `import-tm4`, `inbox`, `info`, `init`, `local`, `metadata`, `move`, `duplicate`, `path`, `people`, `plugins`, `publish`, `relay`, `seat`, `sidecar`, `snapshot`, `studio`, `templates`, `tracker`, `verify`, `workflow`.
+Commands: `access`, `conflicts`, `create`, `dcc`, `defaults`, `deps`, `rename`, `delete`, `restore`, `purge`, `delete-permanently`, `omit`, `revive`, `import-tm4`, `inbox`, `info`, `init`, `local`, `metadata`, `move`, `duplicate`, `path`, `people`, `plugins`, `publish`, `relay`, `seat`, `sidecar`, `snapshot`, `studio`, `templates`, `tracker`, `verify`, `workflow`.
 
 ## `tik access`
 
@@ -372,6 +372,24 @@ Options:
 - `--dry-run`: list, remove nothing
 - `--yes`: do not ask before removing
 - `--allow-used`: purge records other work or publish versions still use (breaks their scenes)
+- `--user USER`: principal id to write as (default: $TIK_USER or login)
+
+## `tik delete-permanently`
+
+Delete (when not deleted yet) and purge the named records at once, as the hub's Delete Permanently: their files leave the disk, they can never be restored, and their names are free for new ones. TARGET is a path (as the hub shows it), a record id or a tik:// link; deleted records are found too. Records other versions still use are refused unless --allow-used.
+
+Arguments:
+
+- `project_root`: the project folder
+- `TARGET...`: path, id or tik:// link
+
+Options:
+
+- `--metadata-root PATH`: metadata folder, when it is not <project_root>/.tik
+- `--reason REASON`: why, kept as a note (when not deleted)
+- `--dry-run`: list, remove nothing
+- `--yes`: do not ask before removing
+- `--allow-used`: go ahead although other work or publish versions use them (breaks their scenes)
 - `--user USER`: principal id to write as (default: $TIK_USER or login)
 
 ## `tik omit`

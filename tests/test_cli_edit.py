@@ -116,3 +116,28 @@ def test_delete_with_a_reason_restore_with_parents_and_purge(tmp_path, capsys):
     assert "Nothing deleted to purge." in out
     code, _, err = _run(capsys, "restore", root, "Assets/Hero")
     assert code == 1 and "purged from disk" in err
+
+
+def test_delete_permanently_by_link_frees_the_name(tmp_path, capsys):
+    root = _show(tmp_path, capsys)
+    engine = Engine.open(root, Principal("arda"), host="ws")
+    task = next(r for r in engine.index.records("task"))
+    (category, _rig) = engine.children(task.id, "category")
+    scene = root / "scene.ma"
+    scene.write_text("maya")
+    work, version, _c = engine.create_work_from_file(category.id, "main", scene, "maya")
+    engine.delete_work(work.id)
+    project_id = engine.index.records("project")[0].id
+    link = f"tik://{project_id}/{work.id}"
+    code, out, _ = _run(capsys, "delete-permanently", root, link, "--dry-run")
+    assert code == 0 and "(deleted): 1 file, 4 B" in out and "Dry run" in out
+    code, _, err = _run(capsys, "delete-permanently", root, link)
+    assert code == 1 and "add --yes" in err
+    code, out, _ = _run(capsys, "delete-permanently", root, link, "--yes")
+    assert code == 0 and "Deleted permanently 1 record: 4 B freed" in out
+    assert not (root / version.body["scene_path"]).exists()
+    code, _, err = _run(capsys, "delete-permanently", root, work.id, "--yes")
+    assert code == 1 and "already deleted permanently" in err
+    engine = Engine.open(root, Principal("arda"), host="ws")
+    again, again_version, created = engine.create_work_from_file(category.id, "main", scene, "maya")
+    assert created and again.id != work.id and again_version.body["number"] == 1

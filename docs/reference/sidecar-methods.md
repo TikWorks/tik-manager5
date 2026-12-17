@@ -1235,7 +1235,7 @@ Result: `Record | null`
 
 ### `purge.delete_permanently`
 
-Delete (keeping the reason) and purge these records at once: their files leave the disk and they can no longer be restored. Refused while other versions use them unless allow_used.
+Delete (keeping the reason) and purge these records at once: their files leave the disk, they can no longer be restored, and their names are free for new records (project.tree leaves them out). Refused while other versions use them unless allow_used.
 
 Params:
 

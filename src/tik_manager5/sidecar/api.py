@@ -40,7 +40,7 @@ from tik_manager5.core.ids import is_id
 from tik_manager5.core.iters import zip_equal
 from tik_manager5.core.records import Record
 from tik_manager5.engine import AllowAllPolicy, Engine, GrantPolicy, Principal
-from tik_manager5.engine.deletion import deleted_info
+from tik_manager5.engine.deletion import deleted_info, erased
 from tik_manager5.engine.errors import WrongKind
 from tik_manager5.engine.identity import host_name
 from tik_manager5.engine.index import ANNOTATION_FIELDS, is_annotation_field
@@ -1747,7 +1747,8 @@ def _purge_preview(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 @method(
     "purge.delete_permanently",
     "Delete (keeping the reason) and purge these records at once: their files leave the "
-    "disk and they can no longer be restored. Refused while other versions use them unless "
+    "disk, they can no longer be restored, and their names are free for new records "
+    "(project.tree leaves them out). Refused while other versions use them unless "
     "allow_used.",
     (
         HANDLE,
@@ -2253,6 +2254,24 @@ def _project_tree(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
             hidden[record_id] = answer
             return answer
 
+        gone: dict[str, bool] = {}
+
+        def under_erased(record_id: str) -> bool:
+            """The record or one above it was deleted permanently: it is left out even
+            with include_deleted, as if it never existed (its name is free again)."""
+            if record_id in gone:
+                return gone[record_id]
+            gone[record_id] = False
+            if not under_deleted(record_id):
+                answer = False
+            elif erased(index, record_id):
+                answer = True
+            else:
+                parent_id = index.parent_of(record_id)
+                answer = parent_id is not None and under_erased(parent_id)
+            gone[record_id] = answer
+            return answer
+
         kinds = task_kinds(index)
         assignees = task_assignees(engine)
         ranks: dict[str, dict[str, int]] = {}
@@ -2269,7 +2288,7 @@ def _project_tree(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
         owner_label = TRACKERS[owner].label if owner in TRACKERS else (owner or "")
         for record in sorted(records, key=lambda r: r.id):
             deleted = index.is_deleted(record.id)
-            if not p["include_deleted"] and under_deleted(record.id):
+            if under_deleted(record.id) and (not p["include_deleted"] or under_erased(record.id)):
                 continue
             if not _readable(engine, record.id):
                 continue
