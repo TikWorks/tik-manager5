@@ -155,7 +155,8 @@ changed from TM4.
 
 When the studio runs a gateway, invite a freelancer to their tasks, then check what they
 send in the inbox: `tik inbox list|validate|accept|reject`
-([installing.md](../installing.md#running-a-gateway)).
+([installing.md](../installing.md#running-a-gateway); step by step for the studio and the
+freelancer in [Relay and gateway](relay-and-gateway.md)).
 
 ## Admin
 

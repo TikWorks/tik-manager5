@@ -471,6 +471,8 @@ needs Photoshop 2023 (24.4) or newer, on Windows or macOS.
 
 ## Running a relay
 
+How it works and the artist's side are in [Relay and gateway](guide/relay-and-gateway.md).
+
 Only needed when your team shares a project through Dropbox, Google Drive, OneDrive or
 another sync folder. On a sync folder, two people can save at the same moment and both get
 `v006`; the relay stops that. It is a small program that hands out version numbers from one
@@ -703,6 +705,9 @@ machine and why before the pointer moves; `tik verify --repair-pointers` rebuild
 a sync folder lost. Every record has a **History** (right-click > History...).
 
 ## Running a gateway
+
+How it works, what is built, and the freelancer's side are in
+[Relay and gateway](guide/relay-and-gateway.md).
 
 Only needed when freelancers outside the studio work on a project. A freelancer never mounts
 your share or joins your VPN: they get an invitation, see only the tasks you assign them (and

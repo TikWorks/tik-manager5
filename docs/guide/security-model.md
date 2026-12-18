@@ -75,5 +75,8 @@ holds for anyone whose only route is the gateway; staff who can still write the 
 at guardrails level until the share's permissions make the gateway the only writer.
 Access mode `enforced` opens local engines read-only for that reason.
 
+Setting up a relay or a gateway, step by step for the studio and the artist, is in
+[Relay and gateway](relay-and-gateway.md).
+
 The server tier (Phase 3) makes the server the only writer of project records and publish
 folders. It is the only setup that also holds against insiders.
