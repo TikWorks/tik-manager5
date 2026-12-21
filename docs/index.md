@@ -17,6 +17,8 @@ publish version.
   people and roles, localization to local work, purgatory to deleted items, LIVE folders to
   pointers, and the importers.
 - [Security model](guide/security-model.md): what each setup really protects.
+- [Relay and gateway](guide/relay-and-gateway.md): how they work, what is built, and what
+  the studio and the artist each do, step by step.
 
 ## Setting up
 
