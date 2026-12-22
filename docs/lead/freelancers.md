@@ -49,7 +49,7 @@ This signs them in and brings the files their task needs into a folder laid out 
 project. They work in their own DCC, and send their work back with:
 
 ```
-tik seat save Shots/SQ010/SH0010/anim/Animation shot.ma --work main --dcc maya
+tik seat save Shots/SQ010/SH0010/Animation shot.ma --work main --dcc maya
 tik seat submit <work version id> --element scene=shot_publish.ma --entry scene
 tik seat status
 ```

@@ -4,15 +4,17 @@
 :gutter: 3
 
 :::{grid-item}
-A project is a tree of **subprojects** with **tasks** in them. There is no fixed layout. Most shows
-have *Assets* and *Shots*, and go as deep as they need.
+A project is a tree of **subprojects** with **tasks** in them. There is no fixed layout, and no
+right or wrong one.
 
-The structure you see here:
+The structure you see here is one example:
 
 - *Assets* and *Shots* came from the project template.
-- *Bolt* is a subproject of type **asset**.
-- *SH0010* is one of type **shot**.
-- *model*, *rig*, *anim* and *light* are tasks.
+- *Characters* and *SQ010* are subprojects.
+- *Bolt* and *SH0010* are tasks.
+- *Model*, *Rig* and *Animation* are categories.
+
+[Ways to structure a project](layouts.md) shows others, and what each is good for.
 :::
 :::{grid-item}
 ```{image} /images/hub/tree.webp
@@ -27,8 +29,13 @@ Right-click the place it belongs in, or use the **+** above the tree.
 
 - **New subproject...** makes a folder. Its **type** (asset, shot, sequence, episode or global)
   decides the icon and which categories its tasks start with.
-- **New task...** makes something to do. The usual categories are ticked for you.
+- **New task...** makes something to work on. The usual categories are ticked for you.
 - **New category...** on a task adds one later.
+
+```{image} /images/hub/new-subproject.webp
+:alt: The New Subproject window, with a name and a type
+:width: 520px
+```
 
 Need the same task in thirty shots? Select them all with `Shift` or `Ctrl`, right-click and choose
 **New task...** once.
@@ -82,9 +89,9 @@ it under **Structure**, to you or to the whole studio.
 :::{dropdown} From the command line
 `tik create`, `tik rename`, `tik move`, `tik duplicate`, `tik delete`, `tik restore`,
 `tik omit`, `tik revive`, `tik purge` and `tik templates` do the same. For example, this makes a
-task in a shot:
+shot with two categories:
 
-    tik create task /projects/The_Lighthouse Shots/SQ010/SH0040/anim --categories Animation
+    tik create task /projects/The_Lighthouse Shots/SQ010/SH0040 --categories Animation,Lighting
 
 Run any of them with `--help`, or see the [command line reference](../reference/cli.md).
 :::

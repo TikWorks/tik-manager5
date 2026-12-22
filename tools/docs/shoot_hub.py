@@ -240,7 +240,7 @@ def pictures(s: Studio) -> None:
     s.shot("version-menu", crop=[works.versions], extra=[(w.build_version_menu(version), *at(works.versions, 150, 10))], height=700)  # fmt: skip  # noqa: E501
     s.shot("work-menu", crop=[works.works], extra=[(w.build_work_menu(works.selected_work()), *at(works.works, 120, 30))], height=320)  # fmt: skip  # noqa: E501
     s.shot("new-work-menu", crop=[works.title, w.launch_button], extra=[(w.build_new_work_menu(w.selected_category()), *at(w.new_work_button, 0, 28))], height=170)  # fmt: skip  # noqa: E501
-    node = s.node("sh10")
+    node = s.node("task:SH0010")
     tree.select(node["id"])
     s.settle()
     item = tree.tree.currentItem()
@@ -269,11 +269,11 @@ def pictures(s: Studio) -> None:
     s.dialog(
         "new-subproject",
         lambda: w.new_subproject(s.node("props")),
-        prepare=_name("name", "Seagull"),
+        prepare=_name("name", "Birds"),
     )
-    s.dialog("new-task", lambda: w.new_task(s.node("bolt")), prepare=_name("name", "groom"))
-    s.dialog("metadata", lambda: w.edit_metadata(s.node("sh20")))
-    s.dialog("delete", lambda: w.delete_node(s.node("task:Boat/model")))
+    s.dialog("new-task", lambda: w.new_task(s.node("characters")), prepare=_name("name", "Finn"))
+    s.dialog("metadata", lambda: w.edit_metadata(s.node("task:SH0020")))
+    s.dialog("delete", lambda: w.delete_node(s.node("task:Boat")))
 
     # Publishes.
     s.go("model_work", tab=1)
@@ -284,7 +284,7 @@ def pictures(s: Studio) -> None:
     s.dialog("dependencies-used-by", lambda: w.show_dependencies(publish), size=(900, 520))
     s.go("light_work")
     s.dialog("dependencies", lambda: w.show_dependencies(works.selected_version()), size=(900, 520))
-    w.show_history(s.node("sh20"))
+    w.show_history(s.node("task:SH0020"))
     history = next(d for d in w.findChildren(QDialog) if type(d).__name__ == "HistoryDialog")
     s.settle(1)
     s.shot("history", history)

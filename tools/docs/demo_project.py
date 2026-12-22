@@ -184,29 +184,25 @@ def build(folder: Path) -> dict[str, str]:
         if status:
             jane.set_task_status([made.id], status)
 
+    # An asset or a shot is a task here, and its disciplines are the task's categories. It is
+    # one way of several (docs/lead/structure.md).
     assets = subproject(project, "Assets", "global")
     characters = subproject(assets, "Characters", "global")
     props = subproject(assets, "Props", "global")
     sets = subproject(assets, "Environments", "global")
-    bolt = subproject(characters, "Bolt", "asset")
-    lantern, boat = subproject(props, "Lantern", "asset"), subproject(props, "Boat", "asset")
-    tower = subproject(sets, "Lighthouse", "asset")
     shots = subproject(project, "Shots", "global")
     seq = subproject(shots, "SQ010", "sequence")
-    sh10, sh20, sh30 = (subproject(seq, f"SH{n:04d}", "shot") for n in (10, 20, 30))
-    jane.set_metadata(sh20.id, "end_frame", 1148)
+    jane.set_metadata(assets.id, "mode", "asset")
+    jane.set_metadata(shots.id, "mode", "shot")
 
-    task(bolt, "Bolt/model", ["Model"], [john], "done")
-    task(bolt, "Bolt/lookdev", ["LookDev"], [jane], "in_progress")
-    task(bolt, "Bolt/rig", ["Rig"], [sam], "review")
-    task(lantern, "Lantern/model", ["Model", "LookDev"], [john], "in_progress")
-    task(boat, "Boat/model", ["Model"], [john])
-    task(tower, "Lighthouse/model", ["Model", "LookDev"], [jane, john], "done")
-    task(sh10, "SH0010/anim", ["Layout", "Animation"], [alex], "review")
-    task(sh10, "SH0010/light", ["Lighting"], [jane], "in_progress")
-    task(sh20, "SH0020/anim", ["Layout", "Animation"], [alex], "in_progress")
-    task(sh20, "SH0020/light", ["Lighting"], [jane])
-    task(sh30, "SH0030/light", ["Lighting"], [jane])
+    task(characters, "Bolt", ["Model", "LookDev", "Rig"], [john, sam], "review")
+    task(props, "Boat", ["Model"], [john])
+    task(props, "Lantern", ["Model", "LookDev"], [john, jane], "in_progress")
+    task(sets, "Lighthouse", ["Model", "LookDev"], [jane, john], "done")
+    task(seq, "SH0010", ["Layout", "Animation", "Lighting"], [alex, jane], "in_progress")
+    task(seq, "SH0020", ["Layout", "Animation", "Lighting"], [alex, jane], "in_progress")
+    task(seq, "SH0030", ["Layout", "Animation", "Lighting"], [jane])
+    jane.set_metadata(tasks["SH0020"], "end_frame", 1148)
 
     def work(who, task_path, category, name, dcc, versions, derived=()):
         """A work and its versions: ``(notes, picture)`` each."""
@@ -225,7 +221,7 @@ def build(folder: Path) -> dict[str, str]:
         return made, saved
 
     _, model = work(
-        john, "Bolt/model", "Model", "main", "maya",
+        john, "Bolt", "Model", "", "maya",
         [
             ("Blocked in the proportions", "robot_blockout"),
             ("Primary forms, visor and ears", "robot_model"),
@@ -239,10 +235,10 @@ def build(folder: Path) -> dict[str, str]:
         model[3].id, _extract("Bolt", files), "alembic", notes="Final topology and UVs"
     )
     jane.promote_publish_version(model_2.id, "Approved in dailies")
-    work(john, "Bolt/model", "Model", "visor_alt", "blender", [("A wider visor", "robot_model")])
+    work(john, "Bolt", "Model", "visor_alt", "blender", [("A wider visor", "robot_model")])
 
     _, look = work(
-        jane, "Bolt/lookdev", "LookDev", "main", "maya",
+        jane, "Bolt", "LookDev", "", "maya",
         [("Base colours", "robot_lookdev"), ("Worn paint, warmer brass", "robot_lookdev")],
         derived=[model_2.id],
     )  # fmt: skip
@@ -251,11 +247,11 @@ def build(folder: Path) -> dict[str, str]:
         notes="First look for lighting", inputs=[model_2.id],
     )  # fmt: skip
     work(
-        jane, "Bolt/lookdev", "LookDev", "textures", "substance",
+        jane, "Bolt", "LookDev", "textures", "substance",
         [("Smart material on the body", "robot_lookdev")],
     )  # fmt: skip
     _, rig = work(
-        sam, "Bolt/rig", "Rig", "main", "maya",
+        sam, "Bolt", "Rig", "", "maya",
         [("Joints and controls", "robot_rig"), ("Head and visor controls", "robot_rig")],
         derived=[model_2.id],
     )  # fmt: skip
@@ -265,22 +261,22 @@ def build(folder: Path) -> dict[str, str]:
     )  # fmt: skip
 
     _, lamp = work(
-        john, "Lantern/model", "Model", "main", "maya",
+        john, "Lantern", "Model", "", "maya",
         [("Shape from the concept", "lantern_model"), ("Handle and glass", "lantern_model")],
     )  # fmt: skip
     lamp_1 = john.publish(lamp[0].id, _extract("Lantern", files), "alembic", notes="Stand-in")
     work(
-        john, "Lantern/model", "LookDev", "main", "blender",
+        john, "Lantern", "LookDev", "", "blender",
         [("Brass and flame", "lantern_lookdev")],
     )  # fmt: skip
-    work(john, "Boat/model", "Model", "main", "maya", [("First shape", "boat_model")])
+    work(john, "Boat", "Model", "", "maya", [("First shape", "boat_model")])
     _, tower_model = work(
-        john, "Lighthouse/model", "Model", "main", "maya",
+        john, "Lighthouse", "Model", "", "maya",
         [("Tower and gallery", "lighthouse_model"), ("Door and windows", "lighthouse_model")],
     )  # fmt: skip
     john.publish(tower_model[1].id, _extract("Lighthouse", files), "alembic", notes="For lookdev")
     _, tower_look = work(
-        jane, "Lighthouse/model", "LookDev", "main", "maya",
+        jane, "Lighthouse", "LookDev", "", "maya",
         [("Red and white bands", "lighthouse_lookdev")],
     )  # fmt: skip
     tower_1 = jane.publish(
@@ -290,11 +286,11 @@ def build(folder: Path) -> dict[str, str]:
 
     shot_inputs = [rig_1.id, tower_1.id]
     work(
-        alex, "SH0010/anim", "Layout", "main", "maya",
+        alex, "SH0010", "Layout", "", "maya",
         [("Camera and staging", "sh0010_anim")], derived=shot_inputs,
     )  # fmt: skip
     anim_work, anim = work(
-        alex, "SH0010/anim", "Animation", "main", "maya",
+        alex, "SH0010", "Animation", "", "maya",
         [
             ("Blocking", "sh0010_anim"),
             ("Wave timing, slower turn", "sh0010_anim"),
@@ -308,21 +304,21 @@ def build(folder: Path) -> dict[str, str]:
     anim_2 = alex.publish(anim[3].id, _extract("SH0010", shot), "alembic", notes="Longer hold", inputs=shot_inputs)  # fmt: skip  # noqa: E501
     light_inputs = [anim_2.id, look_1.id, tower_1.id, lamp_1.id]
     light_work, _ = work(
-        jane, "SH0010/light", "Lighting", "main", "houdini",
+        jane, "SH0010", "Lighting", "", "houdini",
         [("Moonlight and lamp", "sh0010_light"), ("Warmer beam, darker sea", "sh0010_light")],
         derived=light_inputs,
     )  # fmt: skip
     work(
-        jane, "SH0010/light", "Lighting", "precomp", "nuke",
+        jane, "SH0010", "Lighting", "precomp", "nuke",
         [("Glow and grain", "sh0010_light")],
     )  # fmt: skip
     work(
-        alex, "SH0020/anim", "Animation", "main", "maya",
+        alex, "SH0020", "Animation", "", "maya",
         [("Blocking", "sh0020_anim"), ("Looks at the lantern", "sh0020_anim")],
         derived=[rig_1.id, lamp_1.id],
     )  # fmt: skip
-    work(jane, "SH0020/light", "Lighting", "main", "houdini", [("Key and fill", "sh0020_light")])
-    work(jane, "SH0030/light", "Lighting", "main", "blender", [("Dusk test", "sh0030_light")])
+    work(jane, "SH0020", "Lighting", "", "houdini", [("Key and fill", "sh0020_light")])
+    work(jane, "SH0030", "Lighting", "", "blender", [("Dusk test", "sh0030_light")])
 
     # A newer lantern after it was used: the shots that read v001 are now "behind".
     clock.later(3)
@@ -339,10 +335,8 @@ def build(folder: Path) -> dict[str, str]:
         "light_work": light_work.id,
         "model_work": model[0].parent_id,
         "lookdev_work": look[0].parent_id,
-        "bolt": bolt.id,
+        "characters": characters.id,
         "props": props.id,
-        "sh10": sh10.id,
-        "sh20": sh20.id,
         **{f"task:{path}": record_id for path, record_id in tasks.items()},
     }
     (folder / "demo.json").write_text(json.dumps(info, indent=2), encoding="utf-8")

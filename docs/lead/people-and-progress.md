@@ -10,7 +10,7 @@ Select a task. Its status and people are at the top of the works. Click **+** an
 ```
 
 ```{image} /images/hub/people-picker.webp
-:alt: The people picker on an animation task
+:alt: The people picker on a shot
 ```
 
 It shows up in their **My tasks** at once. To take someone off, click the **×** beside their name.

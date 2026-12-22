@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 346" width="340" height="346" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" role="img">
+<title>Every variant is a task</title>
+<rect x="8" y="8" width="150" height="28" rx="7" fill="#ffffff" stroke="#c9d0d7" stroke-width="1.4"/>
+<text x="22" y="26.5" font-size="13" text-anchor="start" font-weight="600" fill="#1f2328">Characters</text>
+<text x="168" y="26" font-size="12" text-anchor="start" font-weight="400" fill="#5c6570">subproject</text>
+<path d="M21 36 L21 58 L32 58" fill="none" stroke="#9aa3ad" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M25 53 L33 58 L25 63 Z" fill="#9aa3ad"/>
+<rect x="34" y="44" width="150" height="28" rx="7" fill="#ffffff" stroke="#c9d0d7" stroke-width="1.4"/>
+<text x="48" y="62.5" font-size="13" text-anchor="start" font-weight="600" fill="#1f2328">Bolt</text>
+<text x="194" y="62" font-size="12" text-anchor="start" font-weight="400" fill="#5c6570">subproject</text>
+<path d="M47 72 L47 94 L58 94" fill="none" stroke="#9aa3ad" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M51 89 L59 94 L51 99 Z" fill="#9aa3ad"/>
+<rect x="60" y="80" width="150" height="28" rx="7" fill="#e6f6ea" stroke="#3c9a56" stroke-width="1.4"/>
+<text x="74" y="98.5" font-size="13" text-anchor="start" font-weight="600" fill="#134a24">main</text>
+<text x="220" y="98" font-size="12" text-anchor="start" font-weight="600" fill="#5c6570">task</text>
+<path d="M73 108 L73 130 L84 130" fill="none" stroke="#9aa3ad" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M77 125 L85 130 L77 135 Z" fill="#9aa3ad"/>
+<rect x="86" y="116" width="150" height="28" rx="7" fill="#f3f5f7" stroke="#dde2e7" stroke-width="1.4"/>
+<text x="100" y="134.5" font-size="13" text-anchor="start" font-weight="600" fill="#1f2328">Model</text>
+<text x="246" y="134" font-size="12" text-anchor="start" font-weight="400" fill="#5c6570">category</text>
+<path d="M73 108 L73 166 L84 166" fill="none" stroke="#9aa3ad" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M77 161 L85 166 L77 171 Z" fill="#9aa3ad"/>
+<rect x="86" y="152" width="150" height="28" rx="7" fill="#f3f5f7" stroke="#dde2e7" stroke-width="1.4"/>
+<text x="100" y="170.5" font-size="13" text-anchor="start" font-weight="600" fill="#1f2328">Rig</text>
+<text x="246" y="170" font-size="12" text-anchor="start" font-weight="400" fill="#5c6570">category</text>
+<path d="M47 72 L47 202 L58 202" fill="none" stroke="#9aa3ad" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M51 197 L59 202 L51 207 Z" fill="#9aa3ad"/>
+<rect x="60" y="188" width="150" height="28" rx="7" fill="#e6f6ea" stroke="#3c9a56" stroke-width="1.4"/>
+<text x="74" y="206.5" font-size="13" text-anchor="start" font-weight="600" fill="#134a24">damaged</text>
+<text x="220" y="206" font-size="12" text-anchor="start" font-weight="600" fill="#5c6570">task</text>
+<path d="M73 216 L73 238 L84 238" fill="none" stroke="#9aa3ad" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M77 233 L85 238 L77 243 Z" fill="#9aa3ad"/>
+<rect x="86" y="224" width="150" height="28" rx="7" fill="#f3f5f7" stroke="#dde2e7" stroke-width="1.4"/>
+<text x="100" y="242.5" font-size="13" text-anchor="start" font-weight="600" fill="#1f2328">Model</text>
+<text x="246" y="242" font-size="12" text-anchor="start" font-weight="400" fill="#5c6570">category</text>
+<path d="M73 216 L73 274 L84 274" fill="none" stroke="#9aa3ad" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M77 269 L85 274 L77 279 Z" fill="#9aa3ad"/>
+<rect x="86" y="260" width="150" height="28" rx="7" fill="#f3f5f7" stroke="#dde2e7" stroke-width="1.4"/>
+<text x="100" y="278.5" font-size="13" text-anchor="start" font-weight="600" fill="#1f2328">Rig</text>
+<text x="246" y="278" font-size="12" text-anchor="start" font-weight="400" fill="#5c6570">category</text>
+<rect x="8" y="308" width="324" height="30" rx="7" fill="#fff1e2" stroke="#e8862a" stroke-width="1.4"/>
+<text x="170.0" y="327.5" font-size="13" text-anchor="middle" font-weight="600" fill="#5f3000">damaged_Model_v001.mb</text>
+</svg>

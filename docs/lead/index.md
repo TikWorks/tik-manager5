@@ -6,6 +6,12 @@ which version counts.
 ::::{grid} 1 2 2 2
 :gutter: 3
 
+:::{grid-item-card} Ways to structure a project
+:link: layouts
+:link-type: doc
+
+There is no right or wrong. Four ways side by side, and what each is good for.
+:::
 :::{grid-item-card} Build the structure
 :link: structure
 :link-type: doc
@@ -42,6 +48,7 @@ Also here: [linking Kitsu, ftrack or Flow](trackers.md) and
 ```{toctree}
 :hidden:
 
+layouts
 structure
 people-and-progress
 live-and-promoted

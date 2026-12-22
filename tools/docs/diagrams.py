@@ -124,10 +124,10 @@ class Sheet:
 def hierarchy(s: Sheet) -> None:
     rows = [
         ("Project", "The Lighthouse", "one show, one folder", "plain"),
-        ("Subproject", "Assets / Characters / Bolt", "folders as deep as you like", "plain"),
-        ("Task", "model", "something to do, for someone", "plain"),
+        ("Subproject", "Assets / Characters", "folders, as many levels as you like", "plain"),
+        ("Task", "Bolt", "what you work on, and who is on it", "plain"),
         ("Category", "Model", "the kind of work", "plain"),
-        ("Work", "main", "one scene and its history", "work"),
+        ("Work", "Bolt_Model", "one scene and its history", "work"),
     ]
     for i, (name, example, meaning, tone) in enumerate(rows):
         x, y = 10 + i * 34, 10 + i * 58
@@ -146,6 +146,75 @@ def hierarchy(s: Sheet) -> None:
         s.box(180 + i * 66, y + 68, 58, 46, f"v00{i + 1}", tone="publish", size=13)
     s.words(320, y + 89, "Publish versions", 13, weight=600)
     s.words(320, y + 106, "what other people load", 12, tone="muted")
+
+
+#: Ways to lay out the same character: (kind, depth, name), then a file each one makes.
+LAYOUTS = {
+    "asset-task": (
+        [
+            ("subproject", 0, "Assets"),
+            ("subproject", 1, "Characters"),
+            ("task", 2, "Bolt"),
+            ("category", 3, "Model"),
+            ("category", 3, "Rig"),
+        ],
+        "Bolt_Model_v001.mb",
+    ),
+    "variants": (
+        [
+            ("subproject", 0, "Characters"),
+            ("subproject", 1, "Bolt"),
+            ("task", 2, "main"),
+            ("category", 3, "Model"),
+            ("category", 3, "Rig"),
+            ("task", 2, "damaged"),
+            ("category", 3, "Model"),
+            ("category", 3, "Rig"),
+        ],
+        "damaged_Model_v001.mb",
+    ),
+    "disciplines": (
+        [
+            ("subproject", 0, "Characters"),
+            ("subproject", 1, "Bolt"),
+            ("task", 2, "modeling"),
+            ("category", 3, "Model"),
+            ("task", 2, "rigging"),
+            ("category", 3, "Rig"),
+        ],
+        "modeling_Model_v001.mb",
+    ),
+    "one-task": (
+        [
+            ("subproject", 0, "Tests"),
+            ("task", 1, "Bolt"),
+            ("category", 2, "Model"),
+            ("category", 2, "Rig"),
+            ("category", 2, "Animation"),
+            ("category", 2, "Comp"),
+        ],
+        "Bolt_Animation_v001.mb",
+    ),
+}
+
+
+def layout(name: str):
+    rows, file = LAYOUTS[name]
+
+    def draw(s: Sheet) -> None:
+        last: dict[int, int] = {}  # the row a deeper one hangs from
+        for i, (kind, depth, text) in enumerate(rows):
+            x, y = 8 + depth * 26, 8 + i * 36
+            last[depth] = y
+            if depth:
+                top = last[depth - 1] + 28
+                s.arrow((x - 13, top), (x - 13, y + 14), (x - 2, y + 14))
+            tone = "good" if kind == "task" else "soft" if kind == "category" else "plain"
+            s.box(x, y, 150, 28, text, tone=tone, size=13, left=True)
+            s.words(x + 160, y + 18, kind, 12, weight=600 if kind == "task" else 400, tone="muted")
+        s.box(8, s.height - 38, s.width - 16, 30, file, tone="work", size=13)
+
+    return draw
 
 
 def loop(s: Sheet) -> None:
@@ -229,8 +298,8 @@ def dependencies(s: Sheet) -> None:
     s.box(10, 10, 150, 50, "Bolt model", "v002", tone="publish")
     s.box(210, 10, 150, 50, "Bolt rig", "v003", tone="publish")
     s.box(10, 110, 150, 50, "Lighthouse model", "v001", tone="publish")
-    s.box(410, 60, 150, 50, "SH0010 anim", "v002", tone="publish")
-    s.box(600, 60, 150, 50, "SH0010 light", "your scene", tone="work")
+    s.box(410, 60, 150, 50, "SH0010 animation", "v002", tone="publish")
+    s.box(600, 60, 150, 50, "SH0010 lighting", "your scene", tone="work")
     s.arrow((160, 35), (207, 35))
     s.arrow((360, 35), (385, 35), (385, 78), (407, 78))
     s.arrow((160, 135), (385, 135), (385, 94), (407, 94))
@@ -381,6 +450,10 @@ def publish_steps(s: Sheet) -> None:
 
 DIAGRAMS = {
     "hierarchy": (hierarchy, 640, 452, "What a project is made of"),
+    "layout-asset-task": (layout("asset-task"), 340, 238, "The asset is the task"),
+    "layout-variants": (layout("variants"), 340, 346, "Every variant is a task"),
+    "layout-disciplines": (layout("disciplines"), 340, 274, "Every discipline is a task"),
+    "layout-one-task": (layout("one-task"), 340, 274, "One task holds everything"),
     "loop": (loop, 740, 156, "Save, publish, use"),
     "one-hub": (one_hub, 760, 298, "One hub for every application"),
     "publish": (publish, 754, 136, "What happens when you publish"),

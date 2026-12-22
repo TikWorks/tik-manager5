@@ -26,22 +26,22 @@ Everything else in that window can wait, and can be changed later.
 
 ## 2. Add something to work on
 
-The tree on the left is empty except for the folders of the structure you picked. Right-click
-the folder your asset belongs in and choose **New subproject...**
-
-```{image} /images/hub/new-subproject.webp
-:alt: The New Subproject window, with a name and the type asset
-```
-
-Give it a name and click **Create**. Then right-click the new subproject and choose
-**New task...** A task is something to do: `model`, `rig`, `anim`.
+The tree on the left has only the folders of the structure you picked. Right-click the folder your
+work belongs in, for example **Characters**, and choose **New task...** Name it after what you are
+making and click **Create**.
 
 ```{image} /images/hub/new-task.webp
 :alt: The New Task window, with a name and tick boxes for categories
 ```
 
-The ticked **categories** are the kinds of work the task can hold. The right ones are ticked
-already, because Tik Manager knows this is an asset and not a shot.
+The ticked **categories** are the kinds of work the task can hold: Model, Rig and so on. The usual ones
+are ticked already, because Tik Manager knows this is an asset and not a shot.
+
+:::{tip}
+A task can be a whole character, one variant of it, or a single job such as rigging. It is up to
+you, and you do not have to decide now. When you are curious, see
+[Ways to structure a project](../lead/layouts.md).
+:::
 
 ## 3. Save a scene into it
 
@@ -56,7 +56,7 @@ already, because Tik Manager knows this is an asset and not a shot.
 The window shows the file it will write before it writes it.
 ```
 
-Give the work a short name, such as `main`, and write what it is in the notes. Click **Save**. That
+Write what it is in the notes. The name is only needed when a category holds more than one work. Click **Save**. That
 is version 1.
 
 ## 4. Save again

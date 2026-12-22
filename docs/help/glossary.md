@@ -48,10 +48,11 @@ Studio
   commons.
 
 Subproject
-  A folder in the project's tree: an asset, a shot, a sequence, or a group of them.
+  A folder in the project's tree, such as *Characters* or a sequence. It holds tasks and other subprojects.
 
 Task
-  Something to do, for someone: `model`, `anim`, `light`.
+  What you work on, with its own people and status. It can be an asset, a shot, a variant or a single job:
+  [you decide](../lead/layouts.md).
 
 Validation
   A check that runs before a publish. A plugin that does one is a *validator*.

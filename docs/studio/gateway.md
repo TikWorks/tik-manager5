@@ -43,7 +43,7 @@ What a lead does with it from day to day is in [Freelancers](../lead/freelancers
 6. **Invite a freelancer** to one or more tasks:
 
    ```
-   bin\tik-gateway invite D:\Projects\MyShow --task Shots/SQ010/SH0010/anim --name "Jane Doe" --email jane@example.com --db D:\gateway\gateway.sqlite3
+   bin\tik-gateway invite D:\Projects\MyShow --task Shots/SQ010/SH0010 --name "Jane Doe" --email jane@example.com --db D:\gateway\gateway.sqlite3
    ```
 
    It prints a `tik-invite:...` line that works once, for 7 days (`--days` changes that).
@@ -108,7 +108,7 @@ What a lead does with it from day to day is in [Freelancers](../lead/freelancers
 5. **Save a work version to the studio:**
 
    ```
-   tik seat save Shots/SQ010/SH0010/anim/Animation shot.ma --work main --dcc maya
+   tik seat save Shots/SQ010/SH0010/Animation shot.ma --work main --dcc maya
    ```
 
    It uploads and becomes a real work version in the project, so leads see your progress.

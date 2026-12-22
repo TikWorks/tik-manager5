@@ -45,6 +45,9 @@ Bolt, the robot of our example show *The Lighthouse*:
 ```{tik-diagram} hierarchy
 ```
 
+This is one way to do it. Here Bolt is a task, but he could as well be a subproject with several tasks in it. You
+stack the pieces [the way you like to work](../lead/layouts.md).
+
 In the hub, the subprojects and tasks are the tree on the left, the works are in the middle,
 and the versions of the selected work are beside them:
 

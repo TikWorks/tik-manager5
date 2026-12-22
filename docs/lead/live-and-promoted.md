@@ -37,7 +37,7 @@ Next to the version folders, Tik Manager keeps a folder called `LIVE` and one ca
 never change, and their content is always the right version:
 
 ```
-publish/model_Model_main/
+publish/Bolt_Model/
 ├── v001/
 ├── v002/
 ├── v003/

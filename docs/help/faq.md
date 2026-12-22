@@ -11,6 +11,11 @@ No. A folder that everyone can reach is enough. There are two small optional pro
 Yes. You do not need a studio folder, people or roles. Make a project and go.
 :::
 
+:::{dropdown} Is there a right way to structure a project?
+No. A task can be a whole character, one variant of it, or a single job. See
+[Ways to structure a project](../lead/layouts.md) for what each is good for.
+:::
+
 :::{dropdown} Does it work on Dropbox, Google Drive or OneDrive?
 Yes, with the [relay](../studio/relay.md), so that two people never get the same version number.
 :::

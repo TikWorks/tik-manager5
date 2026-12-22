@@ -230,7 +230,7 @@ def pictures(s: Set, info: dict) -> None:
     category = next(
         n
         for n in w.nodes
-        if n["kind"] == "category" and n["parent_id"] == info["task:SH0020/anim"]
+        if n["kind"] == "category" and n["parent_id"] == info["task:SH0020"]
         and n["label"] == "Animation"
     )  # fmt: skip
     w.focus_record(category["id"])

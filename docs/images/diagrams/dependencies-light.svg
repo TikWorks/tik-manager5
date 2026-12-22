@@ -10,10 +10,10 @@
 <text x="85.0" y="132.0" font-size="14" text-anchor="middle" font-weight="600" fill="#06414f">Lighthouse model</text>
 <text x="85.0" y="149.5" font-size="11.5" text-anchor="middle" font-weight="400" fill="#06414f" opacity=".86">v001</text>
 <rect x="410" y="60" width="150" height="50" rx="7" fill="#e2f6fb" stroke="#1295b5" stroke-width="1.4"/>
-<text x="485.0" y="82.0" font-size="14" text-anchor="middle" font-weight="600" fill="#06414f">SH0010 anim</text>
+<text x="485.0" y="82.0" font-size="14" text-anchor="middle" font-weight="600" fill="#06414f">SH0010 animation</text>
 <text x="485.0" y="99.5" font-size="11.5" text-anchor="middle" font-weight="400" fill="#06414f" opacity=".86">v002</text>
 <rect x="600" y="60" width="150" height="50" rx="7" fill="#fff1e2" stroke="#e8862a" stroke-width="1.4"/>
-<text x="675.0" y="82.0" font-size="14" text-anchor="middle" font-weight="600" fill="#5f3000">SH0010 light</text>
+<text x="675.0" y="82.0" font-size="14" text-anchor="middle" font-weight="600" fill="#5f3000">SH0010 lighting</text>
 <text x="675.0" y="99.5" font-size="11.5" text-anchor="middle" font-weight="400" fill="#5f3000" opacity=".86">your scene</text>
 <path d="M160 35 L207 35" fill="none" stroke="#9aa3ad" stroke-width="1.8" stroke-linejoin="round"/>
 <path d="M200 30 L208 35 L200 40 Z" fill="#9aa3ad"/>
