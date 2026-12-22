@@ -2808,7 +2808,7 @@ class Session:
             colorspace=colorspace,
         )
         plugin = registry.get("ingestor", chosen["name"], runner.dcc).plugin()
-        before = set(self._stamped(publish_version_id))
+        before = self._stamped(publish_version_id)
         try:
             run_ingest(plugin, request, context)
         except PluginFailure as exc:
@@ -2819,9 +2819,8 @@ class Session:
             info["piece"] = piece
         if follow:
             info["follows"] = follow
-        for node in self._stamped(publish_version_id):
-            if node not in before:
-                self._note_ingest(node, info)
+        for node in _added(before, self._stamped(publish_version_id)):
+            self._note_ingest(node, info)
         verb = "Referenced" if mode == "reference" else "Imported"
         result = ActionResult(
             mode,
@@ -3067,7 +3066,7 @@ class Session:
             return ActionResult(mode, False, "%s is missing on disk." % abs_path)
         work = index.get(record.parent_id)
         category = index.find(work.parent_id or "")
-        before = set(self._stamped(record.id))
+        before = self._stamped(record.id)
         runner = self._plugin_runner()
         registry = getattr(runner, "registry", None)
         loaded = self.ingestors() if registry is not None else []
@@ -3117,9 +3116,8 @@ class Session:
             info["ingestor"] = chosen["name"]
             result = ActionResult(mode, True, "")
         if result.ok:
-            for node in self._stamped(record.id):
-                if node not in before:
-                    self._note_ingest(node, info)
+            for node in _added(before, self._stamped(record.id)):
+                self._note_ingest(node, info)
             verb = "Referenced" if mode == "reference" else "Imported"
             result.message = "%s %s work version v%03d (unprotected)." % (
                 verb,
@@ -3485,7 +3483,7 @@ class Session:
     def _handler_ingest(self, abs_path, publish_version_id, number, mode, namespace):
         """No ingestor plugins here: the DCC handler brings the scene in and stamps it.
         ``namespace`` goes to a handler that takes one (Maya's); the others ignore it."""
-        before = set(self._stamped(publish_version_id))
+        before = self._stamped(publish_version_id)
         try:
             if hasattr(self.handler, "ingest"):
                 kwargs = {"mode": mode}
@@ -3501,11 +3499,20 @@ class Session:
                 self.handler.import_scene(abs_path)
         except Exception as exc:  # the DCC's own error, shown in the hub
             return ActionResult(mode, False, str(exc) or type(exc).__name__, error=exc)
-        for node in self._stamped(publish_version_id):
-            if node not in before:
-                self._note_ingest(node, {"role": "", "mode": mode, "ingestor": ""})
+        for node in _added(before, self._stamped(publish_version_id)):
+            self._note_ingest(node, {"role": "", "mode": mode, "ingestor": ""})
         verb = "Referenced" if mode == "reference" else "Imported"
         return ActionResult(mode, True, "%s %s" % (verb, os.path.basename(abs_path)))
+
+
+def _added(before: List[Any], after: List[Any]) -> List[Any]:
+    """The nodes of ``after`` that are not in ``before``. Krita's nodes compare but have
+    no hash, so they cannot go in a set."""
+    try:
+        known = set(before)
+        return [node for node in after if node not in known]
+    except TypeError:
+        return [node for node in after if node not in before]
 
 
 def _takes_namespace(method) -> bool:

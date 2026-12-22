@@ -9,6 +9,12 @@
 Affinity takes no plugins, so Tik Manager works beside it instead of inside it. Start **Tik Manager Affinity**, and
 pin it to your taskbar or Dock.
 
+```{figure} /images/dcc/affinity-hub.webp
+:alt: The hub in front of Affinity, with the lighthouse picture open
+
+The hub next to Affinity
+```
+
 ## How it works
 
 1. **Load** a work version from the hub. Tik Manager opens a *working copy* of it in Affinity.

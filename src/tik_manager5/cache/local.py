@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import json
 import logging
-import sqlite3
 import threading
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -32,6 +31,7 @@ from tik_manager5.cache.snapshot import (
     snapshot_path,
     write_snapshot,
 )
+from tik_manager5.core import sqlite as sqlite3
 from tik_manager5.core.annotations import (
     AnnotationRef,
     Resolution,

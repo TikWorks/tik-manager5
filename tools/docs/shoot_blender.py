@@ -34,7 +34,7 @@ OUT = HERE.parents[1] / "docs" / "source" / "images" / "dcc"
 CLOSE_UP = (0.02, 0.2, 0.79, 0.8)
 
 
-def screen(name: str, part=(0, 0, 1, 1)) -> None:
+def screen(name: str, part=(0, 0, 1, 1), dcc: str = "blender") -> None:
     """The whole screen, or the ``part`` of it (left, top, right and bottom, from 0 to 1)."""
     from PIL import Image
 
@@ -45,18 +45,20 @@ def screen(name: str, part=(0, 0, 1, 1)) -> None:
     left, top, right, bottom = part
     box = (left * image.width, top * image.height, right * image.width, bottom * image.height)
     image = image.crop([round(edge) for edge in box])
-    image.save(OUT / f"blender-{name}.webp", quality=88, method=6)
-    print(f"blender-{name}")
+    image.save(OUT / f"{dcc}-{name}.webp", quality=88, method=6)
+    print(f"{dcc}-{name}")
 
 
 class Set:
-    """Blender on a virtual screen, and the hub attached to it."""
+    """A DCC (Blender) on a virtual screen, and the hub attached to it."""
 
-    def __init__(self, folder: Path, blender: str):
+    dcc = "Blender"
+
+    def __init__(self, folder: Path, program: str):
         self.runtime = Path(tempfile.mkdtemp(prefix="tik-docs-"))
         self.order = self.runtime / "blender.order"
         env = {**os.environ, **demo_project.environment(folder)}
-        del env["XDG_CONFIG_HOME"]  # Blender's own add-ons folder
+        del env["XDG_CONFIG_HOME"]  # the DCC's own add-ons folder
         for name in ("QT_SCALE_FACTOR", "QT_QPA_PLATFORM"):
             env.pop(name, None)
         env.update(
@@ -69,18 +71,21 @@ class Set:
         ]
         time.sleep(1)
         self.started.append(subprocess.Popen(["openbox"], **quiet))
-        command = [blender, "--window-geometry", "0", "0", "1920", "1080"]
-        command += ["--python", str(HERE / "blender_scene.py"), "--", str(self.order)]
-        self.started.append(subprocess.Popen(command, env=env, **quiet))
+        self.started.append(subprocess.Popen(self.command(program), env=env, **quiet))
         for _ in range(120):
             if (self.runtime / "sidecar.json").exists():
                 break
             time.sleep(0.25)
         else:
-            raise SystemExit("Blender did not attach: is Tik Manager installed in it?")
+            raise SystemExit(f"{self.dcc} did not attach: is Tik Manager installed in it?")
         time.sleep(3)
         self.studio = shoot_hub.Studio(folder, [])
         self.window = self.attach(folder)
+
+    def command(self, program: str) -> list[str]:
+        """What starts the DCC, filling the screen, with something open."""
+        command = [program, "--window-geometry", "0", "0", "1920", "1080"]
+        return [*command, "--python", str(HERE / "blender_scene.py"), "--", str(self.order)]
 
     def attach(self, folder: Path):
         from tik_manager5_hub.api import connect_dcc
@@ -91,7 +96,7 @@ class Set:
         old.hide()
         window = MainWindow(connect_dcc(str(self.runtime)), settings, live_updates=False)
         window.attach_dcc()
-        window.resize(1250, 800)
+        window.resize(1390, 800)
         window.show()
         self.studio.window = window
         return window

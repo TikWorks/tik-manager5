@@ -196,6 +196,14 @@ def test_session_over_the_krita_handler(krita, project):
     published = session.publish("first")
     assert published.ok, (published.message, published.details)
 
+    # Import and Reference, over nodes that cannot be hashed.
+    version = published.publish_version.id
+    for mode in ("reference", "import"):
+        came_in = session.ingest(version, mode)
+        assert came_in.ok, came_in.message
+    ways = [(n.type(), handler.ingest_info(n)["mode"]) for n in session._stamped(version)]
+    assert ways == [("filelayer", "reference"), ("paintlayer", "import")]
+
 
 # -- plugins ---------------------------------------------------------------------------------
 

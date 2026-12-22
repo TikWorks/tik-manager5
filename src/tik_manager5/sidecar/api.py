@@ -21,7 +21,6 @@ import logging
 import os
 import platform
 import secrets
-import sqlite3
 import sys
 import threading
 import time
@@ -33,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from tik_manager5 import __version__
+from tik_manager5.core import sqlite as sqlite3
 from tik_manager5.core.annotations import RESERVED_ANNOTATION_FIELDS as RESERVED_FIELDS
 from tik_manager5.core.annotations import tracker_field
 from tik_manager5.core.errors import PermissionDenied

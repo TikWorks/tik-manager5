@@ -57,6 +57,11 @@ class Node:
         self.pixels = None
         self.scaling = ("None", "Bicubic")
 
+    def __eq__(self, other):  # libkis compares the node behind the wrapper, and so
+        return isinstance(other, Node) and other._uid == self._uid
+
+    __hash__ = None  # its nodes cannot be hashed
+
     def name(self):
         return self._name
 
@@ -117,6 +122,7 @@ class Document:
         self.fps = 24
         self.clip = [0, 100]
         self.playback = [0, 100]
+        self.later = {}
         self.time = 7
         self.root = Node(self, "root", "grouplayer")
         self.root.addChildNode(Node(self, "Background"), None)
@@ -193,10 +199,10 @@ class Document:
         return self.clip[1]
 
     def setFullClipRangeStartTime(self, value):  # noqa: N802
-        self.clip[0] = value
+        self.later["clip"] = [value, self.clip[1]]
 
     def setFullClipRangeEndTime(self, value):  # noqa: N802
-        self.clip[1] = value
+        self.later["clip"] = [self.clip[0], value]
 
     def playBackStartTime(self):  # noqa: N802
         return self.playback[0]
@@ -205,7 +211,12 @@ class Document:
         return self.playback[1]
 
     def setPlayBackRange(self, start, end):  # noqa: N802
-        self.playback = [start, end]
+        self.later["playback"] = [start, end - 1]  # libkis takes the length for end - start
+
+    def waitForDone(self):  # noqa: N802
+        """Krita 5.3 sets ranges in the background, each from the range it found."""
+        self.__dict__.update(self.later)
+        self.later = {}
 
     def currentTime(self):  # noqa: N802
         return self.time
