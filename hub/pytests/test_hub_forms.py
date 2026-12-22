@@ -152,12 +152,14 @@ def test_plugin_options_follow_their_rules(qtbot):
     assert fields["folder"].placeholderText() == "Empty: next to the scene"
     assert isinstance(fields["tags"], DictEditor)
     fields["crf"].setText("80")
-    assert form.values() == {} and form.problems() == ["crf: 80 is not allowed"]
+    assert form.values() == {} and form.problems() == ["crf: 80 must be at most 51."]
     fields["crf"].setText("18")
     assert form.values() == {"crf": 18}
     assert form.form.isRowVisible(form.fields[("crf",)])
     fields["format"].setCurrentIndex(fields["format"].findData("image"))
     assert not form.form.isRowVisible(form.fields[("crf",)])
+    fields["crf"].setText("80")
+    assert form.problems() == []  # hidden, so it stops nothing
     fields["tags"].add("b", "2")
     assert form.values()["tags"] == {"a": "1", "b": "2"}
 
@@ -177,8 +179,37 @@ def test_an_infinite_number_keeps_the_default(qtbot):
     fields["step"].setText("1e999")
     fields["size"].setText("1, inf")
     assert form.values() == {}  # no OverflowError: the defaults stay
-    assert form.problems() == ["step: 1e999 is not allowed", "size: 1, inf is not allowed"]
+    assert form.problems() == [
+        "step: 1e999 is not a number.",
+        "size: 1, inf is not a list of numbers.",
+    ]
     form.update_visibility()
+
+
+def test_a_refused_value_is_marked_and_kept_for_when_the_plugin_comes_back(qtbot):
+    form = _SettingsForm()
+    qtbot.addWidget(form)
+    crf = {"crf": {"type": "int", "default": 23, "min": 0, "max": 51, "label": "Quality"}}
+    preview = {"name": "preview", "label": "Preview", "settings": crf}
+    form.show_plugin(preview, None, {})
+    editor = form.editors[("crf",)][0]
+    editor.setText("80")
+    editor.editingFinished.emit()
+    assert editor.property("role") == "invalid"
+    assert not form.problem.isHidden()
+    assert form.problem.text() == "Quality: 80 must be at most 51."
+
+    form.show_plugin({"name": "usd", "label": "USD", "settings": {}}, None, {})
+    assert form.problem.isHidden()
+    assert form.problems() == ["Preview: 80 is not a value it takes."]
+    assert form.problems({"usd"}) == []  # a plugin that does not run stops nothing
+
+    form.show_plugin(preview, None, {})
+    editor = form.editors[("crf",)][0]
+    assert editor.text() == "80" and not form.problem.isHidden()
+    editor.setText("18")
+    editor.editingFinished.emit()
+    assert form.problem.isHidden() and not editor.property("role") and form.problems() == []
 
 
 def test_metadata_definitions_take_a_range(qtbot, opened):

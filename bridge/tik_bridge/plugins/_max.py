@@ -18,7 +18,7 @@ import fnmatch
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from tik_bridge.plugins import _frames
-from tik_manager5.plugins.api import PluginContext, PluginFailure, PluginSkipped
+from tik_manager5.plugins.api import IngestRequest, PluginContext, PluginFailure, PluginSkipped
 from tik_manager5.plugins.settings import Setting
 
 
@@ -87,7 +87,21 @@ def objects_setting() -> Setting:
 
 
 def up_axis_setting() -> Setting:
-    return Setting("y", type="str", label="Up Axis", choices=("y", "z"))
+    return Setting("y", type="str", label="Up Axis", choices=("y", "z"), from_metadata="up_axis")
+
+
+def up_axis_of(request: IngestRequest, context: PluginContext) -> str:
+    """The up axis a cache was written with: what its publish recorded, else (as TM4) the
+    ``up_axis`` metadata of the work it came from, then of the receiving task, else "y"."""
+    for value in (
+        request.up_axis,
+        context.source_metadata.get("up_axis"),
+        context.metadata.get("up_axis"),
+    ):
+        axis = str(value or "").strip().lower()[:1]
+        if axis in ("y", "z"):
+            return axis
+    return "y"
 
 
 def frames_for(

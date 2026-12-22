@@ -15,7 +15,7 @@ loaded like validators: from entry points and the studio, project and user plugi
   :class:`HookOutcome` the caller shows.
 
 In-process listeners (:meth:`Hooks.listen`) hear every ``post`` event without being
-plugins: a DCC panel refreshes its version list there.
+plugins: a tool's own window refreshes its version list there.
 
 Python 3.9 syntax: the bridge imports this inside DCCs.
 """
@@ -133,7 +133,7 @@ class Hooks:
     # -- listeners ---------------------------------------------------------------------
 
     def listen(self, listener: Listener) -> Listener:
-        """Hear every ``post`` event in this process (a panel refreshing its versions)."""
+        """Hear every ``post`` event in this process (a tool's window refreshing its versions)."""
         self._listeners.append(listener)
         return listener
 
@@ -189,7 +189,7 @@ class Hooks:
         for listener in list(self._listeners):
             try:
                 listener(event)
-            except Exception:  # noqa: BLE001 - a panel's trouble never fails a save
+            except Exception:  # noqa: BLE001 - a listener's trouble never fails a save
                 _log.warning("hook listener %r failed", listener, exc_info=True)
         return outcomes
 

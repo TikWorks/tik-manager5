@@ -22,6 +22,10 @@ class Alembic(Ingestor):
 
     def ingest(self, request: IngestRequest, context: PluginContext) -> InputStamp:
         _max.handler(context).ingest(
-            str(request.path), request.publish_version_id, request.number, "import"
+            str(request.path),
+            request.publish_version_id,
+            request.number,
+            "import",
+            up_axis=_max.up_axis_of(request, context),
         )
         return self.stamp(request)

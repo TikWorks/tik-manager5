@@ -9,7 +9,7 @@ description drives parameter validation, ``engine.describe`` and the protocol
 document (``docs/source/developers_guide/sidecar_protocol.md``).
 
 Scene-writing operations (``new_work_version``, ``save``, ``publish``) need a live DCC
-scene handler, so they are not exposed here. The DCC panel calls them on its own
+scene handler, so they are not exposed here. The DCC bridge calls them on its own
 in-process ``Engine``.
 """
 

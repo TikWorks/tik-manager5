@@ -13,7 +13,7 @@ from tik_manager5.engine import Engine
 from tik_manager5.engine.errors import InvalidName, ReadOnlyProject, WrongKind
 from tik_manager5.engine.grants import Grants
 from tik_manager5.engine.settings import Studio, UserSettings, acceptance_id
-from tik_manager5.engine.studios import KnownStudio, KnownStudios
+from tik_manager5.engine.studios import KnownStudio, KnownStudios, take_back
 
 from .conftest import ADAM, ARDA
 
@@ -345,3 +345,90 @@ def test_reviving_a_released_project_needs_the_studio_to_allow_it(tmp_path, stud
     admin = Engine.open(root, ARDA, host="ws1")
     admin.bind_studio(x)
     assert x.acceptance(project_id) is not None
+
+
+def test_what_a_release_changes(tmp_path):
+    """TM5-190: the studio's roles, grants and access mode stop; the binding on the project,
+    who its people are and the studio's other settings stay."""
+    from tik_manager5.engine.identity import resolve
+    from tik_manager5.engine.people import People
+
+    folder = tmp_path / "x_common"
+    folder.mkdir()
+    Studio.init(folder, "Studio X", ARDA, owner_login="arda")
+    me = resolve(Studio(folder, ARDA), login="arda").principal
+    x = Studio(folder, me, max_age=0)
+    jane = People(x).add("Jane Doe", logins=["jane"])
+    x.set("categories", "Groom", {"type": "asset"})
+    x.set("roles", "super", {"label": "Supervisor", "capabilities": ["review"]})
+    UserSettings.load().set("general", "studio_folder", str(folder))
+    root = tmp_path / "show"
+    root.mkdir()
+    Engine.open(root, me, host="ws1").create_project("Show")
+
+    def seen():
+        engine = Engine.open(root, jane.principal(), host="ws2")
+        project_id = engine.ctx.project_id()
+        policy = engine.ctx.policy
+        return {
+            "mode": policy.mode(),
+            "may": policy.allows(engine.principal, "create_structure", project_id),
+            "super": "super" in policy.rights().roles(),
+            "why": engine.studio_choice().why,
+            "groom": "Groom" in engine.settings().categories(),
+            "uid": (engine.index.value(project_id, "studio") or {}).get("uid"),
+            "me": resolve(engine.studio(), login="jane").principal.id,
+        }
+
+    stays = {"groom": True, "uid": x.uid, "me": jane.id}
+    assert seen() == {"mode": "guardrails", "may": False, "super": True, "why": "accepted", **stays}
+    x.release(x.accepted_projects()[0].body["project_id"])
+    assert seen() == {"mode": "open", "may": True, "super": False, "why": "bound", **stays}
+    assert x.accepted_projects() == []
+    # Taking it back restores all of it, from the studio alone.
+    (gone,) = x.released_projects()
+    take_back(x, gone.body["project_id"])
+    assert seen() == {"mode": "guardrails", "may": False, "super": True, "why": "accepted", **stays}
+    assert x.released_projects() == []
+
+
+def test_taking_back_needs_an_admin_and_no_other_studio(tmp_path, studios):
+    from tik_manager5.core.errors import PermissionDenied
+    from tik_manager5.engine.errors import StudioNotFound
+
+    x, mine = studios
+    UserSettings.load().set("general", "studio_folder", str(x.folder))
+    engine = _project(tmp_path / "show", "Show")
+    project_id = engine.ctx.project_id()
+    with pytest.raises(StudioNotFound):
+        mine.take_back(project_id)  # never its project
+    x.release(project_id)
+    engine.bind_studio(mine)  # another studio has it now
+    KnownStudios.load().remember(mine)
+    with pytest.raises(WrongKind, match="Mine has accepted this project since"):
+        take_back(x, project_id)
+    assert x.acceptance(project_id) is None
+    mine.release(project_id)
+    x.set("access", "mode", "guardrails")
+    with pytest.raises(PermissionDenied):
+        take_back(Studio(x.folder, ADAM), project_id)
+    take_back(x, project_id)
+    assert x.acceptance(project_id) is not None
+
+
+def test_forgetting_a_studio_only_edits_this_machines_list(tmp_path, studios):
+    from tik_manager5.engine.errors import StudioNotFound
+    from tik_manager5.engine.studios import forget_studio
+
+    x, mine = studios
+    KnownStudios.load().remember(x)
+    KnownStudios.load().remember(mine)
+    UserSettings.load().set("general", "studio_folder", str(mine.folder))
+    before = sorted(p.name for p in x.folder.rglob("*"))
+    with pytest.raises(WrongKind, match="Mine is your studio folder"):
+        forget_studio(mine.uid)
+    assert forget_studio(x.uid).name == "Studio X"
+    assert [e.uid for e in KnownStudios.load().entries] == [mine.uid]
+    assert sorted(p.name for p in x.folder.rglob("*")) == before
+    with pytest.raises(StudioNotFound):
+        forget_studio(x.uid)

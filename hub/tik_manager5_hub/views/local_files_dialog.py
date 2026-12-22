@@ -47,7 +47,16 @@ def _mb(size: int | float | None) -> str:
 
 
 class LocalFilesDialog(QDialog):
-    def __init__(self, api: HubApi, background, labels: dict[str, str] | None = None, parent=None):
+    def __init__(
+        self,
+        api: HubApi,
+        background,
+        labels: dict[str, str] | None = None,
+        parent=None,
+        *,
+        limit_gb: float = 0,
+    ):
+        """``limit_gb`` is the artist's Cache limit setting, where Free Local Space starts."""
         super().__init__(parent)
         self.api = api
         self.background = background
@@ -79,6 +88,7 @@ class LocalFilesDialog(QDialog):
         close.clicked.connect(self.accept)
         row.addWidget(close)
         outer.addLayout(row)
+        self.limit.setValue(float(limit_gb or 0))
         self.tabs.currentChanged.connect(self._tab_changed)
         self.load_files()
 

@@ -55,3 +55,13 @@ tik seat status
 ```
 
 `tik seat status` lists their tasks and says whether each submission was accepted.
+
+When the job is done:
+
+```
+tik seat leave
+```
+
+This forgets the login on their computer. It deletes no files, and says which folder they are in. If the
+newest work version of a work was never submitted, it stops and names it; `--yes` leaves anyway. You
+still have the seat until you revoke it, and to come back they need a new invitation.

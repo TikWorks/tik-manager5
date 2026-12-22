@@ -250,12 +250,12 @@ def mel_value(value: Any) -> str:
     return '"%s"' % str(value).replace('"', '\\"')
 
 
-def export_commands(options: Dict[str, Any], path: Path, selected: bool = False) -> List[str]:
+def export_commands(options: Dict[str, Any], path: Path) -> List[str]:
     """The MEL lines of one export: reset, every option, then ``FBXExport``."""
     lines = ["FBXResetExport;"]
     for key, value in options.items():
         prop = EXPORT_PROPERTIES.get(key)
         if prop is not None:
             lines.append("FBXProperty %s -v %s;" % (prop, mel_value(value)))
-    lines.append("FBXExport -f %s%s;" % (_extract.mel_path(path), " -s" if selected else ""))
+    lines.append("FBXExport -f %s;" % _extract.mel_path(path))
     return lines

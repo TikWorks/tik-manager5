@@ -6,7 +6,7 @@ TM5 does the same without a dialog choice: a publish version's category is linke
 tracker task by sync, so that task gets the comment.
 
 - ``after_publish`` is an engine publish hook (``Engine.publish_hooks``): it runs once the
-  publish version is committed, in whatever process published (the DCC panel, a farm job),
+  publish version is committed, in whatever process published (a DCC, a farm job),
   when the project's link says ``push_on_publish``. It never raises.
 - What happened is a ``tracker.<name>`` annotation on the publish version: ``posted`` (with
   the comment id) or ``pending`` (with why). ``push_pending`` (``tik tracker push``, the

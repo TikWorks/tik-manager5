@@ -463,6 +463,15 @@ class PublishWindow(QDialog):
                 f"{', '.join(blocking)} failed. Fix it, or ignore it with a reason, to publish."
             )
             return
+        planned = {
+            self.extracts.item(row, 1).data(Qt.ItemDataRole.UserRole)
+            for row in range(self.extracts.rowCount())
+        }
+        refused = self.form.problems(planned - set(options["skip"]))
+        if refused:
+            self.form.show_problems()
+            self.show_problem(" ".join(refused))
+            return
         self.show_problem("")
         self.events = []
         self.status.setText("Publishing...")
@@ -655,7 +664,11 @@ class PublishWindow(QDialog):
             return
         extract = self.extracts.item(rows[0].row(), 1).data(Qt.ItemDataRole.UserRole + 1)
         self._shown_extract = extract["plugin"]
-        plugin = {"label": extract["label"], "settings": extract.get("settings") or {}}
+        plugin = {
+            "name": extract["plugin"],
+            "label": extract["label"],
+            "settings": extract.get("settings") or {},
+        }
         # The fields show this category's values as their defaults, and where each value
         # that is not the plugin's own default came from (TM5-169).
         _with_defaults(plugin["settings"], extract.get("values") or {})

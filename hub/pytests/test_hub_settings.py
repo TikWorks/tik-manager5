@@ -410,6 +410,14 @@ def test_category_settings_for_one_plugin(qtbot, opened):
     value = editor.value()
     assert value["settings"] == {"alembic": {"Animation": {"sub_steps": 4, "start_frame": 1001.0}}}
 
+    # A value the plugin does not take keeps the dialog open and says why (TM5-189).
+    fields[("Animation", "sub_steps")].setText("0")
+    editor.accept()
+    assert not editor.result() and "Sub Steps: 0 must be at least 1." in editor.problem.text()
+    fields[("Animation", "sub_steps")].setText("4")
+    editor.accept()
+    assert editor.result()
+
 
 def test_plugin_settings_page_sets_a_plugin_for_the_project(qtbot, opened):
     """TM5-169: Project > Plugin Settings, one plugin at a time; a bound setting says
@@ -422,6 +430,14 @@ def test_plugin_settings_page_sets_a_plugin_for_the_project(qtbot, opened):
     assert ("Fx", "sub_steps") in fields and ("Animation", "sub_steps") in fields
     sources = [label.text() for label in page.form.findChildren(QLabel, "source")]
     assert "follows start_frame metadata" in sources
+    fields[("Animation", "sub_steps")].setText("many")
+    fields[("Animation", "sub_steps")].editingFinished.emit()
+    dialog.select_page("user/general")
+    assert not dialog.apply()  # TM5-189: it says which value, and nothing is written
+    assert dialog.current_page() == "project/plugins"
+    assert "Sub Steps: many is not a number." in dialog.problem.text()
+    resolved = opened.api.raw("settings.get", handle=opened.api.handle)
+    assert not [i for i in resolved["items"] if i["key"] == "alembic"]
     fields[("Animation", "sub_steps")].setText("3")
     fields[("Animation", "sub_steps")].editingFinished.emit()
     assert dialog.apply()

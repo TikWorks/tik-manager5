@@ -18,6 +18,7 @@ bridge (``tik_manager5.sidecar`` is imported when the host starts, not at import
 
 from __future__ import annotations
 
+import atexit
 import dataclasses
 import logging
 import os
@@ -25,6 +26,7 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Union
 
+from tik_bridge.scene_presence import ScenePresence
 from tik_bridge.session import ActionResult, Session
 
 LOG = logging.getLogger(__name__)
@@ -173,11 +175,16 @@ class DccHost:
         #: The newest ``since`` a hub has waited with: a hub that heard a change waits
         #: from it next (:meth:`heard`).
         self._latest_since = 0
+        #: Who has this open, kept current while a hub follows this DCC (TM5-187).
+        self.presence = self._scene_presence()
         self.api = None
         self.server = None
         self.discovery = None
         #: The DCC's version, read once on its main thread (``dcc_version``).
         self._dcc_version = None  # type: Optional[str]
+
+    def _scene_presence(self) -> ScenePresence:
+        return ScenePresence(lambda: list(self._sessions.values()), self.hub_attached)
 
     # -- life ----------------------------------------------------------------------------
 
@@ -237,8 +244,12 @@ class DccHost:
         except BaseException:
             server.close()
             raise
+        self.presence = self._scene_presence()  # a stopped one never starts again
         server.start()
         self.api, self.server = api, server
+        if not self.wake_hotkey:  # a DCC the hub must wake runs no thread in between
+            self.presence.start()
+        atexit.register(self.presence.stop)  # few DCCs call stop()
         return self
 
     def stop(self) -> None:
@@ -256,8 +267,8 @@ class DccHost:
                 os.rmdir(os.path.dirname(self.discovery))
             except OSError:
                 pass
-        for session in self._sessions.values():
-            session.close()
+        self.presence.stop()
+        atexit.unregister(self.presence.stop)
         self._sessions.clear()
         self.api.close_all()
         with self._changed:
@@ -302,6 +313,7 @@ class DccHost:
             gen = self._hub_gen
             self._held_gens.append(gen)
             self._latest_since = max(self._latest_since, int(since))
+            self.presence.wake()
             try:
                 if self._seq <= since and self.server is not None:
                     self._changed.wait(timeout)
@@ -337,6 +349,7 @@ class DccHost:
         with self._changed:
             self._hub_gen += 1
             self._said_closed = True
+        self.presence.wake()
 
     def hub_spawned(self) -> None:
         """This DCC just started a hub: a "closed" said before is the previous hub's, and
@@ -356,6 +369,7 @@ class DccHost:
         take them for one and close itself."""
         with self._changed:
             self._hub_gen += 1
+        self.presence.wake()
 
     # -- state ---------------------------------------------------------------------------
 
@@ -419,6 +433,7 @@ class DccHost:
             ctx = None
             updates = 0
             read_only = None
+            session = found = None
             if handle:
                 session = self.session(handle)
                 # The inventory works the context out too: one refresh and one presence
@@ -438,6 +453,7 @@ class DccHost:
                     ctx["latest_text"] = found.latest_text
                 else:
                     read_only = session.read_only()
+            self.presence.saw(handle or "", scene or "", session, found)
             return {
                 "scene": scene or "",
                 "modified": modified,
@@ -476,6 +492,7 @@ class DccHost:
         project = self.api.project(handle)
         with project.lock:
             result = self._call_in_main(lambda: action(session))
+        self.presence.wake()  # it may have written the note
         if notify:
             self.notify()
         return result_dict(result)

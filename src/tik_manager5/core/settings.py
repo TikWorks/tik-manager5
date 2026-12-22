@@ -733,14 +733,6 @@ _LOCALIZATION = _keys(
             "Warn the artist when a work version has stayed only on their machine this "
             "many days. 0: never.",
         ),
-        (
-            "keep_local_after_send",
-            "boolean",
-            True,
-            "Keep local copy after send",
-            "Keep the local copy as the artist's working file after it is sent; Free Local "
-            "Space removes it later.",
-        ),
     ],
 )
 

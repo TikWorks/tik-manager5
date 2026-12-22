@@ -2,7 +2,7 @@
 
 TM4 could only start a new project from a mesh, closing the open one. Here a mesh starts
 a project when none is open (TM4's Base Color, Specular, Roughness and Bump channels,
-the publish's frame range) and is added to the open project otherwise. The scene
+the metadata's frame range) and is added to the open project otherwise. The scene
 inventory updates it to a newer publish as a new geometry version of the same object,
 so the painting stays.
 
@@ -26,10 +26,20 @@ class Mesh(Ingestor):
 
     def ingest(self, request: IngestRequest, context: PluginContext) -> InputStamp:
         dcc = _mari.handler(context)
+        # The receiving task's frame range; with no project open there is no such task yet,
+        # so (as TM4) the range of the work that published the mesh.
+        frames = {
+            key: context.metadata.get(key, context.source_metadata.get(key))
+            for key in ("start_frame", "end_frame")
+        }
         _mari.run(
             self.label,
             lambda: dcc.ingest(
-                str(request.path), request.publish_version_id, request.number, request.mode
+                str(request.path),
+                request.publish_version_id,
+                request.number,
+                request.mode,
+                frames=frames,
             ),
         )
         return self.stamp(request)

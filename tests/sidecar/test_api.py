@@ -160,7 +160,7 @@ def test_work_versions_and_publish_versions(api, opened, tmp_path):
     assert c("work_versions.latest", work_id=work_id) is None
     assert c("publishes.of_work", work_id=work_id) is None
 
-    # Scene-writing calls happen in-process (the DCC panel); the hub only reads.
+    # Scene-writing calls happen in-process (the DCC); the hub only reads.
     engine = api.project(opened["handle"]).engine
     v1 = engine.new_work_version(work_id, FakeSceneHandler())
     v2 = engine.new_work_version(work_id, FakeSceneHandler())

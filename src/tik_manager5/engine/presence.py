@@ -1,7 +1,8 @@
 """Presence: who has a work open. Advisory only; it never blocks a save or an open.
 
-Opening a work writes this actor's note (``store.write_presence``); the panel
-heartbeats it on a timer; closing clears it. The hub and panel show the others:
+Opening a work writes this actor's note (``store.write_presence``); while a hub follows
+the DCC, the bridge heartbeats it (``tik_bridge.scene_presence``); closing clears it. The
+hub shows the others:
 "Adam has had this open since 10:02".
 
 Liveness rule
@@ -50,7 +51,7 @@ __all__ = [
     "parse_time",
 ]
 
-#: Seconds between heartbeats the panel sends.
+#: Seconds between the heartbeats of an open work.
 DEFAULT_HEARTBEAT_INTERVAL = 60.0
 #: Wall-clock display fallback for notes a reader has not watched change yet.
 DEFAULT_EXPIRE_AFTER = timedelta(minutes=10)

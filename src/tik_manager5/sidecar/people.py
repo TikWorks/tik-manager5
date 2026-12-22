@@ -38,7 +38,8 @@ PERSON = Param("id", "string", description="The person's id.")
 
 
 def acting_studio(api: SidecarApi, p: dict[str, Any]) -> Studio:
-    """The studio a people call works on, written as the person this login is there."""
+    """The studio a people call works on, written as the person this login is there: a
+    studio change is never written as the sidecar's requested ``--principal`` (0013)."""
     if p.get("handle"):
         studio = api.project(p["handle"]).engine.studio()
     else:

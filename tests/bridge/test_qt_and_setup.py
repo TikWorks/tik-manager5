@@ -1,4 +1,4 @@
-"""Qt shim import safety, the panel, Python 3.9 syntax of the bridge, and the Maya setup."""
+"""Qt shim import safety, Python 3.9 syntax of the bridge, and the Maya setup."""
 
 from __future__ import annotations
 
@@ -44,16 +44,9 @@ def test_qt_shim_imports_without_bindings(monkeypatch):
             qt.require()
         with pytest.raises(ImportError):  # QtUnavailable is an ImportError
             qt.Signal()
-        # The panel module still imports; building a panel raises the clear error.
-        import tik_bridge.panel as panel
-
-        panel = importlib.reload(panel)
-        with pytest.raises(qt.QtUnavailable):
-            panel.TikPanel(session=None)
     finally:
         monkeypatch.undo()
         importlib.reload(qt)
-        importlib.reload(importlib.import_module("tik_bridge.panel"))
 
 
 def test_qt_shim_rejects_unknown_forced_api(monkeypatch):
@@ -68,79 +61,6 @@ def test_qt_shim_rejects_unknown_forced_api(monkeypatch):
     finally:
         monkeypatch.delenv("TIK_QT_API")
         importlib.reload(qt)
-
-
-def _qt_or_skip():
-    if not os.environ.get("QT_QPA_PLATFORM"):
-        os.environ["QT_QPA_PLATFORM"] = "offscreen"  # headless: never open a display
-    from tik_bridge import qt
-
-    if not qt.available():
-        pytest.skip("no working PySide6/PySide2 here")
-    app = qt.QtWidgets.QApplication.instance() or qt.QtWidgets.QApplication([])
-    return qt, app
-
-
-def test_panel_smoke(session, project, handler):
-    _qt_or_skip()
-    from tik_bridge.panel import BUTTONS, TikPanel
-
-    panel = TikPanel(session)
-    assert set(panel.buttons) == {b[0] for b in BUTTONS}
-    assert panel.context_label.text() == "Untitled scene"
-    assert panel.chip_label.text() == project["engine"].chip()
-    assert panel.chip_label.text().endswith("No studio")
-    assert not panel.buttons["save"].isEnabled()
-    assert panel.buttons["send"].isHidden()  # only for work saved on this machine
-
-    # Save New Work, with the dialog answered.
-    category_id = project["category"].id
-    panel.ask_new_work = lambda: (category_id, "main")
-    panel.notes.setPlainText("first pass")
-    result = panel.run("new_work")
-    assert result.ok
-    assert panel.context_label.text() == "anim / Animation / v001, yours"
-    assert panel.buttons["save"].isEnabled()
-    assert panel.notes_text() == ""
-
-    # Publish, then Save: saved over the same version (decision 0018).
-    panel.buttons["publish"].click()
-    assert panel.last_result.ok, panel.last_result.message
-    handler.modified = True
-    panel.buttons["save"].click()
-    assert panel.last_result.ok and not panel.last_result.fell_back
-    assert panel.context_label.text() == "anim / Animation / v001, yours"
-
-    # Published with no copy of the scene: the panel says Save became New Version.
-    def extract(folder):
-        (folder / "mesh.abc").write_bytes(b"mesh")
-        return [("model", folder / "mesh.abc")]
-
-    project["engine"].publish(panel.last_result.work_version.id, extract, "model")
-    handler.modified = True
-    panel.buttons["save"].click()
-    assert panel.last_result.fell_back
-    assert panel.status.text().startswith("Save became New Version:")
-    assert "bold" in panel.status.styleSheet()
-    assert panel.context_label.text() == "anim / Animation / v002, yours"
-
-    session.hub_command = None
-    panel.run("open_hub")
-    assert not panel.last_result.ok
-    assert "Could not find the Tik Manager hub" in panel.status.text()
-    assert "Animation" in panel.context_label.text()  # a failed action keeps the context
-
-    # Presence: the timer heartbeats, closing the panel clears the note.
-    engine = project["engine"]
-    work_id = session.context().work_id
-    assert panel.heartbeat_timer.isActive()
-    assert panel.heartbeat_timer.interval() == int(session.heartbeat_interval * 1000)
-    panel.heartbeat()
-    assert [p.user for p in engine.store.read_presence(work_id)] == ["arda"]
-    panel.close()
-    assert engine.store.read_presence(work_id) == []
-    assert not panel.heartbeat_timer.isActive()
-    panel.deleteLater()
 
 
 def test_bridge_is_python39_syntax():
@@ -220,39 +140,3 @@ def test_tik_manager_icons_have_one_origin():
         assert Path(hub_icons.path(icons.HUB)) == origin / icons.HUB
     finally:
         sys.path.remove(str(hub))
-
-
-def test_panel_send_to_studio(session, project, monkeypatch, tmp_path):
-    """Local work (TM5-133): the panel says the version is only here and offers Send."""
-    _qt_or_skip()
-    from tik_bridge.panel import TikPanel
-
-    monkeypatch.setenv("TIK_LOCAL_FILES", str(tmp_path.parent / (tmp_path.name + "-local")))
-    project["engine"].set_setting("localization", "policy", "required")
-    project["engine"].local.forget_settings()
-    panel = TikPanel(session)
-    panel.ask_new_work = lambda: (project["category"].id, "main")
-    assert panel.run("new_work").ok
-    assert panel.status.text().endswith("v001 on this machine (not sent to the studio).")
-    assert panel.context_label.text().endswith("on this machine (not sent)")
-    assert not panel.buttons["send"].isHidden()
-    panel.buttons["send"].click()
-    assert panel.last_result.ok, panel.last_result.message
-    assert panel.buttons["send"].isHidden()
-    assert panel.context_label.text() == "anim / Animation / v001, yours"
-    panel.close()
-    panel.deleteLater()
-
-
-def test_panel_refreshes_when_a_save_happens_elsewhere(session, project, handler):
-    """A save made from the hub or a script reaches the panel through the engine's
-    post-save hooks (TM5-170), with no timer tick."""
-    _qt_or_skip()
-    from tik_bridge.panel import TikPanel
-
-    panel = TikPanel(session)
-    assert panel.context_label.text() == "Untitled scene"
-    assert session.new_work(project["category"].id, "main").ok  # not through the panel
-    assert panel.context_label.text() == "anim / Animation / v001, yours"
-    panel.close()
-    assert panel._hook_listener not in session.engine.hooks._listeners

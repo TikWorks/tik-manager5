@@ -1,14 +1,13 @@
-"""The panel's brain: five actions over the engine, and no Qt.
+"""The DCC's side of the hub: the scene actions over the engine, and no Qt.
 
 ``Session`` binds an engine to a DCC handler and works out where the open scene
 sits (which work version of which work, whose) with ``Engine.context_for_path``,
-an indexed lookup of the scene path. The five panel actions, named as Tik
+an indexed lookup of the scene path. The main actions, named as Tik
 Manager 4 names them, are:
 
 - ``save``: overwrite the open work version. When the engine refuses
   (``IncrementVersionRequired``: someone else's work version, or a published
-  one) it increments the version instead and says why, so the panel can tell
-  the artist.
+  one) it increments the version instead and says why, so the artist is told.
 - ``increment_version`` (TM4's Increment Version): save the next work version
   of the current work, with notes.
 - ``new_work`` (TM4's Save New Work): create (or reuse) a work in a category,
@@ -36,9 +35,10 @@ Maya 2023, Houdini 19.5 and Nuke 14 on runs every action. Older DCC Pythons get
 
 Presence: opening a work version, starting a new work and incrementing the
 version write this user's presence note for the work (``Engine.open_presence``).
-The panel calls ``heartbeat`` on a timer (every ``heartbeat_interval`` seconds),
-which also notices a scene opened through the DCC's own File menu, and ``close``
-clears the note. ``SessionContext.open_by`` lists the others who have the work
+While a hub follows the DCC, ``scene_presence`` keeps the note on the open scene
+(``follow``, also for one opened through the DCC's own File menu) and refreshes it
+every ``heartbeat_interval`` seconds (``heartbeat``); ``close`` clears it.
+``SessionContext.open_by`` lists the others who have the work
 open, and the label says "also open by Adam since 10:02". Presence is advisory:
 it never blocks an action, and a presence failure never fails one.
 
@@ -64,6 +64,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import weakref
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
@@ -548,7 +550,7 @@ def _saved_text(record: Any, number: Optional[int] = None) -> str:
 
 @dataclasses.dataclass
 class ActionResult:
-    """What an action did, for the panel to show."""
+    """What an action did, for the hub or the DCC's message to show."""
 
     action: str
     ok: bool
@@ -591,7 +593,7 @@ def _increment_version_required():
 
 
 class Session:
-    """The five panel actions for one DCC handler over one engine.
+    """The scene actions for one DCC handler over one engine.
 
     ``runner`` is a ``tik_manager5.workflows.WorkflowRunner``, a
     ``tik_manager5.plugins.PublishRunner`` (run as a workflow runner), or anything with
@@ -621,8 +623,14 @@ class Session:
         self.hub_command = hub_command if hub_command is not None else os.environ.get(HUB_ENV)
         self._launcher = launcher or _spawn
         self._hub_finder = hub_finder or find_hub_command
-        #: The work this session holds a presence note for.
+        #: The work this session holds a presence note for, the work version the note
+        #: names, and when it was last written (``clock``). Actions write it on the DCC's
+        #: main thread, ``scene_presence`` on its own: one at a time.
         self.presence_work: Optional[str] = None
+        self.presence_version: Optional[str] = None
+        self.presence_at = float("-inf")
+        self.clock: Callable[[], float] = time.monotonic
+        self._presence_lock = threading.RLock()
         #: The last result of each validator ``validate`` ran: ``fix`` and ``select`` use it.
         self._checked: dict = {}
         #: The running (or last) publish's step events, for the publish window.
@@ -727,7 +735,7 @@ class Session:
         """Who else has ``work_id`` open. Empty when presence cannot be read."""
         try:
             seen = self.engine.who_has_open(work_id)
-        except Exception as exc:  # presence is advisory; never break the panel
+        except Exception as exc:  # presence is advisory; never break the caller
             LOG.debug("could not read presence of %s: %s", work_id, exc)
             return []
         return [
@@ -740,17 +748,6 @@ class Session:
             )
             for o in seen
         ]
-
-    def chip_text(self) -> str:
-        """Who acts and which studio applies: the same chip the hub shows, from the same
-        engine (decision 0013). Empty when the engine cannot say."""
-        chip = getattr(self.engine, "chip", None)
-        if chip is None:
-            return ""
-        try:
-            return str(chip())
-        except Exception:  # noqa: BLE001 - the chip never breaks the panel
-            return ""
 
     def context_label(self) -> str:
         ctx = self.context()
@@ -797,52 +794,56 @@ class Session:
 
     @property
     def heartbeat_interval(self) -> float:
-        """Seconds between ``heartbeat`` calls the panel should make."""
+        """Seconds between ``heartbeat`` calls while a work is open."""
         return float(getattr(self.engine, "heartbeat_interval", 60.0))
 
     def _track(self, work_id: str, work_version_id: Optional[str]) -> None:
         """Hold a presence note for ``work_id`` (and only it). Never raises."""
-        try:
-            if self.presence_work == work_id:
-                self.engine.heartbeat(work_id, work_version_id=work_version_id)
-                return
+        with self._presence_lock:
+            self.presence_at = self.clock()  # also when it fails: tried again in an interval
+            try:
+                if self.presence_work == work_id:
+                    self.engine.heartbeat(work_id, work_version_id=work_version_id)
+                    self.presence_version = work_version_id
+                    return
+                if self.presence_work is not None:
+                    self.engine.close_presence(self.presence_work)
+                    self.presence_work = self.presence_version = None
+                self.engine.open_presence(
+                    work_id, work_version_id=work_version_id, dcc=self.handler.name
+                )
+                self.presence_work, self.presence_version = work_id, work_version_id
+            except Exception as exc:  # presence is advisory
+                LOG.debug("presence for %s failed: %s", work_id, exc)
+
+    def follow(self, ctx: Optional[SessionContext]) -> None:
+        """The open scene is ``ctx``: move this user's note there, or clear it (None: an
+        untitled or foreign scene). Writes nothing when the note already says so. Asks the
+        DCC nothing, so any thread may call it. Never raises."""
+        with self._presence_lock:
+            if ctx is None:
+                self.close()
+            elif (self.presence_work, self.presence_version) != (ctx.work_id, ctx.work_version_id):
+                self._track(ctx.work_id, ctx.work_version_id)
+
+    def heartbeat(self) -> None:
+        """Keep this user's presence note fresh, if there is one: one small write, on any
+        thread. Never raises."""
+        with self._presence_lock:
             if self.presence_work is not None:
-                self.engine.close_presence(self.presence_work)
-                self.presence_work = None
-            self.engine.open_presence(
-                work_id, work_version_id=work_version_id, dcc=self.handler.name
-            )
-            self.presence_work = work_id
-        except Exception as exc:  # presence is advisory
-            LOG.debug("presence for %s failed: %s", work_id, exc)
-
-    def heartbeat(self) -> Optional[SessionContext]:
-        """Keep this user's presence note fresh; call it on a timer.
-
-        Follows the open scene: a scene opened through the DCC's own menus moves
-        the note to its work, an untitled or foreign scene clears it. Returns the
-        context it found. Never raises.
-        """
-        try:
-            ctx = self.context()
-        except Exception as exc:
-            LOG.debug("heartbeat could not read the context: %s", exc)
-            return None
-        if ctx is None:
-            self.close()
-        else:
-            self._track(ctx.work_id, ctx.work_version_id)
-        return ctx
+                self._track(self.presence_work, self.presence_version)
 
     def close(self) -> None:
-        """Clear this user's presence note (the panel or the DCC is closing). Never raises."""
-        work_id, self.presence_work = self.presence_work, None
-        if work_id is None:
-            return
-        try:
-            self.engine.close_presence(work_id)
-        except Exception as exc:
-            LOG.debug("could not clear presence of %s: %s", work_id, exc)
+        """Clear this user's presence note (the hub left or the DCC is closing). Never
+        raises."""
+        with self._presence_lock:
+            work_id, self.presence_work, self.presence_version = self.presence_work, None, None
+            if work_id is None:
+                return
+            try:
+                self.engine.close_presence(work_id)
+            except Exception as exc:
+                LOG.debug("could not clear presence of %s: %s", work_id, exc)
 
     def set_project(self) -> List[str]:
         """Point the DCC at this project (``handler.set_project_context``), with every other
@@ -912,30 +913,6 @@ class Session:
                 details=project + self._mismatches(ctx.work_id) + self._hook_lines(),
             )
         )
-
-    def local_state(self) -> Optional[dict]:
-        """Where the open work version's file is, from records alone (decision 0014): the
-        engine's ``storage_state``; None without a context."""
-        ctx = self.context()
-        if ctx is None:
-            return None
-        try:
-            return self.engine.storage_state([ctx.work_version_id]).get(ctx.work_version_id)
-        except Exception as exc:  # a state is display only
-            LOG.debug("could not read where v%03d is: %s", ctx.number, exc)
-            return None
-
-    def send_to_studio(self) -> ActionResult:
-        """Send to Studio: send the open work version from this machine to the project
-        folder, verified (decision 0014)."""
-        ctx = self.context()
-        if ctx is None:
-            return ActionResult("send", False, "This scene is not a Tik Manager work version yet.")
-        try:
-            (result,) = self.engine.send([ctx.work_version_id])
-        except Exception as exc:
-            return _failed("send", exc)
-        return ActionResult("send", bool(result.ok), result.message)
 
     def send_on_exit(self, budget: float = EXIT_SEND_BUDGET) -> Optional[str]:
         """The DCC is closing (decision 0014, ``send_on_close``): queue every version this
@@ -1114,7 +1091,7 @@ class Session:
 
     def _preflight_refusal(self, action: str, record_id: str, check: str):
         """An ActionResult refusing ``action`` when a pre-flight finding blocks it, else
-        None. Its ``details`` list every finding, so the panel can say what to fix."""
+        None. Its ``details`` list every finding, so the artist is told what to fix."""
         found = self.check(check, record_id)
         blocking = [f for f in found if f.get("blocking")]
         if not blocking:
@@ -2806,6 +2783,7 @@ class Session:
             sequential=sequential,
             frames=dict(frames) if frames else None,
             colorspace=colorspace,
+            up_axis=str(entry.get("up_axis") or ""),
         )
         plugin = registry.get("ingestor", chosen["name"], runner.dcc).plugin()
         before = self._stamped(publish_version_id)

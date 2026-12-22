@@ -304,6 +304,7 @@ QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus, QSpinBo
 QDoubleSpinBox:focus {{ border: 1px solid {contrast}; }}
 QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {{
     color: {muted}; background: {surface}; font-style: italic; }}
+QLineEdit[role="invalid"], QLineEdit[role="invalid"]:focus {{ border: 1px solid {danger}; }}
 QLineEdit[role="search"] {{ border-radius: 2px; padding: 3px 8px; }}
 QLineEdit[role="filter"] {{ border-radius: 2px; padding: 4px 8px; }}
 QLineEdit[role="filter-active"] {{ border-radius: 2px; padding: 4px 8px;

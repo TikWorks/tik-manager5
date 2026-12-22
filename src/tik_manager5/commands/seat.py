@@ -9,6 +9,7 @@ On the freelancer's machine::
     tik seat pull                                  # inputs and the task's files
     tik seat save Shots/SH010/anim/Animation scene.blend --work main --dcc blender
     tik seat submit <work version id> --element cache=shot.abc --entry cache
+    tik seat leave                                 # forget its login here; its files stay
 
 The gateway is a separate program (``python gateway/run_gateway.py``); see
 docs/decisions/0007-gateway-and-external-seats.md and docs/source/studio_guide/gateway.md.
@@ -94,6 +95,20 @@ def register(subparsers) -> None:
     )
     submit.add_argument("--json", action="store_true", help="print JSON")
     submit.set_defaults(func=run_submit)
+
+    leave = actions.add_parser(
+        "leave",
+        help="forget a seat's login on this machine; its files stay",
+        description="Forgets the seat's saved login on this machine. Its files are not "
+        "deleted: it says where they are. The studio still has the seat until it revokes it, "
+        "and coming back needs a new invitation. When the newest work version of a work was "
+        "never submitted it stops and lists it, unless you give --yes.",
+    )
+    leave.add_argument(
+        "alias", nargs="?", help="which seat (needed when this machine has more than one)"
+    )
+    leave.add_argument("--yes", action="store_true", help="leave even with work not submitted")
+    leave.set_defaults(func=run_leave)
 
 
 def _seat_argument(parser: argparse.ArgumentParser) -> None:
@@ -276,9 +291,64 @@ def run_submit(args: argparse.Namespace) -> int:
         )
     except (SeatError, TikError) as exc:
         raise _fail(exc) from None
+    sent = answer.get("submission")
+    if isinstance(sent, dict):  # so tik seat leave knows, without asking the gateway
+        Sandbox(profile.sandbox, profile.seat_id).mirror([sent])
     if args.json:
         print(json.dumps(answer, indent=2, sort_keys=True))
         return 0
     print(f"Submitted {answer['id']}: {answer['state']}. The studio validates it next;")
     print("`tik seat status` shows when it is live or why it was turned down.")
+    return 0
+
+
+def _not_submitted(profile: SeatProfile) -> list[str]:
+    """The seat's works whose newest work version was never submitted ("main v003"), from
+    the sandbox's own copy of the records: no gateway is asked, as it may be gone."""
+    sandbox = Sandbox(profile.sandbox, profile.seat_id)
+    if not sandbox.metadata_root.is_dir():
+        return []
+    index = sandbox.engine().index
+    newest: dict[str, Any] = {}
+    for record in index.records("work_version"):
+        if record.body.get("author") != profile.seat_id or index.is_deleted(record.id):
+            continue
+        work = record.parent_id or ""
+        if work not in newest or record.body["number"] > newest[work].body["number"]:
+            newest[work] = record
+    sent = {r.body.get("work_version_id") for r in index.records("submission")}
+    return sorted(
+        f"{index.label(work)} v{int(record.body['number']):03d}"
+        for work, record in newest.items()
+        if record.id not in sent
+    )
+
+
+def run_leave(args: argparse.Namespace) -> int:
+    profiles = SeatProfiles()
+    joined = [p.alias for p in profiles.all()]
+    if args.alias is None and len(joined) > 1:
+        raise CommandError(f"say which seat to leave: {', '.join(joined)}")
+    try:
+        profile = profiles.get(args.alias)
+    except SeatError as exc:
+        raise CommandError(str(exc)) from None
+    if not args.yes:
+        try:
+            waiting = _not_submitted(profile)
+        except (TikError, OSError, ValueError) as exc:
+            raise CommandError(
+                f"could not check {profile.sandbox} for work not submitted: {exc}. "
+                "Add --yes to leave anyway."
+            ) from None
+        if waiting:
+            raise CommandError(
+                f"not submitted yet: {', '.join(waiting)}. Submit first (tik seat submit), "
+                "or add --yes to leave anyway."
+            )
+    profiles.forget(profile.alias)
+    print(f"Left the seat {profile.alias!r}. Its login is forgotten on this machine.")
+    print(f"Its files are still in {profile.sandbox}")
+    print("Delete that folder yourself when you are done with it.")
+    print("To come back you need a new invitation from the studio.")
     return 0
