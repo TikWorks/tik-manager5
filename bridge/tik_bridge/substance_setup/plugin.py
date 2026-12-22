@@ -1,5 +1,5 @@
 """The Tik Manager menu in Substance 3D Painter's menu bar, and the project events that
-refresh an attached hub. ``python/startup/tik_manager5.py`` calls :func:`start_plugin`
+refresh an attached hub. ``python/startup/tik_manager5_menu.py`` calls :func:`start_plugin`
 and :func:`close_plugin`.
 
 TM4's ``close_plugin`` removed every top-level widget whose module started with

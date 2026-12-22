@@ -391,18 +391,18 @@ def test_install_writes_the_plugin_and_enables_it(tmp_path):
     kritarc.write_text("[General]\nfoo=1\n\n[python]\nenable_other=true\n")
     paths = krita_setup.install(str(pykrita), str(BRIDGE), "/engine", str(kritarc))
     desktop, init, _rc = (Path(p) for p in paths)
-    assert "X-KDE-Library=tik_manager5" in desktop.read_text()
+    assert "X-KDE-Library=tik_manager5_menu" in desktop.read_text()
     text = init.read_text()
     ast.parse(text, feature_version=(3, 9))
     assert repr(str(BRIDGE).replace("\\", "/")) in text and "extension.register()" in text
     lines = kritarc.read_text().splitlines()
-    assert lines[lines.index("[python]") + 1] == "enable_tik_manager5=true"
+    assert lines[lines.index("[python]") + 1] == "enable_tik_manager5_menu=true"
     assert "foo=1" in lines and "enable_other=true" in lines
     krita_setup.install(str(pykrita), str(BRIDGE), "/engine", str(kritarc))
     assert kritarc.read_text().count("enable_tik_manager5") == 1
     fresh = tmp_path / "new" / "kritarc"
     krita_setup.enable(str(fresh))
-    assert fresh.read_text() == "[python]\nenable_tik_manager5=true\n"
+    assert fresh.read_text() == "[python]\nenable_tik_manager5_menu=true\n"
 
 
 def test_detect_and_install_krita(tmp_path):
@@ -423,8 +423,8 @@ def test_detect_and_install_krita(tmp_path):
     assert (found.python, found.python_from, found.label) == ("3.10", "files", "Krita")
     actions = install(host, ["krita"], [found], BRIDGE, "")
     assert [(a.label, a.status) for a in actions] == [("Krita", "installed")]
-    assert (home / "Roaming" / "krita" / "pykrita" / "tik_manager5.desktop").is_file()
-    assert "enable_tik_manager5=true" in (home / "Local" / "kritarc").read_text()
+    assert (home / "Roaming" / "krita" / "pykrita" / "tik_manager5_menu.desktop").is_file()
+    assert "enable_tik_manager5_menu=true" in (home / "Local" / "kritarc").read_text()
     assert is_installed(host, found)
     removed = uninstall(host, ["krita"], [found], BRIDGE)
     assert [a.status for a in removed] == ["removed"] and not is_installed(host, found)

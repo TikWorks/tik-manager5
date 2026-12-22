@@ -399,11 +399,11 @@ def test_detect_and_install_mari(tmp_path):
     assert (found.version, found.python, found.python_from) == ("7.0v2", "3.10", "release")
     actions = install(host, ["mari"], [found], BRIDGE, "")
     assert [a.status for a in actions] == ["installed"]
-    assert (home / "Documents" / "Mari" / "Scripts" / "tik_manager5.py").is_file()
+    assert (home / "Documents" / "Mari" / "Scripts" / "tik_manager5_menu.py").is_file()
     assert is_installed(host, found)
     removed = uninstall(host, ["mari"], [found], BRIDGE)
     assert [a.status for a in removed] == ["removed"] and not is_installed(host, found)
-    other = home / "Documents" / "Mari" / "Scripts" / "tik_manager5.py"
+    other = home / "Documents" / "Mari" / "Scripts" / "tik_manager5_menu.py"
     other.write_text("# mine\n")  # never removes a file it did not write
     assert [a.status for a in uninstall(host, ["mari"], [found], BRIDGE)] == ["not installed"]
     assert other.is_file()
