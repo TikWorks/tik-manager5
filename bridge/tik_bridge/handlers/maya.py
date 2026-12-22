@@ -15,6 +15,7 @@ Python 3.9 syntax: this file runs inside Maya.
 from __future__ import annotations
 
 import json
+import logging
 import os
 from typing import Any, List, Mapping, Optional, Tuple
 
@@ -27,6 +28,8 @@ from tik_bridge.handlers.base import (
 )
 
 __all__ = ["MayaHandler", "MAYA_FILE_TYPES"]
+
+LOG = logging.getLogger(__name__)
 
 #: Extension -> ``cmds.file(type=...)``.
 MAYA_FILE_TYPES = {".ma": "mayaAscii", ".mb": "mayaBinary"}
@@ -45,6 +48,38 @@ DEFAULT_DAG_NODES = [
 
 #: ``defaultRenderGlobals.imageFormat`` value for JPEG.
 _JPEG_IMAGE_FORMAT = 8
+
+
+#: What a thumbnail's JPEG is saved at. Maya always writes about 98, whatever playblast's
+#: ``quality`` says: 528 KB at 960 x 540 for a wireframe view, 226 KB at 85 and no
+#: difference to the eye (Maya 2027, TM5-195). The versions list reads these off the share.
+_THUMBNAIL_QUALITY = 85
+
+
+def _lighten_jpeg(path: str) -> None:
+    """Save the JPEG at ``path`` again at ``_THUMBNAIL_QUALITY`` when that is smaller.
+    Maya's own stays when anything goes wrong: a big thumbnail beats none."""
+    from tik_bridge.qt import QtCore, QtGui
+
+    try:
+        image = QtGui.QImage(path)
+        data = QtCore.QByteArray()
+        buffer = QtCore.QBuffer(data)
+        buffer.open(QtCore.QIODevice.WriteOnly)
+        if image.isNull() or not image.save(buffer, "JPG", _THUMBNAIL_QUALITY):
+            return
+        buffer.close()
+        if 0 < data.size() < os.path.getsize(path):
+            lighter = path + ".tmp"
+            try:
+                with open(lighter, "wb") as stream:
+                    stream.write(data.data())
+                os.replace(lighter, path)
+            finally:
+                if os.path.exists(lighter):
+                    os.remove(lighter)
+    except Exception as exc:
+        LOG.debug("kept Maya's own thumbnail file: %s", exc)
 
 
 def _cmds():
@@ -173,6 +208,7 @@ class MayaHandler(DccHandler):
             cmds.setAttr("defaultRenderGlobals.imageFormat", stored)
             if not was_modified:
                 cmds.file(modified=False)
+        _lighten_jpeg(abs_path)
         return True
 
     # -- timeline ---------------------------------------------------------------------
