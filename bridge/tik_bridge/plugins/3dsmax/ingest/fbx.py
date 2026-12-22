@@ -23,6 +23,10 @@ class Fbx(Ingestor):
 
     def ingest(self, request: IngestRequest, context: PluginContext) -> InputStamp:
         _max.handler(context).ingest(
-            str(request.path), request.publish_version_id, request.number, "import"
+            str(request.path),
+            request.publish_version_id,
+            request.number,
+            "import",
+            animation=context.category != "Model",  # as TM4
         )
         return self.stamp(request)

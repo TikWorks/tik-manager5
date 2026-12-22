@@ -21,6 +21,7 @@ from tik_bridge.plugins import builtin_folders
 from tik_bridge.session import Session
 from tik_bridge.trigger3_setup import provider, publish
 from tik_manager5.core.dccs import spec_for
+from tik_manager5.engine import streams
 from tik_manager5.engine.pick import pick_candidates
 from tik_manager5.engine.protect import unprotect
 from tik_manager5.integrations import Host, detect
@@ -1602,7 +1603,7 @@ def test_a_publish_number_taken_before_a_long_job_is_the_one_its_result_gets(
     engine = project["engine"]
     engine.refresh()
     publish_id = engine.publish_of(ref.item).id
-    abandoned = engine.publishing.abandoned_claims(engine.principal, publish_id)
+    abandoned = streams.abandoned_claims(engine.store, publish_id, {1, 2})
     assert [claim.number for claim in abandoned] == [3]
     with pytest.raises(Exception, match="abandoned"):
         vcs.publish_elements(ref, [("drawing", str(path))], "drawing", "late", reserved=given_up)

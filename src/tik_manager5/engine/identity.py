@@ -15,7 +15,9 @@ Windows), never from ``USERNAME``, ``LOGNAME`` or ``USER``, which any process ca
 
 A requested identity (``TIK_USER``, ``--user``, the sidecar's ``principal``) is honoured
 only in open mode, or for a service principal (the farm) acting for someone; then the
-service is recorded too. Anywhere else it is refused with a sentence. This stops casual
+service is recorded too. The studio's own records (people, roles, its name, approved
+plugins) are always written as the login: no command that writes them takes a requested
+identity. Anywhere else it is refused with a sentence. This stops casual
 spoofing on a share; it does not stop a script that builds its own ``Engine``: guardrails
 prevent mistakes, not malice.
 """

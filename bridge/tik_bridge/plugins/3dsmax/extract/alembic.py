@@ -64,10 +64,8 @@ class Alembic(Extractor):
             extra["Hidden"] = False
         target = _frames.output_file(self, output_dir, context, ".abc")
         dcc = _max.handler(context)
+        up_axis = str(values.get("up_axis") or "y")
         _max.run(
-            self.label,
-            lambda: dcc.export_alembic(
-                str(target), nodes, frames, str(values.get("up_axis") or "y"), **extra
-            ),
+            self.label, lambda: dcc.export_alembic(str(target), nodes, frames, up_axis, **extra)
         )
-        return [self.element(target)]
+        return [self.element(target, up_axis=up_axis)]

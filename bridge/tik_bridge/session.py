@@ -2783,6 +2783,7 @@ class Session:
             sequential=sequential,
             frames=dict(frames) if frames else None,
             colorspace=colorspace,
+            up_axis=str(entry.get("up_axis") or ""),
         )
         plugin = registry.get("ingestor", chosen["name"], runner.dcc).plugin()
         before = set(self._stamped(publish_version_id))

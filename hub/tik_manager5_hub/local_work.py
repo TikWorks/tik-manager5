@@ -247,7 +247,10 @@ class LocalWorkActions:
         from tik_manager5_hub.views.local_files_dialog import LocalFilesDialog
 
         labels = {n["id"]: str(n.get("label") or "") for n in self.works}
-        dialog = LocalFilesDialog(self._files_api(), self.background, labels, parent=self)
+        limit = (self.local_overview.get("effective") or {}).get("cache_limit_gb") or 0
+        dialog = LocalFilesDialog(
+            self._files_api(), self.background, labels, parent=self, limit_gb=limit
+        )
         dialog.finished.connect(lambda _r: self.reload_after_transfer())
         dialog.open()
 

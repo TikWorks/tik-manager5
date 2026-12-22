@@ -46,7 +46,7 @@ from tik_manager5.engine.index import find_known
 
 if TYPE_CHECKING:
     from tik_manager5.engine import Engine
-    from tik_manager5.engine.auth import Policy, Principal
+    from tik_manager5.engine.auth import Principal
 
 __all__ = [
     "STUDIO_ENV",
@@ -288,14 +288,12 @@ class Studio:
         self,
         folder: str | os.PathLike[str],
         principal: Principal,
-        policy: Policy | None = None,
         *,
         host: str | None = None,
         max_age: float = 5.0,
     ):
         self.folder = Path(folder)
         self.principal = principal
-        self.policy = policy
         self.host = host or host_name()
         self.max_age = max_age
         self._engine: Engine | None = None
@@ -397,7 +395,7 @@ class Studio:
                 self._engine = Engine.open(
                     self.folder,
                     self.principal,
-                    self.policy or AllowAllPolicy(),
+                    AllowAllPolicy(),  # ``authorize`` checks each change, by the studio's grants
                     metadata_root=self.metadata_root,
                     host=self.host,
                     studio=None,

@@ -39,7 +39,6 @@ class Effective:
     send_on_close: bool = True
     send_when_idle_minutes: int = 0
     max_unsent_days: int = 0
-    keep_local_after_send: bool = True
     pull_on_open: bool = True
     cache_limit_gb: int = 0
     #: The Local Cache Folder on this machine.
@@ -78,9 +77,6 @@ def effective(settings: Any, project_id: str | None) -> Effective:
             _get(settings, "localization", "send_when_idle_minutes", 0) or 0
         ),
         "max_unsent_days": int(_get(settings, "localization", "max_unsent_days", 0) or 0),
-        "keep_local_after_send": bool(
-            _get(settings, "localization", "keep_local_after_send", True)
-        ),
         "pull_on_open": bool(_get(settings, "local_cache", "pull_on_open", True)),
         "cache_limit_gb": int(_get(settings, "local_cache", "cache_limit_gb", 0) or 0),
         "cache_folder": str(Path(folder)),

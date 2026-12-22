@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from tik_manager5.core.errors import RecordNotFound
+from tik_manager5.engine import streams
 from tik_manager5.engine.errors import PublishError
 from tik_manager5.engine.protect import unprotect
 from tik_manager5.engine.publishing import (
@@ -20,6 +21,14 @@ from tik_manager5.store.port import ClaimState
 from .conftest import ADAM, FakeSceneHandler
 
 PUBLISH_DIR = "SEQ01/SH010/anim/Animation/maya/publish/anim_Animation_main"
+
+
+def _abandoned(engine, publish_id, **kwargs):
+    """The publish's abandoned claims, as ``tik info`` and ``tik verify`` list them."""
+    engine.refresh()
+    versions = engine.index.publish_versions(publish_id, include_deleted=True)
+    recorded = {int(p.body["number"]) for p in versions}
+    return streams.abandoned_claims(engine.store, publish_id, recorded, **kwargs)
 
 
 def _extract(files):
@@ -142,11 +151,9 @@ def test_failed_commit_leaves_abandoned_publish_claim(engine, work_version):
         engine.publish(work_version.id, [("main", "nothing.abc")], "main")
     good = engine.publish(work_version.id, _extract({"main": ("a", b"x")}), "main")
     assert good.body["number"] == 2
-    abandoned = engine.publishing.abandoned_claims(engine.principal)
+    abandoned = _abandoned(engine, good.parent_id, stale_after=timedelta(hours=1))
     assert [(c.number, c.state) for c in abandoned] == [(1, ClaimState.ABANDONED)]
-    fresh = engine.publishing.abandoned_claims(
-        engine.principal, good.parent_id, stale_after=timedelta(days=1)
-    )
+    fresh = _abandoned(engine, good.parent_id, stale_after=timedelta(days=1))
     assert [c.number for c in fresh] == [1]  # released by publish(), so abandoned at once
     (claim,) = engine.store.list_claims(good.parent_id)[:1]
     assert claim.state == ClaimState.ABANDONED
@@ -159,9 +166,7 @@ def test_abandon_publish_releases_the_claim(engine, work_version):
     assert claim.state == ClaimState.ABANDONED
     assert claim.extra["abandon_reason"] == "alembic extractor crashed"
     # Shown abandoned at once: no stale timeout, no higher number needed.
-    listed = engine.publishing.abandoned_claims(
-        engine.principal, ticket.publish_id, stale_after=timedelta(days=1)
-    )
+    listed = _abandoned(engine, ticket.publish_id, stale_after=timedelta(days=1))
     assert [c.number for c in listed] == [1]
     # The released ticket cannot be committed, and its number is never reused.
     (ticket.directory / "a.abc").write_bytes(b"x")

@@ -480,9 +480,8 @@ number; only its file may live on one machine.
 - Settings: `localization` (project and studio) is the policy: `policy` (`off`,
   `optional`, `default_on`, `required`), `cache_works`, `cache_publishes`,
   `publish_staging` (`local_then_send`, `direct`), `send_source_on_publish`,
-  `auto_send_latest`, `send_on_close`, `send_when_idle_minutes`, `max_unsent_days`,
-  `keep_local_after_send`. `local_cache` (the
-  user's own file) is the artist's choice: `enabled`, `cache_folder`, `cache_works`,
+  `auto_send_latest`, `send_on_close`, `send_when_idle_minutes`, `max_unsent_days`.
+  `local_cache` (the user's own file) is the artist's choice: `enabled`, `cache_folder`, `cache_works`,
   `cache_publishes`, `projects` (`{project id: bool}`), `pull_on_open`,
   `cache_limit_gb`. The effective value is the artist's choice clamped by the policy.
 

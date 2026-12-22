@@ -680,9 +680,9 @@ class Publishing:
     ) -> Claim:
         """Release a prepared publish that will not be committed (a failed extraction).
 
-        The claim is marked ``abandoned`` by its owner, so the hub shows it at
-        once instead of after the stale timeout. Its number is never reused, and
-        files already written to ``ticket.directory`` are left for inspection.
+        The claim is marked ``abandoned`` by its owner, so ``tik info`` and
+        ``tik verify`` list it at once instead of after the stale timeout. Its number is
+        never reused, and files already written to ``ticket.directory`` are left for inspection.
         Raises ``ClaimAlreadyRecorded`` if the publish version was committed.
         """
         self.ctx.authorize(principal, "publish", ticket.publish_id)
@@ -747,6 +747,8 @@ class Publishing:
             colorspace = info.get("colorspace")
             if isinstance(colorspace, str) and colorspace:
                 entry["colorspace"] = colorspace
+            if info.get("up_axis") in ("y", "z"):
+                entry["up_axis"] = info["up_axis"]
             if files is None:
                 entry["extension"] = full.suffix.lower()
             else:
@@ -1253,20 +1255,3 @@ class Publishing:
             if latest is not None and latest.id != found.id:
                 stale.append(OutOfDate(input=found, current=latest))
         return stale
-
-    def abandoned_claims(self, principal: Principal, publish_id: str | None = None, **kwargs):
-        """Publish version numbers claimed but never committed."""
-        self.ctx.authorize(principal, "read", publish_id)
-        self.ctx.index.refresh()
-        if publish_id:
-            publishes = [publish_id]
-        else:
-            publishes = [p.id for p in self.ctx.index.records("publish")]
-        out = []
-        for pid in publishes:
-            recorded = {
-                int(p.body.get("number", 0))
-                for p in self.ctx.index.publish_versions(pid, include_deleted=True)
-            }
-            out.extend(streams.abandoned_claims(self.ctx.store, pid, recorded, **kwargs))
-        return out

@@ -630,7 +630,7 @@ Options:
 - `--user USER`: who is acting (default: TIK_USER or your login)
 - `--json`: print JSON instead of text
 - `--apply`: remove what the plan lists
-- `--limit-gb LIMIT_GB`: keep the area under N GB
+- `--limit-gb LIMIT_GB`: keep the area under N GB (default: your Cache limit setting)
 - `--include-deleted-unsent`: also remove deleted versions never sent (recorded as lost)
 
 ### `tik local verify`

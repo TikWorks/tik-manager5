@@ -176,7 +176,7 @@ class IngestRequest:
     piece's pattern) and ``frames`` says what the publish recorded:
     ``{pattern, first_file, first, last, padding, count, missing, missing_count}``
     (``missing`` as ``[[first, last], ...]``). ``colorspace`` is the element's, when the
-    extractor recorded one."""
+    extractor recorded one, and ``up_axis`` ("y" or "z") likewise."""
 
     publish_version_id: str
     number: int
@@ -187,6 +187,7 @@ class IngestRequest:
     sequential: bool = False
     frames: Mapping[str, Any] | None = None
     colorspace: str = ""
+    up_axis: str = ""
 
 
 @dataclass(frozen=True)

@@ -40,7 +40,8 @@ read-only.
 This prevents mistakes, not malice:
 
 - The person is the OS login, bound to a studio person (`tik people whoami`). A login is
-  self-asserted; `TIK_USER` and `--user` count only in access mode `open`.
+  self-asserted; `TIK_USER` and `--user` count only in access mode `open`, and
+  never for a change to the studio itself (its people, roles and name).
 - Anyone who can write the project folder can write records by hand, and anyone who can
   read it can copy every file. Hiding parts of a project is a display filter.
 - Records are write-once and every change is an annotation, so each record keeps its

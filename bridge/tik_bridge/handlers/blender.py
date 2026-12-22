@@ -622,10 +622,10 @@ class BlenderHandler(DccHandler):
             collection.objects.link(obj)
         return collection
 
-    def import_alembic(self, abs_path: str, set_frame_range: bool = False):
+    def import_alembic(self, abs_path: str):
         """Import an Alembic (TM4); the scene's frame range stays."""
         return self._import_into_collection(
-            abs_path, "wm.alembic_import", set_frame_range=set_frame_range, as_background_job=False
+            abs_path, "wm.alembic_import", set_frame_range=False, as_background_job=False
         )
 
     def import_fbx(self, abs_path: str):

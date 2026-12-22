@@ -2692,7 +2692,7 @@ where, host, owner, unsent, requests, badge, tooltip, hub_open}`, from records a
 problems, free_bytes, area: {root, exists} | null, unsent_here}`. `effective` is the
 localization in effect (`{policy, enabled, locked, cache_works, cache_publishes,
 publish_staging, send_source_on_publish, auto_send_latest, max_unsent_days,
-keep_local_after_send, pull_on_open, cache_limit_gb, cache_folder, source, reason}`): the
+pull_on_open, cache_limit_gb, cache_folder, source, reason}`): the
 artist's `local_cache` choice clamped by the project's or studio's `localization` policy.
 `source` says where the choice comes from (`policy`, `project`, `switch`, `default`).
 

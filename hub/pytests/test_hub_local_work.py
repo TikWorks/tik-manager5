@@ -317,6 +317,23 @@ def test_local_files_name_works_outside_the_shown_category(qtbot, local):
     assert names and not [n for n in names if n.startswith(("v0", "publish "))]
 
 
+def test_free_local_space_starts_at_the_artists_cache_limit(qtbot, local, monkeypatch):
+    from tik_manager5_hub.views.local_files_dialog import LocalFilesDialog
+
+    window = local["window"]
+    limit = {"scope": "user", "section": "local_cache", "key": "cache_limit_gb", "value": 50}
+    window.api.call("settings.apply", changes=[limit])
+    window.load_local_overview()
+    window.settle()
+    opened = []
+    monkeypatch.setattr(LocalFilesDialog, "open", lambda self: opened.append(self))
+    window.show_local_files()
+    window.settle()
+    (dialog,) = opened
+    qtbot.addWidget(dialog)
+    assert dialog.limit.value() == 50 and dialog._options()["limit_gb"] == 50
+
+
 def test_the_status_bar_warns_and_shows_progress(local):
     window = local["window"]
     window.local_overview = {

@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 
 from tik_manager5.cli import main
-from tik_manager5.engine.settings import UserSettings
+from tik_manager5.engine.identity import login_principal
+from tik_manager5.engine.people import People
+from tik_manager5.engine.settings import STUDIO_RECORD_ID, Studio, UserSettings
 
 
 def _run(capsys, *argv):
@@ -77,7 +79,7 @@ def test_init_founds_the_studio_as_the_login_not_tik_user(tmp_path, capsys, monk
     assert code == 0, err
 
 
-def test_rename_honours_tik_user_only_in_open_mode(tmp_path, capsys, monkeypatch):
+def test_rename_is_always_the_logins(tmp_path, capsys, monkeypatch):
     from tik_manager5.engine import identity as identity_module
 
     login = {"login": "arda"}
@@ -88,13 +90,13 @@ def test_rename_honours_tik_user_only_in_open_mode(tmp_path, capsys, monkeypatch
     UserSettings.load().set("general", "studio_folder", str(folder))
     _run(capsys, "people", "add", "Mallory", "--login", "mallory")
 
-    # Guardrails: an artist asking to be the owner acts as themselves, and is refused.
+    # Guardrails: an artist is refused, and asking to be the owner changes nothing.
     login["login"] = "mallory"
     code, _, err = _run(capsys, "studio", "rename", folder, "Studio M")
     assert code == 1 and "needs Admin" in err
     monkeypatch.setenv("TIK_USER", "arda")
     code, _, err = _run(capsys, "studio", "rename", folder, "Studio M")
-    assert code == 1 and "guardrails mode" in err
+    assert code == 1 and "needs Admin" in err
     code, out, _ = _run(capsys, "studio", "show", folder, "--json")
     assert json.loads(out)["name"] == "Studio X"
     # Show reads as the login too: the asked-for identity changes nothing it reports.
@@ -102,7 +104,7 @@ def test_rename_honours_tik_user_only_in_open_mode(tmp_path, capsys, monkeypatch
     assert _run(capsys, "studio", "show", folder, "--json")[1] == out
     monkeypatch.setenv("TIK_USER", "arda")
 
-    # Open mode honours the asked-for identity.
+    # Open mode lets everyone rename it, but it is written as who did it (TM5-192).
     monkeypatch.delenv("TIK_USER")
     login["login"] = "arda"
     assert _run(capsys, "access", "mode", "open")[0] == 0
@@ -112,6 +114,9 @@ def test_rename_honours_tik_user_only_in_open_mode(tmp_path, capsys, monkeypatch
     assert code == 0, err
     code, out, _ = _run(capsys, "studio", "show", folder, "--json")
     assert json.loads(out)["name"] == "Studio M"
+    studio = Studio(folder, login_principal("arda"), max_age=0)
+    (label,) = studio.engine().index.annotations(STUDIO_RECORD_ID, "label")
+    assert People(studio).get(label.created_by).name == "Mallory"
 
 
 def _studio_with_projects(tmp_path, capsys, monkeypatch, *names):

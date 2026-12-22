@@ -25,7 +25,7 @@ import os
 from pathlib import Path
 
 from tik_manager5.commands._common import CommandError, cli_principal
-from tik_manager5.core.errors import PermissionDenied, TikError
+from tik_manager5.core.errors import TikError
 from tik_manager5.engine import METADATA_DIR
 from tik_manager5.engine.identity import host_name, login_principal
 from tik_manager5.engine.settings import Studio, short_uid, studio_folder
@@ -168,7 +168,6 @@ def register(subparsers) -> None:
     rename = sub.add_parser("rename", help="rename the studio")
     rename.add_argument("folder", help="the studio folder")
     rename.add_argument("name", help="the new name")
-    rename.add_argument("--user", help=argparse.SUPPRESS)
     rename.set_defaults(func=run_rename)
 
 
@@ -183,19 +182,15 @@ def _studio(folder: str | None) -> Studio:
     return Studio(chosen, resolve(None).principal, host=host_name(), max_age=0)
 
 
-def _acting_studio(folder: str | None, user: str | None = None) -> Studio:
-    """The studio, as the person this login is there (decision 0013). ``--user`` or
-    ``TIK_USER`` is honoured only where the studio's access mode allows it."""
-    from tik_manager5.engine.identity import USER_ENV, resolve
+def _acting_studio(folder: str | None) -> Studio:
+    """The studio, as the person this login is there (decision 0013). Studio changes are
+    always written as the login: ``TIK_USER`` is not read, whatever the access mode."""
+    from tik_manager5.engine.identity import resolve
 
     reader = _studio(folder)
     if reader.record() is None:
         raise CommandError(f"{reader.folder} is not a studio (tik studio init FOLDER --name NAME)")
-    requested = user or os.environ.get(USER_ENV) or None
-    try:
-        me = resolve(reader, requested=requested, mode=reader.mode(), service=False).principal
-    except PermissionDenied as exc:
-        raise CommandError(str(exc)) from None
+    me = resolve(reader, mode=reader.mode(), service=False).principal
     return Studio(reader.folder, me, host=host_name(), max_age=0)
 
 
@@ -339,7 +334,7 @@ def run_release(args: argparse.Namespace) -> int:
 
 
 def run_rename(args: argparse.Namespace) -> int:
-    studio = _acting_studio(args.folder, args.user)
+    studio = _acting_studio(args.folder)
     try:
         studio.rename(args.name)
     except (TikError, ValueError) as exc:

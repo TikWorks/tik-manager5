@@ -8,6 +8,7 @@ import pytest
 
 from tik_manager5.cli import main
 from tik_manager5.engine import Engine, Principal
+from tik_manager5.engine.settings import UserSettings
 
 ARDA = Principal("arda", "Arda")
 
@@ -77,6 +78,13 @@ def test_pull_clean_verify_relink_report_lost(root, capsys, monkeypatch, tmp_pat
     assert main(["local", "clean", str(root)]) == 0
     out = capsys.readouterr().out
     assert "remove" in out and "--apply" in out
+    # The artist's Cache limit is what clean keeps to; --limit-gb wins over it.
+    UserSettings.load().set("local_cache", "cache_limit_gb", 5)
+    assert main(["local", "clean", str(root), "--json"]) == 0
+    assert {i["action"] for i in json.loads(capsys.readouterr().out)} == {"keep"}
+    assert main(["local", "clean", str(root), "--limit-gb", "0", "--json"]) == 0
+    assert {i["action"] for i in json.loads(capsys.readouterr().out)} == {"remove"}
+    UserSettings.load().set("local_cache", "cache_limit_gb", 0)
     assert main(["local", "clean", str(root), "--apply", "--json"]) == 0
     (removed,) = json.loads(capsys.readouterr().out)
     assert removed["record_id"] == studio.id
