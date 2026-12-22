@@ -60,6 +60,30 @@ pictures need PySide6 and Pillow. Blender's and Krita's also need Linux with Xvf
 new works, so give each a new demo project. The other applications are photographed by hand, with the same
 demo project.
 
+## After a pull request is merged
+
+Every branch is responsible for its documentation. Once a pull request is merged, the person or agent who made it
+does this before the work counts as finished:
+
+1. Start a small branch from the new `main`, for the documentation only.
+2. Read the merged diff as somebody who uses Tik Manager, and look for:
+   - something new to click, set or type: the page about that task in `user_guide/` or `studio_guide/`;
+   - something that behaves differently: search `docs/source/` for its name, and correct every page that says otherwise;
+   - a question or a problem people will now have: `faq.md`;
+   - a record, a setting, a command or a method: `developers_guide/`;
+   - a choice between two ways: the decision in `docs/decisions/`;
+   - a window that looks different: its pictures, see [Pictures](#pictures).
+3. If something costs space or time, say how much, with numbers that were measured and how.
+4. Run `make docs` and `pytest tests/test_docs.py`.
+5. Open a pull request with the label `documentation`, and name the one it follows.
+
+If nothing has to change, say so on the work's thread or ticket and stop there. A pull request that only changes
+documentation needs no follow-up.
+
+Two things cannot wait for the follow-up, because the checks fail without them: the pages written by `make docs-ref`,
+and links or pictures that the change itself breaks. Documentation that is already written may go in with the change
+too. The follow-up is then only a last look.
+
 ## Style
 
 - Start with what the reader wants to do. Put details further down, or on another page.

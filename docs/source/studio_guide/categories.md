@@ -42,6 +42,13 @@ You can add categories of your own at the bottom. Everyone who creates a task is
 
 This only changes how a new task starts. Tasks you already have stay as they are.
 
+The project's page wins over the studio's, one category at a time.
+
+```{note}
+**Ticked by default** came after 5.0.0a2. An older Tik Manager still opens the project, but ticks every category of
+the type, and cannot save changes to a category you unticked here. Update everyone before you use it.
+```
+
 ## Which setting wins
 
 A check or an extract can be set in several places. The most specific one wins:

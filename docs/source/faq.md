@@ -102,6 +102,12 @@ Yes, as they are. Extensions with their own Qt menus need a [small port](develop
 If you do not find it here, **Help > Report a Problem...** in the hub copies what we need to know and opens the
 right place to tell us.
 
+:::{dropdown} The picture of a version is blurry
+Pictures are captured small, at 220 x 124, so that projects stay light. A project or a studio can
+[capture them bigger](user_guide/settings.md#thumbnail-size). Versions you already have keep their picture until you
+re-take it.
+:::
+
 ### Installing and starting
 
 #### My DCC has no Tik Manager menu

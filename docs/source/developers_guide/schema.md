@@ -336,8 +336,11 @@ the built-in default.
   for every annotation above, and writing one needs `configure`.
 - `preview` holds fixed keys (TM4's preview settings: `thumbnail_resolution`, `format`,
   `codec`, `crf_value`, `ffmpeg_path`, the HUD and display options...), each checked
-  against its declared type. Preview extractors get them as `PluginContext.preview`
-  (TM5-105): Maya's Multi Preview takes its HUDs, viewport, gates and size from them (the
+  against its declared type. `thumbnail_resolution` (`[220, 124]`) is what a save captures at
+  and what a replacement image is fitted in, up to 4096 a side (TM5-195). Maya's JPEG is
+  saved again at quality 85, because playblast ignores its `quality`; Blender renders up to
+  four times larger to smooth the edges, its longer side never above 1920 for that. Preview
+  extractors get the section as `PluginContext.preview` (TM5-105): Maya's Multi Preview takes its HUDs, viewport, gates and size from them (the
   task's `resolution` metadata and a value set on the category win), and with
   `post_conversion` writes one H.264 mp4 per camera as a `review` element when ffmpeg is
   found (`ffmpeg_path`, then `TIK_FFMPEG`, then `PATH`; `tik_manager5.media`). The hub's

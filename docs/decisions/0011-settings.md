@@ -63,8 +63,11 @@ the hub shows the source and offers a reset, as the metadata editor does.
   `Rig` the commons never changed is not copied and resolves to TM5's.
 - **What reads them.** `metadata.set` types values by the merged metadata definitions. The
   hub's New Task and Edit Task offer the merged categories (archived ones hidden), ticking
-  those of the subproject's type. Work versions save their thumbnail at
-  `preview.thumbnail_resolution`. DCC handlers read the preview settings through
+  those of the subproject's type, less the ones with `ticked: false` (TM5-194; only "not
+  ticked" is stored, so older settings mean what they did). Work versions save their
+  thumbnail at `preview.thumbnail_resolution`. Its default stays TM4's 220 x 124: 960 x 540
+  was tried and turned down, because every version of every project would pay for it (Arda,
+  22 Dec 2026, TM5-195). DCC handlers read the preview settings through
   `settings.get` or `Engine.settings()`. The hub opens published files with the user's
   viewers.
 - A studio folder that cannot be reached gives the defaults; it never stops a project

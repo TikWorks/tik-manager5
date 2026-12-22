@@ -37,6 +37,9 @@ Branch from `main` and open a pull request to `main`. Keep it to one change, and
 which DCC. For anything bigger than a small fix, open an
 [issue](https://github.com/TikWorks/tik-manager5/issues) first.
 
+Once it is merged, read the pages about what you changed, and send a small second pull request if they no longer tell
+the whole story.
+
 Tik Manager 5 is LGPL-3.0-or-later, and your change is released under the same licence.
 
 ## Notes for maintainers
