@@ -151,7 +151,7 @@ def render_sidecar() -> str:
         "method registry: the same data `engine.describe` returns at run time. The "
         "transport, the shared shapes, errors and worked examples are in "
         "[the protocol](sidecar_protocol.md).\n",
-        "Not served (they need the DCC's live scene, so the DCC panel calls them in "
+        "Not served (they need the DCC's live scene, so the DCC bridge calls them in "
         "process): " + ", ".join(f"`{n}`" for n in IN_PROCESS_ONLY) + ".\n",
         "Families: " + ", ".join(f"`{f}`" for f in families) + ".\n",
     ]

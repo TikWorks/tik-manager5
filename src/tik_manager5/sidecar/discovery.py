@@ -1,4 +1,4 @@
-"""The discovery file: how the hub and DCC panels find a running sidecar.
+"""The discovery file: how the hub finds a running sidecar.
 
 ``sidecar.json`` holds ``{pid, port, token, started_at, version, protocol_version}``
 and lives in a per-user runtime directory only its owner can read:

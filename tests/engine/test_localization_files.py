@@ -288,6 +288,31 @@ def test_free_local_space_lists_first_and_removes_only_verified_copies(world):
     assert adam.index.value(mine.id, "storage")["state"] == "lost"
 
 
+def test_a_note_a_crashed_dcc_left_behind_does_not_keep_a_copy(world, monkeypatch):
+    """Only a note whose process is gone and which is old is ignored: with either in doubt
+    the file is kept (ZBrush never refreshes its note, a container hides its process id)."""
+    from tik_manager5.sidecar import discovery
+    from tik_manager5.store import presence as notes
+
+    adam, v1, work = world["adam"], world["v1"], world["work"].id
+    adam.make_available([v1.id])
+    running = {"dcc": True}
+    monkeypatch.setattr(discovery, "pid_alive", lambda pid: running["dcc"])
+    real_now = notes.utc_now
+
+    def action(at):
+        monkeypatch.setattr(notes, "utc_now", lambda: at)
+        adam.open_presence(work, v1.id)
+        return {i.record_id: i.action for i in adam.free_local_space()}[v1.id]
+
+    old = "2026-01-05T09:00:00.000Z"
+    assert action(old) == "keep"  # old, but the DCC still runs
+    running["dcc"] = False
+    assert action(real_now()) == "keep"  # its process is not seen, but it wrote just now
+    assert action("no time") == "keep"
+    assert action(old) == "remove"
+
+
 def test_free_local_space_under_a_limit_keeps_the_recently_used(world):
     adam = world["adam"]
     adam.make_available([world["task"].id])

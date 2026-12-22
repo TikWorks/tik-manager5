@@ -1,4 +1,4 @@
-"""Tik Manager 5 DCC bridge: the in-DCC panel, the Qt shim and the DCC scene handlers.
+"""Tik Manager 5 DCC bridge: the DCC menus, the hub's attachment and the scene handlers.
 
 This package runs inside DCC Pythons (Maya 2022 ships 3.9), so it keeps
 Python 3.9 syntax and imports nothing that needs compiling. Qt and DCC modules
@@ -8,9 +8,9 @@ Layout:
 
 - ``qt``: PySide6 / PySide2 shim.
 - ``handlers``: ``DccHandler`` base and the Maya and standalone handlers.
-- ``session``: the panel's brain (Save, New Version, Save New Work, Publish Scene,
-  hub), no Qt.
-- ``panel``: the small Qt panel over ``session``.
+- ``session``: the scene actions (Save, New Version, Save New Work, Publish Scene), no Qt.
+- ``dcc_host``: the sidecar inside the DCC, which serves the actions to the hub.
+- ``scene_presence``: who has this open, kept current while a hub follows the DCC.
 - ``maya_setup``: Maya module file, userSetup and menu/shelf installer.
 """
 

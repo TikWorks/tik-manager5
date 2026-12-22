@@ -482,12 +482,13 @@ Needs **Maya 2025 or newer**. Maya 2024 and older use a Python that is too old f
    **dragAndDropMe.py** into Maya's 3D viewport. A message says Tik Manager is installed, and
    a **Tik Manager** menu and shelf appear. You only do this once.
 3. Make something simple, like a cube.
-4. Choose **Tik Manager > Panel**. In the panel:
-   - **Save New Work**: pick `Assets / Hero / model / Model`, keep the name `main`, then
-     confirm. This saves version 1 (`v001`). The scene first takes the fps, frame range
-     and resolution from Step 7; the panel lists what it set.
-   - Move the cube, then click **New Version**. This saves `v002`.
-   - Click **Publish Scene**. This makes the first publish version.
+4. Choose **Tik Manager > Tik Manager**. The hub opens, attached to Maya:
+   - In the hub, select `Assets / Hero / model / Model`, click **Save New Work**, keep the
+     name `main`, then confirm. This saves version 1 (`v001`). The scene first takes the
+     fps, frame range and resolution from Step 7.
+   - Move the cube, then in Maya choose **Tik Manager > New Version**. This saves `v002`.
+   - In Maya choose **Tik Manager > Publish Scene** and publish. This makes the first
+     publish version.
 5. Go back to the hub, click **Refresh**, and open **Assets > Hero > model > Model**. You
    should see the work `model_Model_main` with `v001` and `v002` (with thumbnails), and a
    publish version on the **Publish** tab. While Maya has the file open, the hub shows
@@ -621,7 +622,7 @@ window open while you try this; close it to stop the server. Its login is
 6. Rename something in Kitsu (for the practice server you can skip this), then click **Sync
    with Kitsu** again. The rename shows as one change. After **Apply**, the hub shows the
    new name, and the folder on disk keeps the old one.
-7. Publish from Maya (Step 8) in a category under **Assets** or **Shots**. The panel's
+7. Publish from Maya (Step 8) in a category under **Assets** or **Shots**. The hub's
    message ends with "Kitsu: Posted to Kitsu", and the task in Kitsu gets a comment. If
    Kitsu can't be reached, the publish still works. The message says the post will be
    retried, and **Apply** in the next **Sync with Kitsu** sends it.
@@ -848,18 +849,17 @@ what is needed to the project folder on the share. This saves space, time and ba
    studio. Click **OK**.
 5. In a Command Prompt: `tik local status C:\TikTest\Demo` prints "Localization: on", every
    localization setting and where its value comes from.
-6. In Maya, click **Save New Work** in the Tik Manager panel. The panel says "Saved ... v001
-   on this machine (not sent to the studio)." and the scene line ends with "on this machine
-   (not sent)". The file is under `%LOCALAPPDATA%\Tik\files\Demo-...`, not in
+6. In the hub opened from Maya, click **Save New Work**. The hub says "Saved ... v001 on
+   this machine (not sent to the studio)." and the version has a "not sent" badge. The file is under `%LOCALAPPDATA%\Tik\files\Demo-...`, not in
    `C:\TikTest\Demo`.
-7. Click **Send to Studio**. The panel says "Sent v001 to the studio." and the button goes
-   away. The file is now in `C:\TikTest\Demo` too. Clicking it again (or running
+7. Select the version and click **Send to Studio** in its details. The hub says "Sent v001
+   to the studio." and the button goes away. The file is now in `C:\TikTest\Demo` too. Clicking it again (or running
    `tik local send C:\TikTest\Demo --all`) copies nothing twice.
 8. Click **Publish Scene**. The publish appears at the studio only when it is complete: the
    package is extracted on this machine first and copied over, checked, in one step.
 9. Optional, Cache Publish Files: in **Project > Localization Policy** tick **Cache Publish
    Files**, then in **User > Localization** tick **Cache Publish Files** too. Publish again:
-   the panel says "It is on this machine (not sent to the studio)." and the hub does not make
+   the hub says "It is on this machine (not sent to the studio)." and the hub does not make
    it live. Run `tik local send C:\TikTest\Demo --all`: the publish arrives and goes live.
 10. What teammates see (needs a second Windows user or machine with its own Local Cache
     Folder, sharing `C:\TikTest\Demo`): save a work version there without sending it. In

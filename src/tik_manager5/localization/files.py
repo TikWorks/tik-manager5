@@ -18,11 +18,13 @@ import os
 import shutil
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from tik_manager5.core.errors import TikError
 from tik_manager5.core.machine import same_host
+from tik_manager5.engine.presence import DEFAULT_EXPIRE_AFTER, parse_time
 from tik_manager5.localization.locate import version_rel_path
 from tik_manager5.localization.send import (
     SendRefused,
@@ -37,6 +39,7 @@ from tik_manager5.localization.storage import body_storage, owner_of, storage_an
 if TYPE_CHECKING:
     from tik_manager5.core.records import Record
     from tik_manager5.engine import Engine
+    from tik_manager5.store.port import Presence
 
 __all__ = [
     "CleanItem",
@@ -453,7 +456,8 @@ def _work_of(engine: Engine, record: Record) -> str:
 
 def _open_here(engine: Engine, record: Record, presence: dict[str, list] | None = None) -> bool:
     """A DCC on this machine has this version open (its presence note says so).
-    ``presence`` caches the notes by work id for one plan."""
+    ``presence`` caches the notes by work id for one plan. A note counts whatever its age
+    (ZBrush never refreshes its own) unless a crash left it behind (``_left_behind``)."""
     work_id = _work_of(engine, record)
     if not work_id:
         return False
@@ -469,9 +473,27 @@ def _open_here(engine: Engine, record: Record, presence: dict[str, list] | None 
         if not same_host(note.host, engine.ctx.host):
             continue
         opened = note.info.get("work_version_id")
-        if opened is None or opened == record.id:
+        if (opened is None or opened == record.id) and not _left_behind(note):
             return True
     return False
+
+
+def _left_behind(note: Presence) -> bool:
+    """A note of this machine whose writer is certainly gone: its process no longer runs
+    and it was not written for ``DEFAULT_EXPIRE_AFTER`` (by this machine's own clock). Both,
+    because each alone can be wrong: a DCC with no hub does not refresh its note, and one in
+    a container has a process id this process cannot see. Any doubt keeps the note."""
+    from tik_manager5.sidecar.discovery import pid_alive
+
+    written = parse_time(note.heartbeat_at)
+    if note.pid <= 0 or written is None:
+        return False
+    if datetime.now(timezone.utc) - written <= DEFAULT_EXPIRE_AFTER:
+        return False
+    try:
+        return not pid_alive(note.pid)
+    except (OSError, OverflowError):
+        return False
 
 
 def clean_plan(

@@ -1,7 +1,7 @@
 """Who may change what (decision 0013): the chip every client shows.
 
-The hub, the DCC panel and the CLI show the same line from the same engine: who acts, their
-role here, the studio and the access mode.
+The hub (on its own or attached to a DCC) and the CLI show the same line from the same
+engine: who acts, their role here, the studio and the access mode.
 """
 
 from __future__ import annotations
@@ -91,7 +91,7 @@ def role_label(engine: Engine) -> str:
         rights = Rights(studio, engine)
         names = rights.role_names(engine.principal, engine.ctx.project_id())
         roles = rights.roles()
-    except Exception:  # noqa: BLE001 - the chip never breaks a panel
+    except Exception:  # noqa: BLE001 - the chip never breaks its caller
         return ""
     if "inactive" in names:
         return "Inactive"
@@ -103,19 +103,19 @@ def role_label(engine: Engine) -> str:
 
 
 def chip_text(engine: Engine) -> str:
-    """The line the hub and the DCC panel show: who acts, their role here, the studio and
+    """The line the hub shows: who acts, their role here, the studio and
     the access mode ("Adam Young · Artist · Studio X · 3f9a1c · Guardrails")."""
     studio = engine.studio()
     status = None
     if studio is not None:
         try:
             status = studio.status()
-        except Exception:  # noqa: BLE001 - the chip never breaks a panel
+        except Exception:  # noqa: BLE001 - the chip never breaks its caller
             status = None
     try:
         mode = mode_for(engine)
         governed = mode != "open" or studio_applies(engine)
-    except Exception:  # noqa: BLE001 - the chip never breaks a panel
+    except Exception:  # noqa: BLE001 - the chip never breaks its caller
         mode, governed = "open", False
     parts = [engine.principal.display_name]
     role = role_label(engine) if governed else ""

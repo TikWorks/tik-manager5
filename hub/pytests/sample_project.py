@@ -15,7 +15,7 @@
         # (tik_bridge.dcc_host; needs bridge/ on PYTHONPATH) until stdin closes; prints
         # {"discovery": ...} when ready
 
-Work versions and publish versions are written in-process, as the DCC panel does: the
+Work versions and publish versions are written in-process, as a DCC does: the
 sidecar does not serve scene-writing calls. Thumbnails are small generated PNGs.
 """
 
@@ -224,7 +224,7 @@ def build(root: Path) -> dict:
         inputs=[geo1.id],
     )
 
-    # Other artists have works open (presence notes, as their DCC panels write them).
+    # Other artists have works open (presence notes, as their DCCs write them).
     adam = Engine.open(root, ADAM, host="ws-adam")
     adam.open_presence(anim.id, anim_versions[-1].id, dcc="maya")
     mia = Engine.open(root, MIA, host="ws-mia")
@@ -261,7 +261,7 @@ def heartbeat(root: Path) -> None:
 
 
 def dcc_session(root: Path, work_id: str) -> dict:
-    """What an artist's DCC panel does with a work the hub made: New Version (a new
+    """What an artist's DCC does with a work the hub made: New Version (a new
     work version derived from the latest), then publish the latest two work versions."""
     engine = Engine.open(root, ADAM, host="ws-adam")
     work = engine.get(work_id)
