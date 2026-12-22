@@ -102,5 +102,5 @@ def register():
 
     # The TIK logo, from the one icon folder (Trigger takes an absolute icon file).
     return register_action(
-        ACTION_NAME, category="finish", icon=icons.path(icons.HUB), scope="publish"
+        ACTION_NAME, category="delivery", icon=icons.path(icons.HUB), scope="publish"
     )(action_class())

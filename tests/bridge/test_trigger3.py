@@ -680,7 +680,7 @@ def test_tik_publish_action_delivers_trigger_s_publish_set(trigger, project, reg
     action_cls = publish.register()
     assert trigger.actions["tik_publish"] == (
         action_cls,
-        {"category": "finish", "icon": icons.path(icons.HUB), "scope": "publish"},
+        {"category": "delivery", "icon": icons.path(icons.HUB), "scope": "publish"},
     )
     session, created = _started(trigger, project)
     logged = []
