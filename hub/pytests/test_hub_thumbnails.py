@@ -58,7 +58,7 @@ def test_replace_from_a_file_and_a_screen_region(window, project, monkeypatch, t
     # No DCC here: re-take shows, greyed, so the artist knows it exists.
     assert not replace["Re-take from the DCC View"].isEnabled()
 
-    picked = _png(tmp_path / "board.bmp", 1200, 400)
+    picked = _png(tmp_path / "board.bmp")
     started = []
 
     def pick(_parent, _title, folder, _filter):
@@ -73,7 +73,7 @@ def test_replace_from_a_file_and_a_screen_region(window, project, monkeypatch, t
     version = window.works_panel.selected_version()
     assert version["thumb"].endswith(".jpg") and "_thumbnail_" in version["thumb"]
     # A real JPEG, converted from the BMP and fitted in the thumbnail resolution (TM5-165).
-    assert QImage(version["thumb"]).width() == 960
+    assert QImage(version["thumb"]).width() == 220
 
     region = QImage(40, 30, QImage.Format.Format_RGB32)
     region.fill(QColor("blue"))

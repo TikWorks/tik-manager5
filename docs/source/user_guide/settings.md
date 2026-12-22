@@ -53,8 +53,9 @@ What it does for you is in [Work on your own disk](local_work.md).
 Pictures and playblasts.
 
 **Thumbnail resolution** is the size a thumbnail is captured at when you save, and the most a screen region or an
-image file you put in its place keeps. Make it bigger for more detail in the details panel and the full view, or
-smaller to save space. Thumbnails you already have keep their size; re-take one from its right-click menu.
+image file you put in its place keeps. It is 220 x 124 to keep projects light. Make it bigger, such as 960 x 540, for
+more detail in the details panel and the full view. Every version then takes more space. Thumbnails you already have
+keep their size; re-take one from its right-click menu.
 
 ```{image} /images/hub/settings-preview.webp
 :alt: The Preview page

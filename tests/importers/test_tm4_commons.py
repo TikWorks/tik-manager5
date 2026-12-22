@@ -72,20 +72,6 @@ def test_plan_reads_without_passwords_or_writes(commons, capsys):
     assert {p: p.read_bytes() for p in commons.rglob("*") if p.is_file()} == before
 
 
-def test_tm4_s_default_thumbnail_size_does_not_shrink_tm5_s(commons):
-    """TM5-195: a commons that never changed TM4's 220 x 124 gets TM5's bigger default; a
-    size the studio chose comes over."""
-    path = commons / "preview_settings.json"
-
-    def planned(size):
-        path.write_text(json.dumps({"ThumbnailResolution": size}))
-        settings = tm4_commons.read_commons(commons).settings
-        return [v for s, k, v in settings if (s, k) == ("preview", "thumbnail_resolution")]
-
-    assert planned([220, 124]) == []
-    assert planned([440, 248]) == [[440, 248]]
-
-
 def test_import_makes_the_studio_people_and_roles(commons, login, capsys):
     args = ["studio", "import-tm4", str(commons), "--name", "Studio X", "--login", "Adam=adam"]
     assert main([*args, "--login", "Arda Kutlu=arda"]) == 0

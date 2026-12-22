@@ -55,7 +55,6 @@ __all__ = [
     "split_field",
     "default_categories",
     "default_metadata_definitions",
-    "TM4_THUMBNAIL_RESOLUTION",
     "category_names",
     "ticked_categories",
 ]
@@ -307,10 +306,6 @@ _VIEWERS = _keys(
     ],
 )
 
-#: TM4's default thumbnail size. TM5's is bigger (TM5-195): the details panel shows the
-#: picture up to about 750 pixels wide, where 220 was a blur.
-TM4_THUMBNAIL_RESOLUTION = [220, 124]
-
 # TM4's ``defaults/preview_settings.json``, its keys in snake case, in its dialog's order.
 _PREVIEW = _keys(
     "preview",
@@ -318,10 +313,10 @@ _PREVIEW = _keys(
         (
             "thumbnail_resolution",
             "vector2Int",
-            [960, 540],
+            [220, 124],
             "Thumbnail resolution",
-            "The size thumbnails are captured and saved at: the picture in the details panel "
-            "and the full view.",
+            "The size thumbnails are captured and saved at. A bigger one, such as 960 x 540, is "
+            "sharper in the details panel, but every version takes more space.",
         ),
         (
             "thumbnail_display_ratio",
