@@ -19,7 +19,7 @@ def _error(rpc: Dispatcher, method: str, params: dict) -> dict:
 
 
 def _engine(api, opened) -> Engine:
-    """The sidecar's own engine: what a DCC panel on this machine does in-process."""
+    """The sidecar's own engine: what a DCC on this machine does in-process."""
     return api.project(opened["handle"]).engine
 
 

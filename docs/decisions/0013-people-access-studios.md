@@ -102,6 +102,8 @@ kept outside the repository.
 - The hub gains a person chip, a studio chip, a People page, an Access tab, actions greyed
   out with the reason and who can grant it, read-only settings for non-admins, and a
   History tab. The DCC panel shows the same chip from the same engine.
+  *Amended on 2026-12-22 (TM5-187): there is no DCC panel; the hub attached to the DCC shows
+  the chip.*
 - Jira: epic TM5-116 (TM5-120 to TM5-126) in Phase 1; TM5-127 to TM5-130 in Phase 2.
   Studio identity and the lock (TM5-121, TM5-122) land before studio and project
   plugins load (TM5-101), because loading needs to know which studio applies.

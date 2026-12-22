@@ -57,8 +57,8 @@ each; confirm or correct it with `--login TM4NAME=LOGIN`, or take them all with
 **Settings > Studio > People** (`tik people bind`). Old records written by a TM4 user name
 show that person's name.
 
-TM4 checked levels only in its own dialogs. TM5 checks roles in every entry point (hub, DCC
-panels, `tik`, headless publishes); see the [security model](security_model.md) for what
+TM4 checked levels only in its own dialogs. TM5 checks roles in every entry point (hub, DCCs,
+`tik`, headless publishes); see the [security model](security_model.md) for what
 that guarantees on a plain share. TM5 adds a Supervisor role (a Lead who promotes and sets
 live) and an Owner, and grants roles at the studio or at one place in a project
 (`tik access grant`).

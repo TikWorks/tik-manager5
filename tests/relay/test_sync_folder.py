@@ -70,7 +70,7 @@ class Machine:
         self.principal, self.host = principal, host
 
     def engine(self) -> Engine:
-        # A fresh engine each time, like opening the DCC panel again after the sync.
+        # A fresh engine each time, like opening the DCC again after the sync.
         return Engine.open(
             self.root, self.principal, host=self.host, numbering=Numbering(self.settings)
         )

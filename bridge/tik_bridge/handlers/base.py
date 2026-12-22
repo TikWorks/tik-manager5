@@ -7,8 +7,8 @@ It implements the one handler protocol the engine and the plugins share:
 ``thumbnail(path, width, height) -> str or None``, ``read_input_stamps()``,
 ``open``, ``is_modified``, ``get_scene_file``, ``preview``, frame ranges,
 fps and resolution. One handler object serves the engine's save flow and the validators and
-extractors. On top of that it carries the part of TM4's ``MainCore`` the panel
-and ingest use: ``main_window``, ``get_current_frame`` and the input stamp
+extractors. On top of that it carries the part of TM4's ``MainCore`` the hub's
+attachment and ingest use: ``main_window``, ``get_current_frame`` and the input stamp
 writer.
 
 Subclasses set ``name`` and ``formats`` and override the hooks:
@@ -361,7 +361,7 @@ class DccHandler:
         ``frame_range``, ``resolution``) limits it to those, as a pre-flight's Fix does.
         Keys the DCC cannot set (no timeline, no resolution) or values of the wrong shape
         are skipped; a failure on one key never stops the others. Returns one line per
-        change, for the panel.
+        change, for the artist.
         """
         done: List[str] = []
         fps = _number(metadata.get("fps"))
@@ -455,7 +455,7 @@ class DccHandler:
         done.append("Set %s" % text)
 
     def main_window(self):
-        """The DCC's main Qt window to parent the panel to, or None."""
+        """The DCC's main Qt window, which owns the hub's, or None."""
         return None
 
     # -- project context (decision 0014, item 9) -------------------------------------
@@ -468,7 +468,7 @@ class DccHandler:
         an old share) to this machine's, so a scene saved elsewhere finds its files.
 
         ``TIK_PROJECT`` is always set, for paths and expressions that use it. Returns
-        what changed, for the panel; empty when the DCC already pointed there.
+        what changed, for the artist; empty when the DCC already pointed there.
         DCCs override :meth:`_set_project_context`."""
         root = os.path.normpath(str(project_root)).replace("\\", "/")
         os.environ[PROJECT_ENV] = root

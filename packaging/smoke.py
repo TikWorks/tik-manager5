@@ -9,7 +9,7 @@
 1. ``tik --version`` prints the version in ``INSTALL_DIR/VERSION``;
 2. ``tik init``, ``tik create subproject``, ``tik create task``;
 3. a first save and a publish through the DCC bridge (the standalone handler, as a DCC
-   panel would do it), then ``tik verify`` and ``tik info``;
+   would do it), then ``tik verify`` and ``tik info``;
 4. ``tik sidecar`` starts and answers ``engine.ping``;
 5. the hub's ``--smoke`` on the bundled Python opens the project and builds its window
    off screen (PySide6 included);

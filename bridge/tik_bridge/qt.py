@@ -49,13 +49,13 @@ class _Missing:
 
     def __getattr__(self, attr):
         raise QtUnavailable(
-            "Tik Manager's panel needs PySide6 or PySide2, and neither could be imported "
+            "Tik Manager's dialogs need PySide6 or PySide2, and neither could be imported "
             "(%s). Looked up %s.%s." % (self.__reason, self.__name, attr)
         )
 
     def __call__(self, *args, **kwargs):
         raise QtUnavailable(
-            "Tik Manager's panel needs PySide6 or PySide2 (%s). Tried to use %s."
+            "Tik Manager's dialogs need PySide6 or PySide2 (%s). Tried to use %s."
             % (self.__reason, self.__name)
         )
 
@@ -109,7 +109,7 @@ def require() -> None:
     """Raise ``QtUnavailable`` with the import errors if no binding imported."""
     if QT_API is None:
         raise QtUnavailable(
-            "Tik Manager's panel needs PySide6 or PySide2, and neither could be imported: "
+            "Tik Manager's dialogs need PySide6 or PySide2, and neither could be imported: "
             + _reason
         )
 

@@ -140,7 +140,7 @@ class MayaHandler(DccHandler):
 
     def current_scene(self) -> Optional[str]:
         # ``sceneName`` is empty for an untitled scene. TM4 also cross-checks
-        # OpenMaya.MFileIO.currentFile(); the panel only needs saved scenes.
+        # OpenMaya.MFileIO.currentFile(); Tik Manager only needs saved scenes.
         name = _cmds().file(query=True, sceneName=True)
         return os.path.abspath(name) if name else None
 

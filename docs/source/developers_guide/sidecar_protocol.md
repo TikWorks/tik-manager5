@@ -520,7 +520,7 @@ No params → `{projects: OpenProject[]}`.
 
 #### `project.refresh`
 `{handle}` → `{refreshed: true}`. Catches the index up with records other writers
-(other machines, the DCC panel) created. `events.poll` does this automatically.
+(other machines, a DCC) created. `events.poll` does this automatically.
 
 ### records
 
@@ -686,7 +686,7 @@ crashed mid-save). `work_id: null` checks every work.
 #### Not served: `work_versions.new_work_version`, `work_versions.save`, `publish_versions.publish`
 These write scene files and need a live DCC scene handler, so they are not
 exposed to the hub in this phase (`works.create_from_file` only copies a file that
-already exists). The DCC panel runs its own in-process
+already exists). The DCC bridge runs its own in-process
 `tik_manager5.engine.Engine` and calls `Engine.new_work_version` (TM4's Increment
 Version), `Engine.save` and `Engine.publish` directly. The hub sees the results
 through `events.poll`. A sidecar running inside a DCC serves them as the
@@ -2167,7 +2167,7 @@ Which validators and extractors a publish runs, in what order, is a publish work
 JSON file per workflow in `<metadata root>/workflows/` (`docs/decisions/0006-publish-workflows.md`,
 format in `docs/source/developers_guide/schema.md`, Publish workflows). These methods read and check them for the
 hub; they never write and never run a workflow (that needs the DCC's scene and happens in
-the DCC panel). TDs write workflows with `tik workflow` or an editor.
+the DCC). TDs write workflows with `tik workflow` or an editor.
 
 ```ts
 WorkflowProblem = {

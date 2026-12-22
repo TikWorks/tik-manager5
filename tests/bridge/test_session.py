@@ -629,9 +629,11 @@ def test_presence_written_on_new_work_and_shown_to_others(session, project, hand
     assert adam_ctx.label.endswith(f", by arda, also open by arda since {arda.since}")
     assert "work_version_id" in adam.engine.who_has_open(ctx.work_id)[0].presence.info
 
-    # Adam opens it through the DCC menu: his heartbeat notices and says so.
+    # Adam opened it through the DCC menu: following the scene says so.
     assert adam.presence_work is None
-    adam.heartbeat()
+    adam.heartbeat()  # nothing held: nothing to refresh
+    assert adam.presence_work is None
+    adam.follow(adam_ctx)
     assert adam.presence_work == ctx.work_id
     assert [o.user for o in session.context().open_by] == ["adam"]
 
@@ -664,7 +666,7 @@ def test_presence_follows_the_open_scene(session, project, handler):
     assert note.info["work_version_id"] == session.context().work_version_id
 
     handler.scene = None  # File > New in the DCC
-    assert session.heartbeat() is None
+    session.follow(session.context())
     assert session.presence_work is None
     assert engine.store.read_presence(first.parent_id) == []
 
@@ -1375,15 +1377,15 @@ def test_a_local_save_says_it_is_on_this_machine_and_sends(
     assert result.message == f"Saved {WORK} v001 on this machine (not sent to the studio)."
     record = result.work_version
     assert not (project["root"] / record.body["scene_path"]).exists()
-    assert session.local_state()["where"] == "local"
-    assert session.local_state()["unsent"] is True
+    assert engine.storage_state([record.id])[record.id]["where"] == "local"
+    assert engine.storage_state([record.id])[record.id]["unsent"] is True
     handler.modified = True
     saved = session.save()
     assert saved.message == "Saved v001 on this machine (not sent to the studio)."
-    sent = session.send_to_studio()
+    (sent,) = engine.send([record.id])
     assert sent.ok and sent.message == "Sent v001 to the studio."
     assert (project["root"] / record.body["scene_path"]).read_text() == "scene (saved)"
-    assert session.local_state()["where"] == "origin"
+    assert engine.storage_state([record.id])[record.id]["where"] == "origin"
     assert engine.unsent_versions() == []
 
 
@@ -1406,12 +1408,6 @@ def test_a_closing_dcc_sends_what_it_saved(session, project, handler, monkeypatc
     increment = session.increment_version("more")
     assert increment.ok and session.send_on_exit() is None
     assert engine.unsent_versions() != []
-
-
-def test_send_to_studio_without_a_context(session):
-    result = session.send_to_studio()
-    assert not result.ok and "not a Tik Manager work version" in result.message
-    assert session.local_state() is None
 
 
 def test_publishes_from_local_work(session, project, handler, monkeypatch, tmp_path):

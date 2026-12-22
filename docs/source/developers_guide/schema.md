@@ -873,11 +873,14 @@ recorded). An abandoned number is never reused.
 
 ## Presence
 
-"Who has this open." Opening a work (the panel's open, New Work, New Version)
-writes a note; the panel heartbeats it every 60 s and clears it on close. The
-hub and panel show "Adam has had this open since 10:02". Presence is advisory:
-it never blocks a save, an open or a publish, and a presence failure never
-fails an action.
+"Who has this open." Opening a work (Load, Save New Work, New Version) writes a note.
+While a hub is attached to the DCC, the DCC's sidecar keeps the note on the open scene,
+also one opened with the DCC's own File > Open, and heartbeats it every 60 s from its own
+thread (`tik_bridge.scene_presence`). An untitled scene, or one outside the project, clears
+the note; so do closing the hub and closing the DCC. ZBrush runs Python only while a button
+does, so there only the actions write the note and nothing refreshes it. The hub shows
+"Adam has had this open since 10:02". Presence is advisory: it never blocks a save, an open
+or a publish, and a presence failure never fails an action.
 
 Notes are not records: they are small documents each actor replaces in place.
 
