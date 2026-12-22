@@ -51,6 +51,8 @@ RUNTIME_ENV = "TIK_HUB_RUNTIME_DIR"
 #: The profile it was started with: the pre-flight checks its version constraint.
 PROFILE_ENV = "TIK_LAUNCH_PROFILE"
 
+#: Windows reads ``Path`` and ``PATH`` as one variable.
+FOLDS_CASE = os.name == "nt"
 _FIELDS = ("dcc", "version", "env", "paths", "args", "label")
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
@@ -231,7 +233,7 @@ def launch_environment(
     plugin_dirs: Sequence[str] = (),
     base: Mapping[str, str] | None = None,
     pathsep: str = os.pathsep,
-    fold_case: bool = os.name == "nt",
+    fold_case: bool = FOLDS_CASE,
 ) -> dict[str, str]:
     """The environment a DCC starts with: ``base`` (this process's), then the project, the
     task, the runtime folder to attach through and the profile's name, then the profile's

@@ -50,7 +50,7 @@ What every machine needs stays in the LGPL engine:
 
 ### Records
 
-Two new kinds, both write-once, changed only through annotations (docs/schema.md, External
+Two new kinds, both write-once, changed only through annotations (docs/reference/schema.md, External
 seats and the inbox):
 
 - **`assignment`** under a task: `principal_id`, `capabilities`, `inputs`. It derives a grant

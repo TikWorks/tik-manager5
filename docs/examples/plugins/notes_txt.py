@@ -1,5 +1,5 @@
 """An extractor: the scene's NOTE lines as a text file in the publish version (worked
-example, docs/guide/developer-guide.md). Try it: ``tik plugins test notes_txt shot.ma``.
+example, docs/develop/index.md). Try it: ``tik plugins test notes_txt shot.ma``.
 """
 
 from pathlib import Path

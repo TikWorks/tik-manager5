@@ -6,7 +6,7 @@ Status: accepted on 2026-09-26.
 
 TM5 uses TM4's eight terms exactly, everywhere: record kinds, engine and RPC
 methods, the CLI, the hub, the DCC panel and the documents. The terms and the
-hierarchy are defined once, in `docs/schema.md` (Terminology).
+hierarchy are defined once, in `docs/reference/schema.md` (Terminology).
 
 | before | now |
 |---|---|
@@ -27,7 +27,7 @@ What follows from it:
 - A publish has two pointers: `live/` (the newest publish version, forward only)
   and `promoted/` (TM4's promote, set to any publish version). Consumers resolve
   through either.
-- Files on disk follow TM4's layout (`docs/schema.md`, Work files on disk).
+- Files on disk follow TM4's layout (`docs/reference/schema.md`, Work files on disk).
 - DCC stamps (`tikPublishVersionId`, `tikPublishVersionNumber`, ...) use the new
   names; the TM4 importer maps TM4 objects one to one.
 - The sidecar protocol went to version 2; the local cache schema to version 3.

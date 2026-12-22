@@ -1,4 +1,4 @@
-"""Where TM5 keeps tracker links: ``tracker.<name>`` annotations (docs/schema.md).
+"""Where TM5 keeps tracker links: ``tracker.<name>`` annotations (docs/reference/schema.md).
 
 Records are write-once, so linking is an annotation like any other change, and the latest
 change wins (docs/decisions/0003):

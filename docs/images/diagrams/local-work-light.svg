@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 180" width="760" height="180" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" role="img">
+<title>Working on your own disk</title>
+<rect x="10" y="10" width="280" height="130" rx="7" fill="#f3f5f7" stroke="#dde2e7" stroke-width="1.4"/>
+<text x="24" y="32" font-size="12" text-anchor="start" font-weight="600" fill="#5c6570">Your computer</text>
+<rect x="24" y="44" width="252" height="38" rx="7" fill="#fff1e2" stroke="#e8862a" stroke-width="1.4"/>
+<text x="150.0" y="67.5" font-size="13" text-anchor="middle" font-weight="600" fill="#5f3000">v007, v008, v009</text>
+<rect x="24" y="90" width="252" height="38" rx="7" fill="#ffffff" stroke="#c9d0d7" stroke-width="1.4"/>
+<text x="150.0" y="113.5" font-size="13" text-anchor="middle" font-weight="600" fill="#1f2328">a copy of what you opened</text>
+<rect x="470" y="10" width="280" height="130" rx="7" fill="#f3f5f7" stroke="#dde2e7" stroke-width="1.4"/>
+<text x="484" y="32" font-size="12" text-anchor="start" font-weight="600" fill="#5c6570">The project folder</text>
+<rect x="484" y="44" width="252" height="38" rx="7" fill="#fff1e2" stroke="#e8862a" stroke-width="1.4"/>
+<text x="610.0" y="67.5" font-size="13" text-anchor="middle" font-weight="600" fill="#5f3000">v009</text>
+<rect x="484" y="90" width="252" height="38" rx="7" fill="#e2f6fb" stroke="#1295b5" stroke-width="1.4"/>
+<text x="610.0" y="113.5" font-size="13" text-anchor="middle" font-weight="600" fill="#06414f">publishes</text>
+<path d="M290 63 L467 63" fill="none" stroke="#e8862a" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M460 58 L468 63 L460 68 Z" fill="#e8862a"/>
+<text x="378.5" y="55" font-size="11.5" text-anchor="middle" font-weight="400" fill="#5c6570">Send to Studio</text>
+<path d="M470 109 L293 109" fill="none" stroke="#9aa3ad" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M300 114 L292 109 L300 104 Z" fill="#9aa3ad"/>
+<text x="381.5" y="101" font-size="11.5" text-anchor="middle" font-weight="400" fill="#5c6570">Make Available Locally</text>
+<text x="380" y="168" font-size="12.5" text-anchor="middle" font-weight="400" fill="#5c6570">Everyone still sees v007 and v008 in the list, marked as only on your computer.</text>
+</svg>

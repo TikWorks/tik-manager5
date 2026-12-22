@@ -8,7 +8,7 @@ there. Folders keep theirs: a purge and the next publish still work.
 Unprotecting gives back only the owner's write bit, never TM4's world-writable ``0o777``.
 This stops mistakes (a DCC saving over a published file, a script's stray write); a person
 who owns the files can still change them on purpose. Only a gateway or server that is the
-sole writer of publish folders protects against that (docs/installing.md).
+sole writer of publish folders protects against that (docs/studio/security-model.md).
 
 Standard library only.
 """

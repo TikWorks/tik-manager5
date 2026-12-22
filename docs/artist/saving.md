@@ -1,0 +1,67 @@
+# Save
+
+| You want to | Do this |
+|---|---|
+| Save a scene for the first time | **Save New Work** in the hub |
+| Save your progress as a new version | **Tik Manager > New Version** |
+| Keep the same version number | Save as you always do, with `Ctrl+S` in your DCC |
+| Go back to an old version | Select it in the hub and click **Open** |
+| Continue from an old version | Right-click it, **Continue from This Version...** |
+
+## Save New Work
+
+A **work** is one scene and its whole history. Start a new one when you begin something
+different, not when you make progress.
+
+Select where it belongs in the tree and click **Save New Work**.
+
+```{image} /images/dcc/blender-save-new-work.webp
+:alt: The Save New Work window over Blender
+```
+
+The name is only the short part, such as `main` or `damaged`. Tik Manager adds the rest, and
+shows you the file it will write.
+
+## New Version
+
+**Tik Manager > New Version** saves the open scene as the next version of the same work. The
+old file stays as it was.
+
+```{image} /images/dcc/blender-new-version.webp
+:alt: The New Version window over Blender, with a note
+```
+
+A good note says what changed: *Rounder boots, wider visor*. In three weeks it is the only
+thing that tells version 7 from version 8.
+
+Two people can save the same work at the same moment. Each gets their own number.
+
+## Look back
+
+Every version is in the list with its picture, note, date and author.
+
+```{image} /images/hub/versions.webp
+:alt: Two versions of a lighting work
+```
+
+Double-click one to open it. When you open an old version and save, you get a **new** version on
+top. The versions in between are kept.
+
+## Other ways to start a work
+
+```{image} /images/hub/new-work-menu.webp
+:alt: The New Work menu
+```
+
+- **New Work from File** brings in a file you already have. Dragging it onto the works list does
+  the same.
+- **New Work from Template** starts from a scene your studio prepared, such as a lighting rig.
+- **New Work from Selection** saves only what is selected in your DCC.
+- **Ingest Version**, in a work's right-click menu, saves the open scene as the next version of
+  *that* work, even if it came from somewhere else.
+
+## Before it saves
+
+Tik Manager may stop you with a question. For example, the scene runs at 25 frames per second
+and the project at 24. You can fix it on the spot or carry on. What is checked, and how
+strictly, is in the project's [settings](../studio/settings.md#scene-checks).

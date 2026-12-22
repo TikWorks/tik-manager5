@@ -35,7 +35,7 @@ Flow, ftrack and SyncSketch each add one adapter and one line in `tik_manager5.t
 CLI, sidecar, hub, sync and push code stays the same: every call takes a `tracker` name,
 `"kitsu"` by default.
 
-**Links are annotations.** A `tracker.<name>` annotation holds every link (`docs/schema.md`,
+**Links are annotations.** A `tracker.<name>` annotation holds every link (`docs/reference/schema.md`,
 Production trackers):
 
 - On the project: the server and the tracker project.

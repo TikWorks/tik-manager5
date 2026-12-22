@@ -64,7 +64,7 @@ def _snake(name: str) -> str:
 
 
 def proposed_login(name: str) -> str:
-    """A login to propose for a TM4 user: ``Arda Kutlu`` -> ``arda.kutlu``. Only a
+    """A login to propose for a TM4 user: ``John Smith`` -> ``john.smith``. Only a
     proposal: the admin confirms or corrects it."""
     parts = re.split(r"\s+", name.strip().casefold())
     return ".".join(p for p in parts if p)

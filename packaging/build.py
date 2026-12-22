@@ -453,8 +453,8 @@ Unpack it anywhere and run, for example:
   bin/tik-gateway serve --db gateway.sqlite3 --host 0.0.0.0 --port 8770 \\
       --tls-cert cert.pem --tls-key key.pem
 
-Each command's --help lists the rest. docs/installing.md (Running a relay, Running a
-gateway) walks through setting them up. Nothing here makes a network call on its own.
+Each command's --help lists the rest. docs/studio/relay.md and docs/studio/gateway.md walk
+through setting them up. Nothing here makes a network call on its own.
 
 Tik Manager 5 (engine, relay and gateway) is free software under the GNU LGPL v3 or later
 (licenses/COPYING.LESSER with licenses/COPYING); the Python it runs on keeps its own license.

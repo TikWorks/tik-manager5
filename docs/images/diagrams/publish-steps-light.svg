@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 156" width="760" height="156" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" role="img">
+<title>The steps of a publish, for plugin writers</title>
+<rect x="10" y="16" width="113" height="54" rx="7" fill="#f3f5f7" stroke="#dde2e7" stroke-width="1.4"/>
+<text x="66.5" y="39.5" font-size="13" text-anchor="middle" font-weight="600" fill="#1f2328">Hooks: pre</text>
+<text x="66.5" y="57.0" font-size="11.5" text-anchor="middle" font-weight="400" fill="#1f2328" opacity=".86">may stop it</text>
+<rect x="135" y="16" width="113" height="54" rx="7" fill="#ffffff" stroke="#c9d0d7" stroke-width="1.4"/>
+<text x="191.5" y="39.5" font-size="13" text-anchor="middle" font-weight="600" fill="#1f2328">Validators</text>
+<text x="191.5" y="57.0" font-size="11.5" text-anchor="middle" font-weight="400" fill="#1f2328" opacity=".86">the scene</text>
+<path d="M123 43 L133 43" fill="none" stroke="#9aa3ad" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M126 38 L134 43 L126 48 Z" fill="#9aa3ad"/>
+<rect x="260" y="16" width="113" height="54" rx="7" fill="#f3f5f7" stroke="#dde2e7" stroke-width="1.4"/>
+<text x="316.5" y="39.5" font-size="13" text-anchor="middle" font-weight="600" fill="#1f2328">Hooks</text>
+<text x="316.5" y="57.0" font-size="11.5" text-anchor="middle" font-weight="400" fill="#1f2328" opacity=".86">before extract</text>
+<path d="M248 43 L258 43" fill="none" stroke="#9aa3ad" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M251 38 L259 43 L251 48 Z" fill="#9aa3ad"/>
+<rect x="385" y="16" width="113" height="54" rx="7" fill="#ffffff" stroke="#c9d0d7" stroke-width="1.4"/>
+<text x="441.5" y="39.5" font-size="13" text-anchor="middle" font-weight="600" fill="#1f2328">Extractors</text>
+<text x="441.5" y="57.0" font-size="11.5" text-anchor="middle" font-weight="400" fill="#1f2328" opacity=".86">write the files</text>
+<path d="M373 43 L383 43" fill="none" stroke="#9aa3ad" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M376 38 L384 43 L376 48 Z" fill="#9aa3ad"/>
+<rect x="510" y="16" width="113" height="54" rx="7" fill="#ffffff" stroke="#c9d0d7" stroke-width="1.4"/>
+<text x="566.5" y="39.5" font-size="13" text-anchor="middle" font-weight="600" fill="#1f2328">Validators</text>
+<text x="566.5" y="57.0" font-size="11.5" text-anchor="middle" font-weight="400" fill="#1f2328" opacity=".86">the files</text>
+<path d="M498 43 L508 43" fill="none" stroke="#9aa3ad" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M501 38 L509 43 L501 48 Z" fill="#9aa3ad"/>
+<rect x="635" y="16" width="113" height="54" rx="7" fill="#f3f5f7" stroke="#dde2e7" stroke-width="1.4"/>
+<text x="691.5" y="39.5" font-size="13" text-anchor="middle" font-weight="600" fill="#1f2328">Hooks</text>
+<text x="691.5" y="57.0" font-size="11.5" text-anchor="middle" font-weight="400" fill="#1f2328" opacity=".86">after extract</text>
+<path d="M623 43 L633 43" fill="none" stroke="#9aa3ad" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M626 38 L634 43 L626 48 Z" fill="#9aa3ad"/>
+<path d="M691 70 L691 98" fill="none" stroke="#1295b5" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M686 91 L691 99 L696 91 Z" fill="#1295b5"/>
+<rect x="385" y="100" width="365" height="46" rx="7" fill="#e2f6fb" stroke="#1295b5" stroke-width="1.4"/>
+<text x="567.5" y="128.0" font-size="14" text-anchor="middle" font-weight="600" fill="#06414f">The publish version is recorded</text>
+<path d="M385 123 L262 123" fill="none" stroke="#9aa3ad" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M269 128 L261 123 L269 118 Z" fill="#9aa3ad"/>
+<rect x="10" y="100" width="249" height="46" rx="7" fill="#f3f5f7" stroke="#dde2e7" stroke-width="1.4"/>
+<text x="134.5" y="119.5" font-size="13" text-anchor="middle" font-weight="600" fill="#1f2328">Hooks: post</text>
+<text x="134.5" y="137.0" font-size="11.5" text-anchor="middle" font-weight="400" fill="#1f2328" opacity=".86">tell the farm, the tracker, a chat</text>
+</svg>

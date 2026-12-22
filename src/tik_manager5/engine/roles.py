@@ -1,4 +1,4 @@
-"""Roles: named bundles of capabilities (decision 0013, docs/schema.md "Roles").
+"""Roles: named bundles of capabilities (decision 0013, docs/reference/schema.md "Roles").
 
 The presets reproduce Tik Manager 4's four permission levels exactly (observer 0, artist 1,
 lead 2 "Experienced", admin 3) plus supervisor (a lead who promotes), owner and external,

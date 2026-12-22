@@ -1,8 +1,8 @@
 """``tik tracker``: link a project to a production tracker (Kitsu, ftrack or Flow), sync it,
 post publishes.
 
-    tik tracker login --url https://kitsu.example.com --login arda@example.com
-    tik tracker login --tracker ftrack --url https://studio.ftrackapp.com --login arda
+    tik tracker login --url https://kitsu.example.com --login john@example.com
+    tik tracker login --tracker ftrack --url https://studio.ftrackapp.com --login john
                                              # asks for the API key (or --token-stdin)
     tik tracker login --tracker flow --url https://studio.shotgrid.autodesk.com \
         --login tik_pipeline --token-stdin   # a script name and its key

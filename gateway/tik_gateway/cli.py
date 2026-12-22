@@ -11,8 +11,8 @@ machine)::
     python gateway/run_gateway.py rotate-key D:/Projects/Show
     python gateway/run_gateway.py audit export --out audit.jsonl
 
-Each freelancer then runs ``tik seat join <invitation>``. See docs/installing.md, "Running a
-gateway", and docs/decisions/0007-gateway-and-external-seats.md.
+Each freelancer then runs ``tik seat join <invitation>``. See docs/studio/gateway.md
+and docs/decisions/0007-gateway-and-external-seats.md.
 """
 
 from __future__ import annotations

@@ -8,7 +8,7 @@ import argparse
 def register(subparsers) -> None:
     parser = subparsers.add_parser(
         "sidecar",
-        help="run the engine for the hub (see docs/sidecar-protocol.md)",
+        help="run the engine for the hub (see docs/reference/sidecar-protocol.md)",
         add_help=False,
     )
     parser.add_argument("rest", nargs=argparse.REMAINDER)

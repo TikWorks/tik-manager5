@@ -1,5 +1,5 @@
 """An extension: a Tools menu entry that reports on the open work version (worked
-example, docs/guide/developer-guide.md). The hub lists it under Tools > Studio and runs it
+example, docs/develop/index.md). The hub lists it under Tools > Studio and runs it
 inside the DCC; ``preview`` makes the hub show what it would say and ask first.
 """
 

@@ -27,7 +27,8 @@ TM4 layout (tik_manager4 4.x), all JSON written in place with ``json.dump(indent
         (``Publisher.reserve`` / ``Publisher.publish``).
     ``<work path>/publish/<work>/live.json`` and ``promoted.json``: ``publish_id`` of the
         live / promoted publish (``PublishVersion.make_live`` / ``promote``).
-``<project>/.purgatory/<relative path>``  where deleted work and publish files are moved.
+``<project>/.purgatory/<relative path>``
+    where deleted work and publish files are moved.
 
 Users live in the TM4 commons folder, ``users.json``: ``{name: {initials, pass,
 permissionLevel, email}}``. Passwords are never read into the model.

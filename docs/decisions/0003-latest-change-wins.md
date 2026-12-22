@@ -36,4 +36,4 @@ Latest is decided by what each writer had seen, a causal order:
   not a lost write; the next edit by anyone who sees both settles it.
 - `LocalCache` stores `supersedes` per annotation; its schema version went to 4,
   so existing caches rebuild.
-- Details: `docs/schema.md`, Annotations.
+- Details: `docs/reference/schema.md`, Annotations.

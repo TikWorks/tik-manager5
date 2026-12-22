@@ -2,7 +2,7 @@
 
 A value set on a record is one ``metadata.<key>`` annotation on it (records stay
 write-once); setting the key again or unsetting it (a null value) is a newer
-annotation, and the latest change wins (docs/schema.md, Annotations). Reading
+annotation, and the latest change wins (docs/reference/schema.md, Annotations). Reading
 walks from the record up to the project: the nearest record with a value for a
 key gives it, so a shot's ``start_frame`` overrides the project's and a task
 under the shot inherits the shot's. Every resolved value says where it came from.

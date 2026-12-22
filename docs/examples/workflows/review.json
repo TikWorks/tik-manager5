@@ -1,5 +1,5 @@
 {
-  "description": "Worked example (docs/guide/developer-guide.md): check for TODOs except in blocking, honour a delivery freeze, then write the notes.",
+  "description": "Worked example (docs/develop/index.md): check for TODOs except in blocking, honour a delivery freeze, then write the notes.",
   "label": "Review",
   "name": "review",
   "schema_version": 1,

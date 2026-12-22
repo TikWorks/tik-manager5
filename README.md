@@ -11,7 +11,7 @@ later (`COPYING.LESSER`, with `COPYING`).
 It uses Tik Manager 4's terms and folder layout: a project holds subprojects
 and tasks, a task holds categories, a category holds works, a work has work
 versions and one publish, and a publish has publish versions. See
-`docs/schema.md`.
+`docs/reference/schema.md`.
 
 ## Install
 
@@ -27,26 +27,30 @@ Download the installer for your computer from a release or from the latest run o
   `.tar.gz` and run `install.sh` (any distribution, no root).
 
 Each package carries its own Python with PySide6, makes no network calls and works offline. See
-`docs/installing.md` (signing, silent installs, `tik dcc`, what goes where).
+[Install](docs/start/install.md), and [Installing for a whole studio](docs/studio/deploy.md)
+(silent installs, `tik dcc`, what goes where).
 
 Teams sharing a project through Dropbox or another sync folder can run a small relay so two
-machines never save the same version number (`docs/installing.md`, "Running a relay").
+machines never save the same version number ([The relay](docs/studio/relay.md)).
 A studio folder holds what every project shares, people included: each OS login is bound to
 one person, so the hub, `tik` and every DCC write the same name, and TM4's roles (Observer,
 Artist, Lead, Admin, Owner) can be given studio-wide or on one sequence (`tik access`;
-`docs/installing.md`, "Setting up a studio"). Studio plugins run only once an admin approved
+[Setting up a studio](docs/studio/index.md)). Studio plugins run only once an admin approved
 them, published files are read-only, and every record keeps its History. A TM4 commons
 becomes a studio with `tik studio import-tm4` (people, levels as roles, settings), and its
 TM4 projects then import bound to it.
 Studios working with freelancers can run a gateway: each freelancer sees only the tasks
 assigned to them, and their publishes wait in the studio's inbox until accepted
-(`docs/installing.md`, "Running a gateway").
+([The gateway](docs/studio/gateway.md)).
 
 ## Documentation
 
-Start at `docs/index.md`: the user guide (artist, lead, admin), the developer guide (plugin
-API v1, the TM4 adapter, extensions, workflows), migrating from Tik Manager 4, the security
-model, and the command line and sidecar references generated from the code.
+The documentation is the site in `docs/`, built by Read the Docs (`.readthedocs.yaml`): a start in
+four pages, everyday work, running a show, setting up a studio, a page per DCC, plugins and the
+Python API, which is written from the source on every build. `make docs` builds it here
+([This documentation](docs/develop/documentation.md)).
+
+![The Tik Manager hub](docs/images/hub/overview.webp)
 
 ## Layout
 
@@ -72,11 +76,11 @@ make installer    # the installer for this computer, into build/installers
 ```
 
 `make.bat` on Windows, `make` elsewhere; `make help` lists every job
-(`docs/guide/packaging.md`). Beta testers start at `docs/guide/beta-testers.md`.
+(`docs/develop/packaging.md`). Beta testers start at `docs/start/index.md`.
 
 ## Try it on Windows
 
-Step-by-step guide from a clean machine: `docs/testing-on-windows.md` (the installer first,
+Step-by-step guide from a clean machine: `docs/develop/testing-on-windows.md` (the installer first,
 the source checkout second).
 
 ## Set up the DCCs
@@ -146,7 +150,7 @@ Validators, extractors, ingestors and save and publish hooks are Python files in
 studio's, the project's or your plugin folder. `tik plugins new validator --dcc maya`
 writes a commented template, `tik plugins test NAME SCENE` runs one on a scene headless,
 `tik plugins list` (and the hub's Projects > Plugins...) shows every plugin with its scope,
-version, DCCs and load errors. See `docs/plugins.md`, with a worked example of each kind.
+version, DCCs and load errors. See `docs/develop/plugins.md`, with a worked example of each kind.
 
 ## Run the hub
 
@@ -159,7 +163,7 @@ pytest -q hub/pytests
 
 Without a project the hub reopens the last one, or shows its project picker. On its own it
 runs the engine in its own process; started from a DCC, it attaches to that DCC's sidecar
-(`--runtime-dir`, see `docs/sidecar-protocol.md`) and shows the DCC's Save, Increment and
+(`--runtime-dir`, see `docs/reference/sidecar-protocol.md`) and shows the DCC's Save, Increment and
 Publish buttons, and a Tools menu of the DCC's extensions (Apply Project Settings, Set FPS,
 Set Frame Range, Reload, and the studio's own `extension` plugins). Settings forms come
 from one schema (`tik_manager5.core.forms`): ranges, decimals, placeholders, list and object

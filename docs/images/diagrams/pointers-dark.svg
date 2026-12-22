@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 754 186" width="754" height="186" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" role="img">
+<title>Live and promoted point at a publish version</title>
+<rect x="150" y="66" width="96" height="50" rx="7" fill="#12323a" stroke="#1fb0d3" stroke-width="1.4"/>
+<text x="198.0" y="96.5" font-size="15" text-anchor="middle" font-weight="600" fill="#c4f0fb">v001</text>
+<rect x="270" y="66" width="96" height="50" rx="7" fill="#12323a" stroke="#1fb0d3" stroke-width="1.4"/>
+<text x="318.0" y="96.5" font-size="15" text-anchor="middle" font-weight="600" fill="#c4f0fb">v002</text>
+<rect x="390" y="66" width="96" height="50" rx="7" fill="#12323a" stroke="#1fb0d3" stroke-width="1.4"/>
+<text x="438.0" y="96.5" font-size="15" text-anchor="middle" font-weight="600" fill="#c4f0fb">v003</text>
+<rect x="510" y="66" width="96" height="50" rx="7" fill="#12323a" stroke="#1fb0d3" stroke-width="1.4"/>
+<text x="558.0" y="96.5" font-size="15" text-anchor="middle" font-weight="600" fill="#c4f0fb">v004</text>
+<rect x="630" y="66" width="96" height="50" rx="7" fill="#12323a" stroke="#1fb0d3" stroke-width="1.4"/>
+<text x="678.0" y="96.5" font-size="15" text-anchor="middle" font-weight="600" fill="#c4f0fb">v005</text>
+<text x="10" y="88" font-size="13" text-anchor="start" font-weight="600" fill="#ececec">Publish versions</text>
+<text x="10" y="106" font-size="12" text-anchor="start" font-weight="400" fill="#a3a8ad">never change</text>
+<rect x="618" y="8" width="120" height="30" rx="7" fill="#19331f" stroke="#46a862" stroke-width="1.4"/>
+<text x="678.0" y="27.5" font-size="13" text-anchor="middle" font-weight="600" fill="#c8efd2">LIVE</text>
+<path d="M678 38 L678 63" fill="none" stroke="#46a862" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M673 56 L678 64 L683 56 Z" fill="#46a862"/>
+<text x="606" y="28" font-size="12" text-anchor="end" font-weight="400" fill="#a3a8ad">moves with every publish</text>
+<rect x="378" y="146" width="120" height="30" rx="7" fill="#3a2816" stroke="#d9761c" stroke-width="1.4"/>
+<text x="438.0" y="165.5" font-size="13" text-anchor="middle" font-weight="600" fill="#ffd9b0">PROMOTED</text>
+<path d="M438 146 L438 119" fill="none" stroke="#d9761c" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M443 126 L438 118 L433 126 Z" fill="#d9761c"/>
+<text x="510" y="166" font-size="12" text-anchor="start" font-weight="400" fill="#a3a8ad">moves when a supervisor says so</text>
+</svg>
