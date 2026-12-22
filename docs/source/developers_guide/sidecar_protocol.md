@@ -1647,8 +1647,30 @@ studio: `folder` must hold a studio with the binding's uid (`WrongKind`, -32007,
 It joins the known studios and the project can be changed again at once.
 
 #### `studio.known`
-`{}` → `{studios: {uid, name, folders, last_seen, folder}[]}`. The studios this machine has
-opened, most recent first (`folder`: this OS's).
+`{}` → `{studios: {uid, name, folders, last_seen, folder, default}[]}`. The studios this machine
+has opened, most recent first (`folder`: this OS's; `default`: it is the studio folder in use).
+
+#### `studio.forget`
+`{uid}` → as `studio.known`. Take a studio off this machine's list and nothing else: its folder
+is not touched, and opening one of its projects lists it again. `WrongKind` (-32007) for the
+studio folder in use, `StudioNotFound` (-32022) for a studio not on the list.
+
+#### `studio.projects`
+`{folder?, handle?}` → `{projects: StudioProject[], can_release: boolean, reason: string}`. The
+projects the studio accepted and has not released, by name; `reason` says why this person may
+not release one. Only the studio folder is read.
+
+```ts
+StudioProject = {id: Id, name: string,     // the name when the studio accepted it
+                 roots: {windows?, linux?, darwin?},
+                 folder: string,           // this OS's root, "" when it has none
+                 accepted_at: string}
+```
+
+#### `studio.release`
+`{folder?, handle?, project_id}` → as `studio.projects`. A `released` annotation on the studio's
+`studio_project` record (needs `manage_access`): see schema.md, The studio lock, for what stops
+applying. Always as the login. `InvalidParams` for a project the studio does not have.
 
 #### `studio.init`
 `{folder, name, use_as_default?}` → `StudioStatus`. Make `folder` (which must exist) a

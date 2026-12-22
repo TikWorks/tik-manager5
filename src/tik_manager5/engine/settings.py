@@ -667,7 +667,10 @@ class Studio:
 
     def release(self, project_id: str) -> Record:
         """Unbind a project on the studio side (a ``released`` annotation, kept in its
-        history): the studio's people, roles and grants stop applying to it."""
+        history): the studio's roles, grants and access mode stop applying to it. The
+        project's own ``studio`` annotation is left alone, so it keeps naming the studio
+        (unconfirmed): its people stay the same people and the studio's other settings still
+        apply. Making it personal as well would cut its people off from their own work."""
         with self._lock:
             self._require()
             engine = self._fresh(force=True)

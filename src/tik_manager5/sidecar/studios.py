@@ -10,8 +10,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.engine.settings import Studio, UserSettings, short_uid, studio_folder
-from tik_manager5.engine.studios import KnownStudios
+from tik_manager5.engine.studios import KnownStudios, forget_studio, is_default, project_rows
 from tik_manager5.sidecar.api import Param, SidecarApi, default_principal, method
 from tik_manager5.sidecar.errors import InvalidParams
 
@@ -140,11 +141,78 @@ def _studio_locate(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 @method(
     "studio.known",
     "The studios this machine has opened, most recent first: {uid, name, folders, "
-    "last_seen, folder} (folder: this OS's).",
+    "last_seen, folder, default} (folder: this OS's; default: it is the studio folder in use).",
     result="{studios: KnownStudio[]}",
 )
 def _studio_known(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
-    return {"studios": [{**e.to_dict(), "folder": e.folder()} for e in KnownStudios.load().entries]}
+    return {
+        "studios": [
+            {**e.to_dict(), "folder": e.folder(), "default": is_default(e)}
+            for e in KnownStudios.load().entries
+        ]
+    }
+
+
+@method(
+    "studio.forget",
+    "Take a studio off this machine's list (as tik studio forget). Nothing in the studio "
+    "folder is touched; opening one of its projects lists it again. WrongKind (-32007) for "
+    "the studio folder in use, StudioNotFound (-32022) for a studio not on the list.",
+    (Param("uid", "string", description="The studio's uid, as studio.known gives it."),),
+    result="studio.known",
+)
+def _studio_forget(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    forget_studio(p["uid"])
+    return _studio_known(api, {})
+
+
+def _acting(api: SidecarApi, p: dict[str, Any]) -> Studio:
+    """The studio of the call (``folder`` wins over the open project's), as this login."""
+    from tik_manager5.sidecar.people import acting_studio
+
+    return acting_studio(api, {**p, "handle": None} if p.get("folder") else p)
+
+
+def _projects_of(studio: Studio) -> dict[str, Any]:
+    reason = ""
+    try:
+        studio.authorize("manage_access")
+    except PermissionDenied as exc:
+        reason = str(exc)
+    return {"projects": project_rows(studio), "can_release": not reason, "reason": reason}
+
+
+@method(
+    "studio.projects",
+    "The projects the studio accepted and has not released, by name: {id, name, roots, "
+    "folder, accepted_at} (name and folders as they were when it accepted them; folder: "
+    "this OS's), and whether this person may release one (reason: why not). Reads only the "
+    "studio folder.",
+    (FOLDER, OPTIONAL_HANDLE),
+    result="{projects: StudioProject[], can_release, reason}",
+)
+def _studio_projects(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    return _projects_of(_acting(api, p))
+
+
+@method(
+    "studio.release",
+    "Release a project from the studio (needs manage_access): the studio's roles, grants and "
+    "access mode stop applying to it. No file is deleted, and the project still names the "
+    "studio, so its people and the studio's other settings stay.",
+    (FOLDER, OPTIONAL_HANDLE, Param("project_id", "string", description="The project's id.")),
+    result="studio.projects",
+)
+def _studio_release(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    studio = _acting(api, p)
+    project_id = p["project_id"]
+    if studio.acceptance(project_id) is None:
+        raise InvalidParams(f"{studio.name} has no project {project_id}")
+    studio.release(project_id)
+    for project in api.projects():
+        if project.engine.ctx.project_id() == project_id:
+            project.engine.studio_choice(force=True)  # the change applies here at once
+    return _projects_of(studio)
 
 
 @method(

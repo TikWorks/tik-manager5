@@ -1092,7 +1092,7 @@ Options:
 
 Work on a studio's project through its gateway, as an external seat.
 
-Subcommands: `join`, `status`, `pull`, `save`, `submit`.
+Subcommands: `join`, `status`, `pull`, `save`, `submit`, `leave`.
 
 ### `tik seat join`
 
@@ -1162,6 +1162,18 @@ Options:
 - `--input ID`: a publish version it uses
 - `--json`: print JSON
 
+### `tik seat leave`
+
+Forgets the seat's saved login on this machine. Its files are not deleted: it says where they are. The studio still has the seat until it revokes it, and coming back needs a new invitation. When the newest work version of a work was never submitted it stops and lists it, unless you give --yes.
+
+Arguments:
+
+- `[alias]`: which seat (needed when this machine has more than one)
+
+Options:
+
+- `--yes`: leave even with work not submitted
+
 ## `tik sidecar`
 
 Serve the TM5 engine to the hub over localhost JSON-RPC.
@@ -1196,7 +1208,7 @@ Options:
 
 A studio folder holds the settings, templates, people and roles every project of the studio shares (TM4's commons). Studios are made only on purpose.
 
-Subcommands: `init`, `show`, `locate`, `known`, `recover-owner`, `check`, `approve-plugins`, `import-tm4`, `rename`.
+Subcommands: `init`, `show`, `locate`, `known`, `forget`, `projects`, `release`, `recover-owner`, `check`, `approve-plugins`, `import-tm4`, `rename`.
 
 ### `tik studio init`
 
@@ -1235,6 +1247,38 @@ Arguments:
 ### `tik studio known`
 
 the studios this machine knows
+
+### `tik studio forget`
+
+Removes the studio from the list 'tik studio known' prints, on this machine only. Nothing in the studio folder is touched. Opening one of its projects lists it again. Your own studio folder is refused: pick another one first.
+
+Arguments:
+
+- `studio`: its name, id or folder, as 'tik studio known' prints them
+
+### `tik studio projects`
+
+the projects a studio accepted
+
+Arguments:
+
+- `[folder]`: a studio folder (default: yours)
+
+Options:
+
+- `--json`: print JSON
+
+### `tik studio release`
+
+The studio's roles, grants and access mode stop applying to the project: anyone who can reach its folder can then change everything in it, unless the project sets its own access mode. No file is deleted. The project still names the studio, so its people and the studio's other settings stay. Needs Admin. There is no command to take it back yet.
+
+Arguments:
+
+- `project`: the project's id, or its name when only one has it
+
+Options:
+
+- `--studio FOLDER`: default: your studio folder
 
 ### `tik studio recover-owner`
 

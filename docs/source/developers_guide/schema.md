@@ -691,6 +691,16 @@ for one process and is never saved.
   known studio that lists the project binds it whatever the project's own annotation says,
   and a `released` annotation (true) on it unbinds the project.
 
+After a release the project's own `studio` annotation still names the studio, so the project is
+bound but unconfirmed. The studio's roles, grants and access mode no longer apply: the
+project's own `access.mode` (open unless it sets one), roles and grants do, and its creator owns
+it. The studio's other settings, templates and people still resolve, and a machine that cannot
+find the studio still opens the project read-only. The release never writes the project. Making
+it personal as well (`Engine.bind_studio(None)`) is a separate choice: with no studio to name
+its people, a login no longer matches the person id in the records it wrote before. Accepting
+the project again (`Engine.bind_studio(studio)`, needs `create_project`) restores the binding
+with the grants it had.
+
 The engine picks a studio per project (`Engine.studio()`): an explicit one; the known
 studio that accepted the project; the known studio the `studio` annotation names (found by
 uid, then through its roots); `TIK_STUDIO` (refused when its uid differs from the binding);

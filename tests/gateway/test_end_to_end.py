@@ -165,3 +165,49 @@ def test_a_freelancer_from_invitation_to_live_publish_to_revoked(served, invite,
     assert {"read", "read_files", "new_work_version", "create_submission"} <= actions
     assert rows[-1]["status"] == 401 and rows[-1]["outcome"] == "revoked"
     assert [r["seq"] for r in rows] == sorted(r["seq"] for r in rows)
+
+
+def test_leaving_a_seat_forgets_its_login_and_keeps_its_files(invite, capsys, tmp_path):
+    _seat_id, invitation = invite("Shots/SH010/anim", name="Jane Doe")
+    sandbox = tmp_path / "jane"
+    assert tik(capsys, "seat", "join", invitation, "--sandbox", sandbox, "--alias", "show")[0] == 0
+    assert tik(capsys, "seat", "pull")[0] == 0
+    scene = tmp_path / "shot.blend"
+    scene.write_text("scene")
+    args = ("Shots/SH010/anim/Animation", scene, "--work", "jane", "--dcc", "blender")
+    code, _, err = tik(capsys, "seat", "save", *args)
+    assert code == 0, err
+    code, _, err = tik(capsys, "seat", "leave")
+    assert code == 1 and "jane v001" in err and "--yes" in err
+    assert SeatProfiles().get("show").refresh_token
+    code, out, err = tik(capsys, "seat", "leave", "show", "--yes")
+    assert code == 0, err
+    assert str(sandbox) in out and "new invitation" in out
+    assert SeatProfiles().all() == [] and "refresh_token" not in SeatProfiles().path.read_text()
+    assert (sandbox / ".tik").is_dir()
+    code, _, err = tik(capsys, "seat", "leave", "show")
+    assert code == 1 and "no seat 'show'" in err
+
+
+def test_leaving_needs_no_yes_once_the_newest_is_submitted(invite, capsys, tmp_path):
+    for alias in ("jane", "john"):
+        invitation = invite("Shots/SH010/anim", name=alias)[1]
+        args = (invitation, "--alias", alias, "--sandbox", tmp_path / alias)
+        assert tik(capsys, "seat", "join", *args)[0] == 0
+        assert tik(capsys, "seat", "pull", "--seat", alias)[0] == 0
+    code, _, err = tik(capsys, "seat", "leave")
+    assert code == 1 and "say which seat to leave: jane, john" in err
+    scene = tmp_path / "shot.blend"
+    scene.write_text("scene")
+    ids = []
+    for _ in range(2):  # v001 is never submitted, v002 is: nothing newer is left behind
+        args = ("Shots/SH010/anim/Animation", scene, "--work", "jane", "--dcc", "blender")
+        code, out, err = tik(capsys, "seat", "save", *args, "--seat", "jane", "--json")
+        assert code == 0, err
+        ids.append(json.loads(out)["id"])
+    submit = ("submit", ids[1], "--element", f"scene={scene}", "--seat", "jane")
+    code, _, err = tik(capsys, "seat", *submit)
+    assert code == 0, err
+    code, _, err = tik(capsys, "seat", "leave", "jane")
+    assert code == 0, err
+    assert [p.alias for p in SeatProfiles().all()] == ["john"]
