@@ -414,7 +414,13 @@ jobs:
       - name: Install from the dmg and smoke test
         if: matrix.smoke
         run: |
-          MOUNT=$(hdiutil attach -nobrowse -readonly "$DMG" | awk -F'\t' '/\/Volumes\//{print $NF}')
+          # A disk image made moments ago can still be busy: "Resource temporarily unavailable".
+          for wait in 5 10 20 0; do
+            MOUNT=$(hdiutil attach -nobrowse -readonly "$DMG" | awk -F'\t' '/\/Volumes\//{print $NF}')
+            [ -n "$MOUNT" ] && break
+            sleep "$wait"
+          done
+          [ -n "$MOUNT" ] || { echo "::error::could not open $DMG"; exit 1; }
           mkdir -p "$HOME/Applications"
           cp -R "$MOUNT/TikManager.app" "$HOME/Applications/"
           hdiutil detach "$MOUNT"
