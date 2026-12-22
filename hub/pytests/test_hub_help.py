@@ -68,7 +68,7 @@ def test_documentation_and_report_go_to_the_studio_or_tik(window, opened_urls):
     assert opened_urls[0] == DOCS_URL
     # The documentation index of this repository (TM5-163), read on GitHub.
     page = DOCS_URL.split("/blob/main/", 1)[1]
-    assert page == "docs/index.md" and (Path(__file__).parents[2] / page).is_file()
+    assert page == "docs/source/index.md" and (Path(__file__).parents[2] / page).is_file()
     assert opened_urls[1].startswith(ISSUES_URL + "?body=")
     body = urllib.parse.parse_qs(urllib.parse.urlparse(opened_urls[1]).query)["body"][0]
     assert "Hub 0.1.0" in body and "PySide6" in body

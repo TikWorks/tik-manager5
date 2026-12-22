@@ -453,7 +453,7 @@ Unpack it anywhere and run, for example:
   bin/tik-gateway serve --db gateway.sqlite3 --host 0.0.0.0 --port 8770 \\
       --tls-cert cert.pem --tls-key key.pem
 
-Each command's --help lists the rest. docs/studio/relay.md and docs/studio/gateway.md walk
+Each command's --help lists the rest. relay.md and gateway.md walk
 through setting them up. Nothing here makes a network call on its own.
 
 Tik Manager 5 (engine, relay and gateway) is free software under the GNU LGPL v3 or later

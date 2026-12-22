@@ -8,5 +8,5 @@
 - Never order by wall clock across machines. Order versions by claimed number, events by (actor, seq).
 - Every store implementation must pass `tests/store_contract.py`.
 - Run `ruff check .`, `ruff format --check .` and `pytest -q` before committing.
-- Use Tik Manager 4's terms exactly: project, subproject, task, category, work, work version, publish, publish version (see docs/reference/schema.md).
+- Use Tik Manager 4's terms exactly: project, subproject, task, category, work, work version, publish, publish version (see docs/source/developers_guide/schema.md).
 - tik_manager4 is a read-only reference. Port ideas, not code wholesale, and never write to that repo.

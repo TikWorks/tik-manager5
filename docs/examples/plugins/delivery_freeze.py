@@ -1,5 +1,5 @@
 """A hook: no publish while a DELIVERY_FREEZE file sits above the scene (worked example,
-docs/develop/index.md). Put the file in the project folder to freeze every
+docs/source/developers_guide.md). Put the file in the project folder to freeze every
 publish, or in one sequence's folder to freeze only that sequence.
 Try it: ``tik plugins test delivery_freeze shot.ma``.
 """

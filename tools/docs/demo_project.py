@@ -185,7 +185,7 @@ def build(folder: Path) -> dict[str, str]:
             jane.set_task_status([made.id], status)
 
     # An asset or a shot is a task here, and its disciplines are the task's categories. It is
-    # one way of several (docs/lead/structure.md).
+    # one way of several (docs/source/user_guide/structure.md).
     assets = subproject(project, "Assets", "global")
     characters = subproject(assets, "Characters", "global")
     props = subproject(assets, "Props", "global")

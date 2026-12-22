@@ -6,7 +6,7 @@
 Linux only: needs Xvfb, openbox and ImageMagick's ``import``, PySide6 and Pillow, and Tik
 Manager installed into that Blender (``tik dcc install blender``). Blender and the hub open on
 a virtual screen, the hub saves, checks and publishes the open scene through Blender, and each
-step is photographed into ``docs/images/dcc/blender-<step>.webp``.
+step is photographed into ``docs/source/images/dcc/blender-<step>.webp``.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ os.environ.update(DISPLAY=DISPLAY, QT_QPA_PLATFORM="xcb", QT_SCALE_FACTOR="0.9")
 import demo_project  # noqa: E402
 import shoot_hub  # noqa: E402
 
-OUT = HERE.parents[1] / "docs" / "images" / "dcc"
+OUT = HERE.parents[1] / "docs" / "source" / "images" / "dcc"
 
 
 #: Bolt and a small dialog beside him: what is left when the empty part of the screen goes.

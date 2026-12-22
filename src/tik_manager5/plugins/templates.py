@@ -35,7 +35,7 @@ a scene with:
 
     tik plugins test {name} path/to/scene{ext}
 
-See docs/develop/plugins.md for the whole plugin API.
+See docs/source/developers_guide/plugins.md for the whole plugin API.
 """
 
 from __future__ import annotations
@@ -66,7 +66,7 @@ class {cls}(Validator):
     fast = False
     # "scene" checks the open scene; "package" checks the files the extractors wrote.
     target = "scene"
-    # Settings a studio, a project or a category may change (docs/develop/plugins.md).
+    # Settings a studio, a project or a category may change (plugins.md).
     settings = {{"max_items": 100}}
 
     def check(self, context):

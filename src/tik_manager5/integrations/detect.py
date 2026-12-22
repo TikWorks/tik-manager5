@@ -63,7 +63,7 @@ __all__ = [
 
 DCCS = dccs.dcc_ids()
 DISPLAY = {spec.id: spec.display for spec in dccs.DCC_SPECS}
-#: The oldest DCC Python the bridge and engine run in (docs/develop/testing-on-windows.md).
+#: The oldest DCC Python the bridge and engine run in (docs/maintaining/testing-on-windows.md).
 MIN_PYTHON = (3, 9)
 #: The oldest Photoshop that runs the Tik Manager panel (UXP manifest v5, 24.4).
 MIN_PHOTOSHOP = 2023

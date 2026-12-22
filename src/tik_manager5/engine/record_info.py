@@ -53,7 +53,7 @@ def _written(ctx: EngineContext, record: Record) -> dict[str, Any]:
 
 def record_info(ctx: EngineContext, record: Record) -> dict[str, Any]:
     """The Info view of ``record``: ``{envelope, written, body, meta, current, history,
-    references, where}`` (docs/reference/sidecar-protocol.md, ``records.info``)."""
+    references, where}`` (docs/source/developers_guide/sidecar_protocol.md, ``records.info``)."""
     index = ctx.index
     history: list[dict[str, Any]] = []
     current: dict[str, Any] = {}

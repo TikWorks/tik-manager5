@@ -267,7 +267,7 @@ def run_recover_owner(args: argparse.Namespace) -> int:
     return 0
 
 
-#: The studio folder's parts an artist must not be able to change (docs/studio/protecting.md).
+#: The studio folder's parts an artist must not be able to change (protecting.md).
 PROTECTED_PARTS = (".", ".tik-studio", "templates", "plugins", "workflows")
 
 

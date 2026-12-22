@@ -153,7 +153,7 @@ INGEST_STATES = ("submitted", "quarantined", "validated", "live", "rejected")
 
 #: ``tracker.<name>`` links a record to a production tracker (``tracker.kitsu``): on the
 #: project the link settings, on a subproject, task or category the tracker entity it
-#: mirrors, on a publish version what was posted to the tracker (docs/reference/schema.md,
+#: mirrors, on a publish version what was posted to the tracker (schema.md,
 #: Production trackers). Its value is a JSON object, or null to unlink.
 TRACKER_FIELD_PREFIX = "tracker."
 
@@ -288,7 +288,7 @@ class Resolution:
 
 
 def resolve_annotations(annotations: Iterable[AnnotationRef]) -> Resolution:
-    """Apply the docs/reference/schema.md "Annotations" rule (latest change wins)."""
+    """Apply the docs/source/developers_guide/schema.md "Annotations" rule (latest change wins)."""
     anns = list(annotations)
     latest: dict[str, AnnotationRef] = {}
     for ann in anns:

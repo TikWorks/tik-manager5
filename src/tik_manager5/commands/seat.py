@@ -11,7 +11,7 @@ On the freelancer's machine::
     tik seat submit <work version id> --element cache=shot.abc --entry cache
 
 The gateway is a separate program (``python gateway/run_gateway.py``); see
-docs/decisions/0007-gateway-and-external-seats.md and docs/studio/gateway.md.
+docs/decisions/0007-gateway-and-external-seats.md and docs/source/studio_guide/gateway.md.
 """
 
 from __future__ import annotations

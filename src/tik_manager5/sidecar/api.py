@@ -6,7 +6,7 @@ be served over a named pipe later without changes.
 
 Each method is registered with a description of its params and result. The
 description drives parameter validation, ``engine.describe`` and the protocol
-document (``docs/reference/sidecar-protocol.md``).
+document (``docs/source/developers_guide/sidecar_protocol.md``).
 
 Scene-writing operations (``new_work_version``, ``save``, ``publish``) need a live DCC
 scene handler, so they are not exposed here. The DCC panel calls them on its own
@@ -2678,7 +2678,7 @@ _PRESENCE_READERS = 16
 @method(
     "presence.who_has_open",
     "Who has these works open, judged by this sidecar's presence tracker (live, assumed "
-    "or stale; see docs/reference/schema.md, Presence). Each call is one observation, so poll at "
+    "or stale; see schema.md, Presence). Each call is one observation, so poll at "
     "least once per liveness window (180 s) to tell live notes from stale ones.",
     (
         HANDLE,

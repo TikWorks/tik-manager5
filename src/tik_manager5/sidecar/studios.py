@@ -1,7 +1,7 @@
 """``studio.*`` sidecar methods: the studio's identity, made on purpose (decision 0013).
 
 Registered into ``tik_manager5.sidecar.api.REGISTRY`` when ``tik_manager5.sidecar.api`` is
-imported. See ``tik_manager5.engine.settings.Studio`` and docs/reference/schema.md, People, access
+imported. See ``tik_manager5.engine.settings.Studio`` and schema.md, People, access
 and studios.
 """
 

@@ -25,7 +25,7 @@ Development (a ``.venv`` at the repository root, made by ``dev``):
     dcc-install [DCC...]   put this checkout's Tik Manager into every DCC found, or only
                      the ones named (make dcc-install trigger3: Trigger only when named)
     dcc-uninstall [DCC...] take it out again
-    docs-ref         regenerate docs/reference (the command line and sidecar pages)
+    docs-ref         regenerate the command line and sidecar pages of the docs
     docs             build the documentation site into build/docs, as Read the Docs does
 
 Packaging (into ``build/``; the pinned Python and PySide6 are downloaded once and kept):
@@ -213,12 +213,12 @@ def docs_ref() -> None:
 
 
 def docs() -> None:
-    """The site in docs/, built with the pinned tools and as strictly as Read the Docs does."""
+    """docs/source, built with the pinned tools and as strictly as Read the Docs does."""
     requirements = str(REPO / "docs" / "requirements.txt")
     run(dev_python(), "-m", "pip", "install", "-q", "-r", requirements)
-    out = BUILD / "docs"
+    source, out = str(REPO / "docs" / "source"), BUILD / "docs"
     strict = ("-W", "--keep-going", "-j", "auto")
-    run(dev_python(), "-m", "sphinx", *strict, "-b", "html", str(REPO / "docs"), str(out))
+    run(dev_python(), "-m", "sphinx", *strict, "-b", "html", source, str(out))
     print(f"open {out / 'index.html'}")
 
 

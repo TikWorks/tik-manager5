@@ -71,9 +71,9 @@ def test_describe_covers_every_method(rpc):
 def test_every_method_is_documented():
     from pathlib import Path
 
-    doc = (Path(__file__).parents[2] / "docs" / "reference" / "sidecar-protocol.md").read_text(
-        encoding="utf-8"
-    )
+    doc = (
+        Path(__file__).parents[2] / "docs" / "source" / "developers_guide" / "sidecar_protocol.md"
+    ).read_text(encoding="utf-8")
     missing = [name for name in REGISTRY if f"`{name}`" not in doc]
     assert not missing
 

@@ -3,7 +3,7 @@
     python tools/docs/demo_project.py /srv/northlight
     python tools/docs/shoot_hub.py /srv/northlight [NAME ...]
 
-Needs PySide6 and Pillow. Writes ``docs/images/hub/<name>.webp``. After a change to the hub's
+Needs PySide6 and Pillow. Writes ``docs/source/images/hub/<name>.webp``. After a change to the hub's
 look, run it again and commit what changed; with names, only those pictures are taken.
 """
 
@@ -21,7 +21,7 @@ sys.path.insert(0, str(HERE))
 
 import demo_project  # noqa: E402
 
-OUT = HERE.parents[1] / "docs" / "images" / "hub"
+OUT = HERE.parents[1] / "docs" / "source" / "images" / "hub"
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_SCALE_FACTOR", "1.5")
 
