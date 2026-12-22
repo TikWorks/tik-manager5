@@ -40,8 +40,8 @@ runs `tik dcc install --pick` once.
 A person's own choice in the settings comes first, then `TIK_STUDIO` in the environment, then what the
 installer set. A launcher can use `TIK_STUDIO` to pick a studio for one session.
 
-The studio can also give everyone its projects folder, bookmarks and viewers. Set them in **Settings
-> Studio > Projects** and **Viewers**, and they reach everybody at once.
+The studio can also give everyone its projects folder, bookmarks and viewers. Set them in
+**Settings > Studio > Projects** and **Viewers**, and they reach everybody at once.
 
 ## An application in an unusual place
 

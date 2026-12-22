@@ -14,6 +14,7 @@ from __future__ import annotations
 import ast
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 
 from docutils.statemachine import StringList
@@ -65,10 +66,14 @@ def categories_table(_argument: str = "") -> list[str]:
     from tik_manager5.core.settings import default_categories
 
     catalog = _catalog()
-    label = {(p["kind"], p["name"]): p["label"] for p in reversed(catalog)}
+
+    def label(kind: str, name: str) -> str:
+        """What most DCCs call it: a source is a Source Scene, though Mari says Mri Backup."""
+        found = Counter(p["label"] for p in catalog if (p["kind"], p["name"]) == (kind, name))
+        return found.most_common(1)[0][0] if found else name.replace("_", " ").title()
 
     def names(kind: str, values) -> str:
-        return ", ".join(label.get((kind, v), v) for v in values or ()) or "none"
+        return ", ".join(label(kind, v) for v in values or ()) or "none"
 
     rows = [
         [

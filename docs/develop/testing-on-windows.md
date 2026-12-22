@@ -143,13 +143,6 @@ pytest -q
 
 ## Step 5: Make a test project in the hub
 
-> The hub was rewritten in PySide6 (decision 0010). Steps 5 to 13 were written for the
-> earlier hub: the main window, the tree, works and versions, and Maya's buttons are the
-> same, but these screens are not in the new hub yet: New Project and Import TM4 Project,
-> Project Metadata, the conflicts triangle, trackers (Kitsu), publish workflows and the
-> inbox. Until they are, do those steps with the `tik` commands they mention
-> (`tik init`, `tik import-tm4`, `tik metadata`...).
-
 Make a folder `C:\TikTest` in Explorer first, then start the hub (the desktop app) with no
 project:
 
@@ -689,6 +682,11 @@ as small JSON files; the hub shows them and lets you pick one.
    a DCC and a folder, then **OK**.
 
 ## Step 13: The studio's inbox and a freelancer's seat (optional)
+
+:::{note}
+The hub has no Inbox window yet. Until it has, do the hub's part of this step in a terminal with
+`tik inbox list`, `validate`, `accept` and `reject` ([Freelancers](../lead/freelancers.md)).
+:::
 
 Freelancers never publish straight into the project: their publish arrives in the studio's
 **Inbox**, quarantined, until someone in the studio validates and accepts it. Setting up a real
