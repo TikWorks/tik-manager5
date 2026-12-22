@@ -29,11 +29,13 @@ from typing import TYPE_CHECKING, Any
 
 from tik_manager5.core.errors import TikError
 from tik_manager5.core.paths import SYSTEMS, current_system
+from tik_manager5.engine.errors import StudioNotFound, WrongKind
 from tik_manager5.engine.settings import (
     STUDIO_ENV,
     Studio,
     UserSettings,
     short_uid,
+    studio_folder,
     user_settings_path,
 )
 
@@ -48,6 +50,10 @@ __all__ = [
     "choose_studio",
     "open_studio",
     "binding_for",
+    "is_default",
+    "forget_studio",
+    "project_rows",
+    "release_effect",
 ]
 
 #: The known studios, next to the user's settings file.
@@ -168,6 +174,66 @@ class KnownStudios:
             self.save()
             return True
         return False
+
+
+def _same_folder(a: str, b: str | os.PathLike[str]) -> bool:
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def is_default(entry: KnownStudio) -> bool:
+    """Whether ``entry`` is in the studio folder this person's settings use on this machine."""
+    default = studio_folder()
+    return default is not None and bool(entry.folder()) and _same_folder(entry.folder(), default)
+
+
+def forget_studio(uid: str) -> KnownStudio:
+    """Take a studio off this machine's list (``studios.json``) and nothing else: its folder
+    is not opened or changed. Opening one of its projects, or Locate studio, lists it again.
+    The studio in use as the studio folder is refused (``WrongKind``): it would be back at
+    once."""
+    known = KnownStudios.load()
+    entry = known.find(uid)
+    if entry is None:
+        raise StudioNotFound(f"this machine does not know a studio with the id {uid}")
+    if is_default(entry):
+        raise WrongKind(
+            f"{entry.name} is your studio folder. Pick another one in Settings > User > "
+            "General first, then forget it."
+        )
+    known.forget(uid)
+    return entry
+
+
+# A studio's projects (TM5-190) -------------------------------------------------------------
+def project_rows(studio: Studio) -> list[dict[str, Any]]:
+    """The projects ``studio`` accepted and has not released, by name, as every client lists
+    them. ``name`` and the folders are what they were when it accepted the project: no
+    project folder is read."""
+    rows = []
+    for record in studio.accepted_projects():
+        roots = dict(record.body.get("roots") or {})
+        rows.append(
+            {
+                "id": str(record.body.get("project_id") or ""),
+                "name": str(record.body.get("name") or ""),
+                "roots": roots,
+                "folder": str(roots.get(current_system()) or ""),
+                "accepted_at": record.created_at,
+            }
+        )
+    return sorted(rows, key=lambda r: (r["name"].casefold(), r["id"]))
+
+
+def release_effect(project: str, studio: str) -> str:
+    """What releasing a project does, said before (the hub) and after (``tik``). The project's
+    own ``studio`` annotation stays, so its people keep their names and the studio's other
+    settings still apply (schema.md, The studio lock)."""
+    return (
+        f"The roles and access mode of {studio} stop applying to {project}. Anyone who can "
+        "reach the project folder can then change everything in it, unless the project sets "
+        f"its own access mode. No files are deleted, and it still uses the other settings of "
+        f"{studio}. There is no undo for this yet."
+    )
 
 
 # Opening studios ---------------------------------------------------------------------------

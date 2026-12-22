@@ -3,26 +3,38 @@
 A studio is made only on purpose (decision 0013): picking a folder under User > General
 never turns it into one. This page shows what the folder is: a studio (its name, short uid
 and whether this person can change it), not a studio yet (with Create studio here), a
-damaged studio store, or a folder that cannot be reached.
+damaged studio store, or a folder that cannot be reached. Below it, the projects the studio
+accepted (right-click > Release..., TM5-190) and the other studios this machine knows
+(right-click > Forget..., TM5-183).
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import (
     QFileDialog,
     QGridLayout,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
+    QMenu,
     QPushButton,
+    QTreeWidget,
+    QTreeWidgetItem,
     QWidget,
 )
 
+from tik_manager5.engine.studios import release_effect
 from tik_manager5_hub.api import HubError
 from tik_manager5_hub.theme import set_role
+from tik_manager5_hub.views.dialogs import confirm
 from tik_manager5_hub.views.settings_dialog import _Page
+
+#: The Projects list shows this many rows before it scrolls.
+PROJECT_ROWS = 6
 
 
 def studio_state_text(status: dict[str, Any] | None) -> str:
@@ -102,8 +114,101 @@ class StudioPage(_Page):
             holder = QWidget()
             holder.setLayout(line)
             self.add(holder)
+        self._add_projects()
         self._add_known()
         self.finish()
+
+    # -- the projects it accepted --------------------------------------------------------
+
+    def _add_projects(self) -> None:
+        """The projects the studio accepted: hidden until they are read (off the UI thread,
+        when the page is first shown) and while there are none."""
+        self.projects_heading = QLabel("Projects")
+        set_role(self.projects_heading, "section")
+        self.projects = QTreeWidget()
+        self.projects.setColumnCount(2)
+        self.projects.setHeaderHidden(True)
+        self.projects.setRootIsDecorated(False)
+        self.projects.setIndentation(0)
+        self.projects.setUniformRowHeights(True)
+        self.projects.header().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.projects.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.projects.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.projects.customContextMenuRequested.connect(self._project_menu)
+        self.projects_heading.hide()
+        self.projects.hide()
+        #: Why this person may not release a project; "" when they may.
+        self.release_refusal = ""
+        self.add(self.projects_heading)
+        self.add(self.projects)
+        if self.status.get("exists"):
+            self.fill_later = self._load_projects
+
+    def _load_projects(self) -> None:
+        api, folder = self.dialog.api, self.status["folder"]
+
+        def read():
+            return api.raw("studio.projects", folder=folder)
+
+        background = getattr(self.dialog, "background", None)
+        if background is not None:
+            background.run(read, self._show_projects)  # an unreadable studio lists nothing
+            return
+        try:
+            self._show_projects(read())
+        except HubError:
+            pass
+
+    def _show_projects(self, answer: dict[str, Any]) -> None:
+        self.release_refusal = "" if answer["can_release"] else answer["reason"]
+        self.projects.clear()
+        muted = self.palette().placeholderText()
+        for project in answer["projects"]:
+            item = QTreeWidgetItem([project["name"], project["folder"]])
+            item.setData(0, Qt.ItemDataRole.UserRole, project)
+            item.setForeground(1, muted)
+            item.setToolTip(1, project["folder"])
+            self.projects.addTopLevelItem(item)
+        count = self.projects.topLevelItemCount()
+        self.projects_heading.setVisible(count > 0)
+        self.projects.setVisible(count > 0)
+        if count:
+            row = max(self.projects.sizeHintForRow(0), 1)
+            self.projects.setFixedHeight(row * min(count, PROJECT_ROWS) + 4)
+
+    def project_menu(self, project: dict[str, Any]) -> QMenu:
+        menu = QMenu(self)
+        release = menu.addAction("Release...", lambda: self.release(project))
+        if self.release_refusal:
+            release.setEnabled(False)
+            release.setToolTip(self.release_refusal)
+            menu.setToolTipsVisible(True)
+        return menu
+
+    def _project_menu(self, at: QPoint) -> None:
+        item = self.projects.itemAt(at)
+        if item is not None:
+            menu = self.project_menu(item.data(0, Qt.ItemDataRole.UserRole))
+            menu.exec(self.projects.viewport().mapToGlobal(at))
+
+    def release(self, project: dict[str, Any]) -> bool:
+        studio = self.status.get("name", "")
+        if not confirm(
+            self,
+            "Release project",
+            f"Release {project['name']} from {studio}?",
+            release_effect(project["name"], studio),
+            action="Release",
+            danger=True,
+            apply=lambda _f: self.dialog.api.raw(
+                "studio.release", folder=self.status["folder"], project_id=project["id"]
+            ),
+        ):
+            return False
+        self.dialog.reload("studio/studio")
+        return True
+
+    # -- the other studios of this machine -----------------------------------------------
 
     def _add_known(self) -> None:
         """The other studios this machine knows: switch the default with one click (TM4's
@@ -136,8 +241,37 @@ class StudioPage(_Page):
             line.addWidget(use)
             holder = QWidget()
             holder.setLayout(line)
+            holder.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            holder.customContextMenuRequested.connect(
+                lambda at, h=holder, e=entry: self.known_menu(e).exec(h.mapToGlobal(at))
+            )
             self.add(holder)
             self.use_buttons[entry["uid"]] = use
+
+    def known_menu(self, entry: dict[str, Any]) -> QMenu:
+        menu = QMenu(self)
+        forget = menu.addAction("Forget...", lambda: self.forget(entry))
+        if entry.get("default"):
+            forget.setEnabled(False)
+            forget.setToolTip(
+                "This is your studio folder. Pick another one in User > General first."
+            )
+            menu.setToolTipsVisible(True)
+        return menu
+
+    def forget(self, entry: dict[str, Any]) -> bool:
+        if not confirm(
+            self,
+            "Forget studio",
+            f"Forget {entry.get('name')} on this machine?",
+            "It only leaves this list. Nothing in the studio folder is touched. Opening one "
+            "of its projects lists it again.",
+            action="Forget",
+            apply=lambda _f: self.dialog.api.raw("studio.forget", uid=entry["uid"]),
+        ):
+            return False
+        self.dialog.reload("studio/studio")
+        return True
 
     def use(self, folder: str) -> None:
         try:
