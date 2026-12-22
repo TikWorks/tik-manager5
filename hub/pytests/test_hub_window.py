@@ -490,7 +490,7 @@ def test_all_dependencies_list_every_version_and_copy_their_files(window, projec
     assert tab.summary.text() == "Copied 5 file paths to the clipboard."
 
 
-def test_play_preview_offers_each_camera_video_first(window, project):
+def test_play_preview_offers_each_camera_video_first(window, project, opened_outside):
     from PySide6.QtWidgets import QPushButton
 
     root, info = project
@@ -520,6 +520,7 @@ def test_play_preview_offers_each_camera_video_first(window, project):
     assert play.menu() is None
     play.click()
     assert played[-1].endswith("hero_preview.mov")
+    assert opened_outside == played  # the hub hands each one to the viewer
 
 
 def test_dropped_files_and_folders_become_works_and_publish(window, project, dialogs, tmp_path):

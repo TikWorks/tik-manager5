@@ -78,6 +78,29 @@ def _private_user_settings(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def opened_outside(monkeypatch) -> list[str]:
+    """What the hub opened in other programs (a video player, Explorer, the browser): listed
+    here, never really opened on the machine that runs the tests."""
+    from PySide6.QtGui import QDesktopServices
+
+    from tik_manager5_hub import actions, locate
+
+    opened: list[str] = []
+
+    def view(path, viewers):
+        opened.append(path)
+        return "the system viewer"
+
+    monkeypatch.setattr(actions, "open_with_viewer", view)
+    monkeypatch.setattr(actions, "reveal", opened.append)
+    monkeypatch.setattr(locate, "reveal", opened.append)
+    monkeypatch.setattr(
+        QDesktopServices, "openUrl", lambda url: opened.append(url.toString()) or True
+    )
+    return opened
+
+
+@pytest.fixture(autouse=True)
 def _delete_leftover_widgets():
     """Delete every window and dialog a test left behind. Closed is not deleted: a settings
     dialog's combo boxes each keep a top-level popup, and every later ``apply_theme``
