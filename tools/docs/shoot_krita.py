@@ -4,8 +4,6 @@
     python tools/docs/shoot_krita.py /srv/northlight /opt/krita/AppRun
 
 ``/opt/krita`` is what ``krita-5.3.5-x86_64.AppImage --appimage-extract`` unpacks.
-Krita for Linux comes without Python's SQLite module, which Tik Manager needs, so this lends it
-the one of the system's Python of the same version (3.13 for Krita 5.3: ``apt install python3.13``).
 Linux only: needs what ``shoot_blender.py`` needs, and Tik Manager installed into Krita
 (``tik dcc install krita``). Krita paints on the lighthouse concept, the hub saves it as a
 work through Krita, and both steps are photographed into
@@ -64,16 +62,10 @@ class Set(shoot_blender.Set):
 
     def command(self, program: str) -> list[str]:
         home = Path(program).parent / "usr"  # Krita's own Python, which AppRun does not set
-        lent = self.runtime / "lent"
-        lent.mkdir()
-        version = next((home / "lib").glob("python3.*")).name
-        module = next(Path("/usr/lib", version, "lib-dynload").glob("_sqlite3.*.so"))
-        (lent / module.name).symlink_to(module)
-        python = [f"PYTHONHOME={home}", f"PYTHONPATH={lent}"]
         fonts = self.runtime / "fonts.conf"
         fonts.write_text(FONTS, encoding="utf-8")
-        python.append(f"FONTCONFIG_FILE={fonts}")
-        return ["env", *python, program, "--nosplash", str(self.art)]
+        env = [f"PYTHONHOME={home}", f"FONTCONFIG_FILE={fonts}"]
+        return ["env", *env, program, "--nosplash", str(self.art)]
 
 
 def pictures(s: Set, info: dict) -> None:

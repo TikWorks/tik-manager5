@@ -10,9 +10,10 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-import sqlite3
 import sys
 from pathlib import Path
+
+from tik_manager5.core import sqlite as sqlite3
 
 __all__ = ["CACHE_ENV", "cache_file", "default_cache_dir", "remove_stale_caches"]
 

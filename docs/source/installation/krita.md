@@ -18,12 +18,6 @@ The Tik Manager menu in Krita
 The hub, attached to Krita
 ```
 
-:::{admonition} Krita's AppImage for Linux
-:class: warning
-The AppImage from krita.org comes without a part of Python that Tik Manager needs (SQLite). The menu is
-there, but it cannot open the hub yet.
-:::
-
 ## Good to know
 
 - The plugin is switched on for you. There is nothing to tick in the Python Plugin Manager.
@@ -31,6 +25,8 @@ there, but it cannot open the hub yet.
   layers.
 - **Reference** adds a file layer that the Scene Inventory can update in place. **Import** copies the
   pixels into a paint layer.
+- Krita's AppImage for Linux comes without SQLite, so [local work](../user_guide/local_work.md) is off
+  there: every version is saved straight to the studio.
 
 ## What it can check, write and bring in
 

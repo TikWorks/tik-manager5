@@ -233,10 +233,19 @@ class KritaHandler(DccHandler):
     def set_ranges(self, ranges) -> None:
         values = ranges.to_list() if isinstance(ranges, FrameRanges) else list(ranges)
         doc = self._document()
+        # Krita 5.3 and newer apply each call in the background, from the range they find: a
+        # second call before the first is done puts the old start or end back.
         doc.setFullClipRangeStartTime(int(values[0]))
+        doc.waitForDone()
         doc.setFullClipRangeEndTime(int(values[3]))
+        doc.waitForDone()
         if hasattr(doc, "setPlayBackRange"):
-            doc.setPlayBackRange(int(values[1]), int(values[2]))
+            low, high = int(values[1]), int(values[2])
+            doc.setPlayBackRange(low, high)
+            doc.waitForDone()
+            if doc.playBackEndTime() == high - 1:  # Krita's own call stops a frame early
+                doc.setPlayBackRange(low, high + 1)
+                doc.waitForDone()
 
     def get_current_frame(self) -> Optional[float]:
         doc = self.document()
