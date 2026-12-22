@@ -9,6 +9,9 @@ talk to their instance attributes (``category``, ``extract_folder``,
 * registers stand-ins for the TM4 base modules (:func:`install_compat_modules`)
   so a TM4 plugin file imports without TM4 installed. If a real tik_manager4
   is importable it is left alone and its classes are adapted the same way;
+* lets the bridge offer TM4's own DCC helpers (``tik_manager4.dcc.maya.utils``) inside
+  that DCC (:func:`provide_compat_helpers`), and says which TM4 module a plugin needs
+  when nobody supplies it (:func:`explain_import_error`);
 * wraps a TM4 class in a TM5 :class:`~tik_manager5.plugins.api.Validator`,
   :class:`~tik_manager5.plugins.api.Extractor` or :class:`~tik_manager5.plugins.api.Ingestor`
   (:func:`adapt`), translating TM5 calls into the TM4 call sequence that
@@ -43,6 +46,8 @@ task metadata             ``context.metadata`` (wrapped in TM4 ``Metadata``)
 from __future__ import annotations
 
 import importlib.util
+import os
+import re
 import sys
 import types
 from collections.abc import Mapping
@@ -67,8 +72,10 @@ from tik_manager5.plugins.settings import Setting
 
 __all__ = [
     "TM4_BASES",
+    "TM4_HELPERS",
+    "explain_import_error",
     "install_compat_modules",
-    "register_compat_module",
+    "provide_compat_helpers",
     "remove_compat_modules",
     "tm4_kind",
     "is_tm4_plugin",
@@ -80,6 +87,32 @@ __all__ = [
 
 #: TM4 base class name -> TM5 plugin kind.
 TM4_BASES = {"ValidateCore": "validator", "ExtractCore": "extractor", "IngestCore": "ingestor"}
+
+#: TM4 DCC helper module -> the DCC it is supplied in (``tik_bridge.tm4_helpers``).
+TM4_HELPERS = {
+    "tik_manager4.dcc.blender.utils": "blender",
+    "tik_manager4.dcc.houdini.utils": "houdini",
+    "tik_manager4.dcc.maya.utils": "maya",
+}
+
+#: TM4's DCC packages. Empty stand-ins, so that a failed import names the whole module
+#: (``from tik_manager4.dcc.maya import fbx_utility``), not only its missing parent.
+_DCC_PACKAGES = (
+    "blender",
+    "gaffer",
+    "houdini",
+    "katana",
+    "krita",
+    "mari",
+    "max",
+    "maya",
+    "nuke",
+    "photoshop",
+    "standalone",
+    "substance",
+    "trigger",
+    "trigger3",
+)
 
 _MARK = "__tik_tm4_compat__"
 
@@ -106,7 +139,13 @@ _LAYOUT: dict[str, dict[str, Any]] = {
         "Metadata": _tm4_compat.Metadata,
         "Metaitem": _tm4_compat.Metaitem,
     },
+    "tik_manager4.external": {},
+    "tik_manager4.ui": {},
+    **{f"tik_manager4.dcc.{name}": {} for name in _DCC_PACKAGES},
 }
+
+#: Stand-in package -> the folder its helper modules are in (:func:`provide_compat_helpers`).
+_helper_folders: dict[str, str] = {}
 
 
 # -- compat modules ------------------------------------------------------------
@@ -122,22 +161,21 @@ def _real_tm4_available() -> bool:
         return False
 
 
-def register_compat_module(name: str, module: types.ModuleType | None = None) -> types.ModuleType:
-    """Put ``module`` in ``sys.modules`` as ``name``, creating stub parent packages.
+def provide_compat_helpers(package: str, folder: os.PathLike[str] | str) -> None:
+    """Let TM4 plugins import the modules in ``folder`` as ``<package>.<module>``.
 
-    Bridges use this for TM4 DCC helpers their plugins import, such as
-    ``tik_manager4.dcc.maya.utils``. Without ``module`` an empty package is made.
+    The bridge calls it inside a DCC (``tik_manager4.dcc.maya``). Nothing is imported
+    until a plugin asks for a module, and a real tik_manager4 is never touched.
     """
-    parts = name.split(".")
-    for i in range(1, len(parts)):
-        parent = ".".join(parts[:i])
-        if parent not in sys.modules:
-            _install(parent, types.ModuleType(parent), package=True)
-    if module is None:
-        module = types.ModuleType(name)
-        module.__path__ = []  # type: ignore[attr-defined]
-    _install(name, module, package=hasattr(module, "__path__"))
-    return module
+    _helper_folders[package] = str(folder)
+    _offer_helpers()
+
+
+def _offer_helpers() -> None:
+    for package, folder in _helper_folders.items():
+        module = sys.modules.get(package)
+        if module is not None and getattr(module, _MARK, False):
+            module.__path__ = [folder]
 
 
 def _install(name: str, module: types.ModuleType, package: bool) -> None:
@@ -170,15 +208,42 @@ def install_compat_modules(force: bool = False) -> list[str]:
         module.__dict__.update(attrs)
         _install(name, module, package=not attrs)
         added.append(name)
+    if added:
+        _offer_helpers()
     return added
 
 
 def remove_compat_modules() -> list[str]:
-    """Drop every module this adapter registered (stand-ins and bridge helpers)."""
-    names = [n for n, m in list(sys.modules.items()) if getattr(m, _MARK, False) is True]
+    """Drop every module this adapter registered (stand-ins and the bridge's helpers)."""
+    _helper_folders.clear()
+    if not getattr(sys.modules.get("tik_manager4"), _MARK, False):
+        return []
+    names = [n for n in sys.modules if n == "tik_manager4" or n.startswith("tik_manager4.")]
     for name in names:
         del sys.modules[name]
     return names
+
+
+def explain_import_error(exc: BaseException) -> str:
+    """What to tell people when a TM4 plugin did not load because it imports a TM4 module
+    that is not here: which one, and what to do. ``""`` for any other error."""
+    if not isinstance(exc, ImportError) or not getattr(
+        sys.modules.get("tik_manager4"), _MARK, False
+    ):
+        return ""
+    missing = exc.name or ""
+    if missing.partition(".")[0] != "tik_manager4":
+        return ""
+    attribute = re.match(r"cannot import name '(\w+)'", str(exc))
+    if attribute:
+        missing = f"{missing}.{attribute.group(1)}"
+    dcc = TM4_HELPERS.get(missing)
+    if dcc is not None:
+        return f"it imports {missing}, which loads only inside {dcc}"
+    return (
+        f"it imports {missing} from Tik Manager 4, which Tik Manager 5 does not have: "
+        "port what the plugin uses of it into the plugin"
+    )
 
 
 # -- recognising TM4 classes -----------------------------------------------------

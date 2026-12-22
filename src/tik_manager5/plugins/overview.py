@@ -107,6 +107,11 @@ def _dcc_only(message: str) -> str:
     for name in _DCC_MODULES:
         if f"No module named '{name}" in message:
             return name
+    from tik_manager5.plugins.tm4_adapter import TM4_HELPERS
+
+    for helper, dcc in TM4_HELPERS.items():
+        if f"{helper}, which loads only inside" in message:
+            return dcc
     return ""
 
 

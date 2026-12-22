@@ -131,5 +131,7 @@ Import: TM4's live and promoted flags become the `live` and `promoted` pointers.
 
 TM4 validators, extractors and ingestors in the commons (`<dcc>/validation`, `<dcc>/extract`,
 `<dcc>/ingest`) load unchanged through the TM4 adapter. Outside access mode `open` they run
-only once an admin approved them (`tik studio approve-plugins`). New plugins are best
+only once an admin approved them (`tik studio approve-plugins`). Plugins that import TM4's
+`utils` for Maya, Houdini or Blender work too; one that needs another TM4 module says which
+([the list](../developers_guide/tm4_plugins.md#tm4s-dcc-helpers)). New plugins are best
 written against TM5's plugin API v1 ([developer guide](../developers_guide/plugins.md)).

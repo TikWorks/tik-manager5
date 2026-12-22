@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from tik_bridge import tm4_helpers
 from tik_manager5.plugins import tm4_adapter
 
 FIXTURES = Path(__file__).resolve().parent.parent / "fixtures" / "tm4_plugins"
@@ -29,7 +30,8 @@ def write_plugin(tmp_path):
 
 
 class FakeMaya:
-    """Just enough of maya.cmds / OpenMaya / TM4's maya utils for the fixture plugins."""
+    """Just enough of maya.cmds, maya.mel and OpenMaya for the fixture plugins and TM4's
+    maya utils."""
 
     def __init__(self) -> None:
         self.meshes: dict[str, int] = {}  # mesh shape -> ngon count
@@ -47,8 +49,8 @@ class FakeMaya:
             return list(self.selection)
         return list(self.meshes)
 
-    def select(self, items=None, **kwargs):
-        if items is None:
+    def select(self, items=None, clear=False, **kwargs):
+        if items is None or clear:
             self.selection = []
         elif isinstance(items, str):
             self.selection = [items]
@@ -94,15 +96,23 @@ class FakeMaya:
     def displayInfo(self, message):
         self.info.append(message)
 
-    # tik_manager4.dcc.maya.utils -----------------------------------------------------
-    def get_ranges(self):
-        return list(self.ranges)
+    # timeline: maya.cmds and maya.mel ------------------------------------------------
+    RANGES = ("animationStartTime", "minTime", "maxTime", "animationEndTime")
 
-    def get_scene_fps(self):
-        return self.fps
+    def playbackOptions(self, query=False, **kwargs):
+        if query:
+            (name,) = kwargs
+            return self.ranges[self.RANGES.index(name)]
+        for name, value in kwargs.items():
+            self.ranges[self.RANGES.index(name)] = value
 
-    def set_scene_fps(self, value):
-        self.fps = value
+    def objExists(self, name):
+        return name in self.meshes
+
+    def eval(self, command):
+        if command == "currentTimeUnitToFPS":
+            return self.fps
+        self.fps = float(command.split("-time ")[1].split("fps")[0])
 
 
 @pytest.fixture
@@ -111,7 +121,7 @@ def fake_maya(monkeypatch):
     cmds = types.ModuleType("maya.cmds")
     for name in (
         "ls select selectType selectMode polySelectConstraint polyEvaluate pluginInfo "
-        "loadPlugin listRelatives AbcExport AbcImport file"
+        "loadPlugin listRelatives AbcExport AbcImport file playbackOptions objExists"
     ).split():
         setattr(cmds, name, getattr(fake, name))
     om = types.ModuleType("maya.OpenMaya")
@@ -120,6 +130,9 @@ def fake_maya(monkeypatch):
     maya.__path__ = []
     maya.cmds = cmds
     maya.OpenMaya = om
+    maya.mel = types.ModuleType("maya.mel")
+    maya.mel.eval = fake.eval
+    monkeypatch.setitem(sys.modules, "maya.mel", maya.mel)
     monkeypatch.setitem(sys.modules, "maya", maya)
     monkeypatch.setitem(sys.modules, "maya.cmds", cmds)
     monkeypatch.setitem(sys.modules, "maya.OpenMaya", om)
@@ -128,13 +141,8 @@ def fake_maya(monkeypatch):
 
 @pytest.fixture
 def tm4_compat(fake_maya):
-    """TM4 base stand-ins plus a fake ``tik_manager4.dcc.maya.utils``; removed afterwards."""
+    """TM4's stand-ins and the bridge's Maya helpers, as inside Maya; removed afterwards."""
+    tm4_helpers.provide("maya")
     tm4_adapter.install_compat_modules()
-    utils = types.ModuleType("tik_manager4.dcc.maya.utils")
-    utils.keepselection = lambda func: func
-    utils.get_ranges = fake_maya.get_ranges
-    utils.get_scene_fps = fake_maya.get_scene_fps
-    utils.set_scene_fps = fake_maya.set_scene_fps
-    tm4_adapter.register_compat_module("tik_manager4.dcc.maya.utils", utils)
     yield fake_maya
     tm4_adapter.remove_compat_modules()
