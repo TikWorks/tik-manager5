@@ -172,7 +172,7 @@ def run_preflight(
         params["record_id"] = record_id
 
     def check() -> list[dict[str, Any]]:
-        found = window.api.call("dcc.check", **params)["findings"]
+        found = window.ask_dcc("dcc.check", **params)["findings"]
         return [f for f in found if not (skip_fixable and f.get("fixable"))]
 
     try:
@@ -188,7 +188,7 @@ def run_preflight(
             fixed["record_id"] = record_id
         if keys is not None:
             fixed["keys"] = keys
-        result = window.api.call("dcc.apply_project_settings", **fixed)
+        result = window.ask_dcc("dcc.apply_project_settings", **fixed)
         if isinstance(result, dict) and result.get("ok") is False:
             raise HubError(str(result.get("message") or "Could not set the scene."))
         return str((result or {}).get("message") or "")

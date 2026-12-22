@@ -308,6 +308,21 @@ class WorkVersions:
         depends on its file (:meth:`is_frozen`, decision 0018). Otherwise raises
         ``IncrementVersionRequired``.
         """
+        work_version, path = self._save_target(work_version_id, principal)
+        handler.save(str(path))
+        return work_version
+
+    def increment_reason(self, work_version_id: str, principal: Principal) -> str:
+        """Why :meth:`save` would refuse to save over the work version (someone else's, its
+        file is all that holds a publish, it is on another machine); empty when it would."""
+        try:
+            self._save_target(work_version_id, principal)
+        except IncrementVersionRequired as exc:
+            return str(exc)
+        return ""
+
+    def _save_target(self, work_version_id: str, principal: Principal) -> tuple[Record, Path]:
+        """The work version and the file :meth:`save` writes; raises when it may not."""
         self.ctx.authorize(principal, "save", work_version_id)
         work_version = self.ctx.get(work_version_id, "work_version")
         self.ctx.index.refresh()  # another machine may have published it meanwhile
@@ -336,8 +351,7 @@ class WorkVersions:
                 f"v{number:03d} is not on this machine ({work_version.host} has it); "
                 "increment the version to keep your changes"
             )
-        handler.save(str(path))
-        return work_version
+        return work_version, path
 
     def scene_changed(self, work_version_id: str, principal: Principal) -> bool:
         """True when the work version's scene file is not what was last saved through Tik

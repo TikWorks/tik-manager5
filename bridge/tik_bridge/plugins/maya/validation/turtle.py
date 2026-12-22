@@ -16,16 +16,17 @@ TURTLE_NODES = (
     "TurtleRenderOptions",
     "TurtleUIOptions",
 )
+TURTLE_TYPES = ("ilrBakeLayer", "ilrBakeLayerManager", "ilrOptionsNode", "ilrUIOptionsNode")
 
 
 def turtle_nodes():
     c = cmds()
     found = dict.fromkeys(c.ls(list(TURTLE_NODES), long=True) or [])  # an ordered set
-    for kind in ("ilrBakeLayer", "ilrBakeLayerManager", "ilrOptionsNode", "ilrUIOptionsNode"):
-        try:
-            found.update(dict.fromkeys(c.ls(type=kind, long=True) or []))
-        except RuntimeError:  # the type is unknown without the plugin
-            pass
+    # Only types Maya knows now: asked for one of a plug-in that is not loaded, it prints a
+    # warning after every save, whatever is caught here.
+    known = set(c.allNodeTypes() or []).intersection(TURTLE_TYPES)
+    for kind in sorted(known):
+        found.update(dict.fromkeys(c.ls(type=kind, long=True) or []))
     return list(found)
 
 

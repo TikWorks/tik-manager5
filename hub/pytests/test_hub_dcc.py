@@ -1208,3 +1208,104 @@ def test_a_refused_plan_is_asked_again(maya_window, dialogs, monkeypatch):
     window.ingest_version()
     window.settle()
     assert seen == {"refused": False, "asked": 2, "ok": True}
+
+
+def _busy_dcc(window, monkeypatch):
+    """The DCC's main thread is busy: every dcc.* answer waits for the event returned. The
+    list gets the thread each was asked on."""
+    import threading
+
+    release, asked = threading.Event(), []
+
+    def slow(real):
+        def ask(method, **params):
+            if method.startswith("dcc."):
+                asked.append((method, threading.current_thread()))
+                release.wait(10)
+            return real(method, **params)
+
+        return ask
+
+    monkeypatch.setattr(window.api, "call", slow(window.api.call))
+    monkeypatch.setattr(window.api, "raw", slow(window.api.raw))
+    return release, asked
+
+
+def test_a_reload_never_waits_for_a_busy_dcc(maya_window, monkeypatch):
+    """Seen in Nuke: a reload read dcc.state on the window's thread, while Nuke's main
+    thread waited on the window it owns, and both hung."""
+    import threading
+    import time
+
+    window, _info, _runtime = maya_window
+    release, asked = _busy_dcc(window, monkeypatch)
+    began = time.monotonic()
+    window.reload()
+    window.reload()  # folded into one more read
+    assert time.monotonic() - began < 5.0
+    release.set()
+    window.settle()
+    assert [m for m, _t in asked] == ["dcc.state", "dcc.state"]
+    assert all(t is not threading.main_thread() for _m, t in asked)
+
+
+def test_the_window_answers_while_it_waits_for_the_dcc(maya_window, monkeypatch):
+    """Some answers are needed before going on (are there unsaved changes?): the window
+    still processes events meanwhile, so a DCC waiting on it goes on and then answers."""
+    import threading
+
+    from PySide6.QtCore import QTimer
+
+    window, _info, _runtime = maya_window
+    release, asked = _busy_dcc(window, monkeypatch)
+    QTimer.singleShot(50, release.set)  # only runs if the window's thread is not blocked
+    window.refresh_dcc_state()
+    assert release.is_set() and asked[0][1] is not threading.main_thread()
+    assert window.ask_dcc("dcc.check", action="save")["findings"] is not None
+
+
+def test_waiting_for_the_dcc_ends_when_the_hub_closes(qtbot):
+    import threading
+
+    from PySide6.QtCore import QTimer
+
+    from tik_manager5_hub.workers import Background
+
+    background, hold = Background(workers=1), threading.Event()
+    background.run(lambda: hold.wait(10))  # the one worker is taken
+    QTimer.singleShot(50, background.shutdown)
+    with pytest.raises(RuntimeError, match="closing"):
+        background.wait(lambda: 1)
+    with pytest.raises(RuntimeError, match="closing"):
+        background.wait(lambda: 1)
+    hold.set()
+
+
+def test_the_dcc_bar_does_not_hold_the_window_wide(maya_window):
+    """The hint for a scene that is no work kept the hub at 1550 px or more."""
+    window, info, _runtime = maya_window
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    assert window.dcc_bar.detail.text().startswith("Not a work yet")
+    window.resize(1100, 700)
+    window.settle()
+    assert window.width() == 1100
+    # The header's buttons show their whole text at the narrowest.
+    window.resize(window.minimumSizeHint())
+    window.settle()
+    for button in (window.save_new_work_button, window.ingest_button, window.launch_button):
+        assert button.width() >= button.sizeHint().width(), button.text()
+    assert window.works_panel.title.width() >= 70
+    window.dcc_bar.detail.grab()
+    assert window.dcc_bar.detail.toolTip() == window.dcc_bar.detail.text()  # cut: whole here
+
+
+def test_the_publish_window_says_where_unsaved_changes_go():
+    from tik_manager5_hub.views.publish_window import _unsaved_text
+
+    assert _unsaved_text({"work_version": 2, "saves_over": True}).endswith(
+        "they are saved over v002 first."
+    )
+    assert _unsaved_text({"work_version": 2, "saves_over": False}).endswith(
+        "v002 cannot be saved over: they are saved as a new work version first."
+    )

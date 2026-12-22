@@ -1442,6 +1442,10 @@ class Engine:
         scene): ``save`` over it is refused (decision 0018)."""
         return self.work_versions.is_frozen(work_version_id, self.principal)
 
+    def increment_reason(self, work_version_id: str) -> str:
+        """Why ``save`` over the work version would be refused; empty when it would not."""
+        return self.work_versions.increment_reason(work_version_id, self.principal)
+
     def is_published(self, work_version_id: str) -> bool:
         """True when the work version, as it was last saved, is published."""
         return self.work_versions.is_published(work_version_id, self.principal)

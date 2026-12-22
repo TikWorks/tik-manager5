@@ -1755,6 +1755,15 @@ class Session:
         self._verified_scene = sealed.work_version_id
         return sealed, None
 
+    def _saves_over(self, ctx) -> bool:
+        """Whether ``_seal`` saves unsaved changes over the open work version (decisions
+        0017 and 0018), not as the next one. Never raises."""
+        try:
+            return not self.engine.increment_reason(ctx.work_version_id)
+        except Exception as exc:  # the save itself says what is wrong
+            LOG.debug("could not tell where v%03d saves: %s", ctx.number, exc)
+            return True
+
     def _load_hooks(self) -> None:
         """Load the plugins before a save, so the save and publish hooks of this DCC's
         plugin folders run (TM5-170). Never raises."""
@@ -2231,6 +2240,8 @@ class Session:
             "work_version": ctx.number,
             "expected_number": self.engine.expected_publish_number(ctx.work_version_id),
             "modified": bool(self.handler.is_modified()),
+            # Where a publish keeps unsaved changes: over this version, or in a new one.
+            "saves_over": self._saves_over(ctx),
             "scene_hash": self._scene_hash(ctx),
         }
         if runner is None:

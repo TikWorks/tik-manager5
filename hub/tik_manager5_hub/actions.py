@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import QPoint, QStandardPaths, Qt, QUrl
@@ -1045,7 +1046,7 @@ class VersionActions:
             path = clipboard_file()  # a copied file, kept as it is (an animated GIF plays)
         try:
             if source == "viewport":
-                _ok(self.api.call("dcc.capture_thumbnail", record_id=version["id"]))
+                _ok(self.ask_dcc("dcc.capture_thumbnail", record_id=version["id"]))
             else:
                 if source == "screen" or (source == "clipboard" and not path):
                     image = grab_region(self.window()) if source == "screen" else clipboard_image()
@@ -1763,10 +1764,8 @@ class DccActions:
 
             connect_tools(self)  # the Tools menu (TM5-154)
         self._update_project_ui()
-        self.refresh_dcc_state()
         api = self.api
-        seq = {"value": int((self.dcc_state or {}).get("seq") or 0)}
-
+        seq = {"value": 0}
         failures = {"count": 0}
 
         def step():
@@ -1798,8 +1797,13 @@ class DccActions:
                 # its scene), and the window must keep answering it meanwhile.
                 self.refresh_dcc_state_later()
 
-        if self.live_updates:
-            self._dcc_poller = Poller(self.background, step, deliver).start()
+        def follow():
+            if self.live_updates and self.api is api and not self.background.closed:
+                seq["value"] = int((self.dcc_state or {}).get("seq") or 0)
+                self.stop_dcc()
+                self._dcc_poller = Poller(self.background, step, deliver).start()
+
+        self.refresh_dcc_state_later(then=follow)
 
     def dcc_gone(self: MainWindow) -> None:
         """The DCC this hub follows has exited (or crashed). A hub the DCC opened closes
@@ -1846,47 +1850,78 @@ class DccActions:
     def dcc_state(self: MainWindow) -> dict[str, Any] | None:
         return getattr(self, "_dcc_state", None)
 
+    def ask_dcc(self: MainWindow, method: str, **params: Any) -> dict[str, Any]:
+        """``api.call`` for a question the DCC's main thread answers, when the hub cannot go
+        on without the answer. The window keeps answering the DCC meanwhile: a DCC that owns
+        this window and waits on it while the window waits on the DCC hung both."""
+        api = self.api
+        try:
+            return self.background.wait(lambda: api.call(method, **params))
+        except RuntimeError as exc:
+            raise HubError("The hub is closing.", "Closing") from exc
+
     def refresh_dcc_state(self: MainWindow) -> None:
+        """Read the DCC's state and wait for it: only where the next line needs it, else
+        ``refresh_dcc_state_later``."""
         if not self.api.dcc:
             return
+        api = self.api
         try:
-            state = self.api.raw("dcc.state", handle=self.api.handle)
+            state = self.ask_dcc("dcc.state", handle=api.handle)
         except HubError as exc:
-            self.fail(exc, f"{display_name(self.api.dcc.get('name'))} stopped answering")
+            if exc.type != "Closing":
+                self.fail(exc, f"{display_name((api.dcc or {}).get('name'))} stopped answering")
             return
-        self._apply_dcc_state(state)
+        if self.api is api:
+            if getattr(self, "_dcc_reading", None) is api:
+                self._dcc_read_again = True  # an older answer is still on its way
+            self._apply_dcc_state(state)
 
-    def refresh_dcc_state_later(self: MainWindow) -> None:
+    def refresh_dcc_state_later(self: MainWindow, then: Callable[[], None] | None = None) -> None:
         """refresh_dcc_state with the read off the window's thread (TM5-44). dcc.state waits
         for the DCC's main thread; when that is busy (a publish saving its scene) and the
         DCC owns this window, a read on the window's thread hung both until the hub was
-        killed. Wake-ups during a read are folded into one more read."""
+        killed. Wake-ups during a read are folded into one more read. ``then`` runs once
+        this read ended, also when it failed."""
         if not self.api.dcc:
             return
-        if getattr(self, "_dcc_reading", False):
+        if getattr(self, "_dcc_reading", None) is self.api:
             self._dcc_read_again = True
             return
-        self._dcc_reading = True
         api, handle = self.api, self.api.handle
+        self._dcc_reading = api
+        self._dcc_read_again = False
+
+        def ended() -> bool:
+            """Whether the answer still counts: not after another DCC was attached."""
+            if self._dcc_reading is not api:
+                return False
+            self._dcc_reading = None
+            return self.api is api and bool(api.dcc)
 
         def done(state):
-            self._dcc_reading = False
-            if self.api is api and api.dcc:
+            if not ended():
+                return
+            again, self._dcc_read_again = self._dcc_read_again, False
+            if not (again and api.handle != handle):  # else about a project no longer open
                 self._apply_dcc_state(state)
-            if getattr(self, "_dcc_read_again", False):
-                self._dcc_read_again = False
+            if again:
                 self.refresh_dcc_state_later()
+            if then is not None:
+                then()
 
         def failed(exc):
-            self._dcc_reading = False
+            if not ended():
+                return
             self._dcc_read_again = False
-            if self.api is api and api.dcc:
-                self.fail(exc, f"{display_name(api.dcc.get('name'))} stopped answering")
+            self.fail(exc, f"{display_name(api.dcc.get('name'))} stopped answering")
+            if then is not None:
+                then()
 
         try:
             self.background.run(lambda: api.raw("dcc.state", handle=handle), done, failed)
         except RuntimeError:  # the hub is closing
-            self._dcc_reading = False
+            self._dcc_reading = None
 
     def _apply_dcc_state(self: MainWindow, state: dict[str, Any]) -> None:
         self._dcc_state = state
@@ -2108,8 +2143,9 @@ class DccActions:
         return lambda: category_box.currentData()
 
     def _after_scene_action(self: MainWindow, result: dict[str, Any], status: str) -> None:
-        self.refresh_dcc_state()
+        # A publish never moves the scene to another work: what the bar shows still names it.
         ctx = (self.dcc_state or {}).get("context") or {}
+        self.refresh_dcc_state_later()
         published_work = result.get("work_id") or ctx.get("work_id")
         if result.get("publish_version_id") and published_work:
             self.reveal_work(published_work, result["publish_version_id"], tab=WorksPanel.PUBLISH)
@@ -2303,19 +2339,19 @@ class DccActions:
         if not (self.dcc_state or {}).get("context"):
             return
         try:
-            findings = self.api.call("dcc.check", action="save")["findings"]
+            findings = self.ask_dcc("dcc.check", action="save")["findings"]
         except HubError as exc:
             self.fail(exc, "Could not check the scene")
             return
 
         def fix(keys):
             params = {} if keys is None else {"keys": keys}
-            return str(_ok(self.api.call("dcc.apply_project_settings", **params)).get("message"))
+            return str(_ok(self.ask_dcc("dcc.apply_project_settings", **params)).get("message"))
 
         dialog = PreflightDialog(
             self,
             findings,
-            lambda: self.api.call("dcc.check", action="save")["findings"],
+            lambda: self.ask_dcc("dcc.check", action="save")["findings"],
             fix,
             action="",
             subtitle=""
@@ -2324,7 +2360,7 @@ class DccActions:
         )
         dialog.fix_all.setEnabled(True)
         dialog.exec()
-        self.refresh_dcc_state()
+        self.refresh_dcc_state_later()
 
     def create_preview(self: MainWindow) -> bool:
         """TM4's Create Preview (TM5-152): playblast the open scene, with the cameras, frame
@@ -2333,7 +2369,7 @@ class DccActions:
         if not ctx:
             return False
         try:
-            options = self.api.call("dcc.preview_options")
+            options = self.ask_dcc("dcc.preview_options")
         except HubError as exc:
             self.fail(exc, "Could not read the preview options")
             return False
@@ -2458,7 +2494,7 @@ class DccActions:
         if window.exec() == QDialog.DialogCode.Accepted and window.result:
             self._after_scene_action(window.result, "Published")
         else:
-            self.refresh_dcc_state()
+            self.refresh_dcc_state_later()
 
     def show_scene_work(self: MainWindow) -> None:
         ctx = (self.dcc_state or {}).get("context")
@@ -2509,7 +2545,6 @@ class DccActions:
         return True
 
     def load_in_dcc(self: MainWindow, work: dict[str, Any], version: dict[str, Any]) -> None:
-        self.refresh_dcc_state()
         name = display_name(self.api.dcc.get("name"))
         what = f"{work.get('label', '')} {version['number_text']}"
         force = self._settle_unsaved(f"Load {what} in {name}?")
@@ -2520,7 +2555,7 @@ class DccActions:
 
         def done(result):
             self.unsetCursor()
-            self.refresh_dcc_state()
+            self.refresh_dcc_state_later()
             self.set_status(f"Loaded {what} in {name}")
 
         def failed(exc):
@@ -2655,7 +2690,7 @@ class DccActions:
 
         def done(result):
             self.unsetCursor()
-            self.refresh_dcc_state()
+            self.refresh_dcc_state_later()
             self.set_status(result.get("message") or "Done")
 
         def failed(exc):
@@ -2721,7 +2756,7 @@ class DccActions:
 
         def done(result):
             self.unsetCursor()
-            self.refresh_dcc_state()
+            self.refresh_dcc_state_later()
             self.set_status(f"{result.get('message') or verb + 'ed'} ({what})")
 
         def failed(exc):
@@ -2766,7 +2801,7 @@ class DccActions:
             display_name(self.api.dcc.get("name")),
             parent=self,
         )
-        dialog.changed.connect(self.refresh_dcc_state)
+        dialog.changed.connect(lambda *_: self.refresh_dcc_state_later())
         dialog.exec()
 
     def show_inventory(self: MainWindow) -> None:
@@ -2774,10 +2809,10 @@ class DccActions:
         if not self.api.dcc or not self.api.is_open:
             return
         dialog = InventoryDialog(self.api, self.background, parent=self)
-        dialog.changed.connect(self.refresh_dcc_state)
+        dialog.changed.connect(lambda *_: self.refresh_dcc_state_later())
         dialog.load()
         dialog.exec()
-        self.refresh_dcc_state()
+        self.refresh_dcc_state_later()
 
     def load_ingestors(self: MainWindow) -> None:
         """Ask the attached DCC once per project which ingestors it has; the details panel

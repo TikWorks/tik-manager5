@@ -88,9 +88,12 @@ class SceneDialogs(QWidget, DccActions):
 
     def refresh_dcc_state(self) -> None:
         try:
-            self._dcc_state = self.api.raw("dcc.state", handle=self.api.handle)
+            self._dcc_state = self.ask_dcc("dcc.state", handle=self.api.handle)
         except HubError as exc:
             self.fail(exc, "The DCC stopped answering")
+
+    def refresh_dcc_state_later(self, then=None) -> None:
+        """Nothing shows the state here, and this process ends with its dialog."""
 
     def context(self) -> dict[str, Any] | None:
         """The open scene's work version, or None when it is none."""

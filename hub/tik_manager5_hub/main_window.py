@@ -375,7 +375,6 @@ class MainWindow(
         self.works_panel = WorksPanel()
         self.details = DetailsPanel()
         self.tree_panel.setMinimumWidth(240)
-        self.works_panel.setMinimumWidth(420)
         self.details.setMinimumWidth(280)
         split.addWidget(self.tree_panel)
         split.addWidget(self.works_panel)
@@ -810,7 +809,7 @@ class MainWindow(
             self.focus_record(focus)
         else:
             self.restore_selection()
-        self.refresh_dcc_state()
+        self.refresh_dcc_state_later()
         self.tracker_status = None
         self.show_tracker_status()
         handle = self.api.handle
@@ -943,7 +942,7 @@ class MainWindow(
             return
         self.tree_panel.set_nodes(self.nodes)
         if self.api.dcc:  # someone may have saved a newer version of the open work
-            self.refresh_dcc_state()
+            self.refresh_dcc_state_later()
 
     def _live_reload(self) -> None:
         # Live updates and tracker syncs: the tree and the DCC's state are read off the
@@ -1077,6 +1076,9 @@ class MainWindow(
                     ],
                     "publish_id": (publish or {}).get("id"),
                     "publish_omitted": publish_omitted,
+                    # What the tab lists: publish versions on the Publish tab.
+                    "version_count": (publish if publish_tab else n).get("version_count", 0),
+                    "version_word": "publish version" if publish_tab else "version",
                     # Ever published, in words (TM5-173).
                     "badges": [badge("published" if publish else "never_published")],
                     "badge_tip": badges_tooltip(["published" if publish else "never_published"]),

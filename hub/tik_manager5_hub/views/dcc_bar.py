@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QPushButton
 from tik_manager5_hub.dccs import display_name
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.dcc_icons import dcc_icon
+from tik_manager5_hub.views.elided_label import ElidedLabel
 
 __all__ = ["DccBar", "fill_tools_menu", "scene_text"]
 
@@ -109,7 +110,7 @@ class DccBar(QFrame):
         set_role(self.scene, "ghost")
         self.scene.setToolTip("Show the open scene's work version in the lists")
         self.scene.clicked.connect(self.show_scene_requested.emit)
-        self.detail = QLabel("")
+        self.detail = ElidedLabel()
         set_role(self.detail, "muted")
         layout.addWidget(self.dot)
         layout.addWidget(self.logo)
