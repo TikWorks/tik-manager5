@@ -50,13 +50,45 @@ def test_the_check_mode_finds_a_stale_page(tmp_path):
 LINK = re.compile(r"\]\(([^)#\s]+)(?:#[^)]*)?\)")
 
 
-def test_the_guides_links_lead_to_files_that_exist():
-    pages = [DOCS / "index.md", *sorted((DOCS / "guide").glob("*.md"))]
+def _pages():
+    """The pages of the site: what docs/conf.py leaves out is not one."""
+    skip = {"superpowers", "examples", "_build", "api"}
+    return [
+        page for page in sorted(DOCS.rglob("*.md")) if page.relative_to(DOCS).parts[0] not in skip
+    ]
+
+
+def test_the_links_lead_to_files_that_exist():
+    """Pictures too. Links into the API are to pages the site's own build makes."""
     broken = []
-    for page in pages:
+    for page in _pages():
         for target in LINK.findall(page.read_text(encoding="utf-8")):
-            if "://" in target or target.startswith("mailto:"):
+            if "://" in target or target.startswith("mailto:") or "../api/" in target:
                 continue
-            if not (page.parent / target).exists():
+            linked = page.parent / target
+            if not linked.exists() and not linked.with_suffix(".md").exists():
                 broken.append(f"{page.relative_to(ROOT)} -> {target}")
     assert broken == []
+
+
+def test_every_page_is_in_a_menu():
+    """A page that no toctree names cannot be found from the site's side bar."""
+    listed = {DOCS / "index.md"}
+    for page in _pages():
+        text = page.read_text(encoding="utf-8")
+        for block in re.findall(r"```\{toctree\}(.*?)```", text, re.S):
+            for line in block.splitlines():
+                entry = re.sub(r".*<(.*)>", r"\1", line.strip())
+                if entry and not entry.startswith(":"):
+                    listed.add((page.parent / entry).resolve().with_suffix(".md"))
+    glob = {"decisions", "design"}  # their index pages list what is in the folder
+    lost = [p for p in _pages() if p not in listed and p.relative_to(DOCS).parts[0] not in glob]
+    assert [str(p.relative_to(DOCS)) for p in lost] == []
+
+
+def test_every_picture_is_used():
+    text = "\n".join(p.read_text(encoding="utf-8") for p in [*_pages(), ROOT / "README.md"])
+    pictures = [p for p in (DOCS / "images").rglob("*.webp")]
+    assert [p.name for p in pictures if p.name not in text] == []
+    drawings = {p.name.rsplit("-", 1)[0] for p in (DOCS / "images" / "diagrams").glob("*.svg")}
+    assert [name for name in sorted(drawings) if f"{{tik-diagram}} {name}\n" not in text] == []

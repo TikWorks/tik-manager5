@@ -1,0 +1,8 @@
+# What Read the Docs installs to build this site (.readthedocs.yaml); `make docs` uses it too.
+sphinx==9.2.0
+furo==2025.12.19
+myst-parser==5.2.1
+sphinx-autoapi==3.9.0
+sphinx-design==0.8.0
+sphinx-copybutton==0.5.2
+sphinxext-opengraph==0.13.0

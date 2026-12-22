@@ -1,6 +1,6 @@
 @echo off
 rem Tik Manager 5 jobs on Windows: make help, make dev, make tests, make installer...
-rem Every job runs packaging\make.py, which the Makefile runs too (docs\guide\packaging.md).
+rem Every job runs packaging\make.py, which the Makefile runs too (docs\develop\packaging.md).
 setlocal
 
 set "MAKE_PY=%~dp0packaging\make.py"

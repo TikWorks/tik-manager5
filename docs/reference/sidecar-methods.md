@@ -2,7 +2,7 @@
 
 # Sidecar methods, protocol version 2
 
-Every JSON-RPC method the sidecar serves, with its params and result, from the method registry: the same data `engine.describe` returns at run time. The transport, the shared shapes, errors and worked examples are in `docs/sidecar-protocol.md`.
+Every JSON-RPC method the sidecar serves, with its params and result, from the method registry: the same data `engine.describe` returns at run time. The transport, the shared shapes, errors and worked examples are in [the protocol](sidecar-protocol.md).
 
 Not served (they need the DCC's live scene, so the DCC panel calls them in process): `work_versions.new_work_version`, `work_versions.save`, `publish_versions.publish`.
 
@@ -815,7 +815,7 @@ Result: `{dccs: string[], folders: PluginFolder[], plugins: OverviewPlugin[], er
 
 ### `presence.who_has_open`
 
-Who has these works open, judged by this sidecar's presence tracker (live, assumed or stale; see docs/schema.md, Presence). Each call is one observation, so poll at least once per liveness window (180 s) to tell live notes from stale ones.
+Who has these works open, judged by this sidecar's presence tracker (live, assumed or stale; see docs/reference/schema.md, Presence). Each call is one observation, so poll at least once per liveness window (180 s) to tell live notes from stale ones.
 
 Params:
 

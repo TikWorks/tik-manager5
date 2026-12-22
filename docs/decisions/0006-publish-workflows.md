@@ -193,7 +193,7 @@ plugin names (as the panel sends them) or step ids.
 **Every publish version records its workflow.** `commit_publish(..., workflow=...)` stores
 `WorkflowRunResult.provenance()` in the publish version's body and its `manifest.json`:
 
-```json
+```text
 "workflow": {
   "name": "anim", "version": 3, "hash": "sha256:9f2c…", "builtin": false,
   "steps": [

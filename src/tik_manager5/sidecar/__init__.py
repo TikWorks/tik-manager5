@@ -6,5 +6,5 @@
 - ``tik_manager5.sidecar.serve``: the ``run(argv)`` entrypoint.
 - ``tik_manager5.sidecar.client``: a small Python client.
 
-The protocol is documented in ``docs/sidecar-protocol.md``.
+The protocol is documented in ``docs/reference/sidecar-protocol.md``.
 """

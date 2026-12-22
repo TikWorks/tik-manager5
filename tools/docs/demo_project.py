@@ -340,6 +340,7 @@ def build(folder: Path) -> dict[str, str]:
         "model_work": model[0].parent_id,
         "lookdev_work": look[0].parent_id,
         "bolt": bolt.id,
+        "props": props.id,
         "sh10": sh10.id,
         "sh20": sh20.id,
         **{f"task:{path}": record_id for path, record_id in tasks.items()},

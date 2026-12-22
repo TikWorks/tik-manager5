@@ -2,13 +2,13 @@
 
 # `tik` command reference
 
-Every command, subcommand and argument of the `tik` command line, from its argument parsers. `tik COMMAND --help` prints the same on any machine. See the user guide (`docs/guide/user-guide.md`) for what to do with them.
+Every command, subcommand and argument of the `tik` command line, from its argument parsers. `tik COMMAND --help` prints the same on any machine. See [automation](../develop/automation.md) for how to use them in scripts.
 
 Commands: `access`, `conflicts`, `create`, `dcc`, `defaults`, `deps`, `rename`, `delete`, `restore`, `purge`, `delete-permanently`, `omit`, `revive`, `import-tm4`, `inbox`, `info`, `init`, `local`, `metadata`, `move`, `duplicate`, `path`, `people`, `plugins`, `publish`, `relay`, `seat`, `sidecar`, `snapshot`, `studio`, `templates`, `tracker`, `verify`, `workflow`.
 
 ## `tik access`
 
-Who may change what. Guardrails prevent mistakes, not malice; see docs/installing.md for what each setup guarantees.
+Who may change what. Guardrails prevent mistakes, not malice; see docs/studio/security-model.md for what each setup guarantees.
 
 Subcommands: `show`, `grant`, `revoke`, `can`, `mode`, `preview`, `acl-plan`, `acknowledge`.
 

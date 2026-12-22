@@ -34,7 +34,7 @@ folder's ``.trash`` folder, never removed.
 
 A template file is one template, in TM5's shape (``subprojects``, ``tasks``, ``metadata``) or
 in TM4's (``subs``, metadata keys on each node), or a whole TM4 ``structures.json`` (several
-TM4 structures by key). See docs/schema.md, Project templates.
+TM4 structures by key). See docs/reference/schema.md, Project templates.
 """
 
 from __future__ import annotations

@@ -70,7 +70,7 @@ The full design is `docs/design/local-work.md`.
 ## Consequences
 
 - `storage`, `sync_request` and the `localization` and `paths` settings sections join
-  `docs/schema.md`. New actions: send_version, mark_lost, request_send, purge_files.
+  `docs/reference/schema.md`. New actions: send_version, mark_lost, request_send, purge_files.
 - Every reader (open, save, context_for_path, publish verify, the bridge, the sidecar,
   plugin transports) goes through `locate()`. Reading support ships to every machine
   before any machine writes local versions, so the project policy defaults to off.

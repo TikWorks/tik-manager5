@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 208" width="760" height="208" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" role="img">
+<title>The relay hands out version numbers</title>
+<rect x="10" y="14" width="170" height="50" rx="7" fill="#3a2816" stroke="#d9761c" stroke-width="1.4"/>
+<text x="95.0" y="44.0" font-size="14" text-anchor="middle" font-weight="600" fill="#ffd9b0">John saves</text>
+<rect x="10" y="118" width="170" height="50" rx="7" fill="#3a2816" stroke="#d9761c" stroke-width="1.4"/>
+<text x="95.0" y="148.0" font-size="14" text-anchor="middle" font-weight="600" fill="#ffd9b0">Jane saves</text>
+<rect x="300" y="54" width="170" height="74" rx="7" fill="#ff8000" stroke="#ff8000" stroke-width="1.4"/>
+<text x="385.0" y="89.0" font-size="16" text-anchor="middle" font-weight="600" fill="#1a1005">Relay</text>
+<text x="385.0" y="106.5" font-size="11.5" text-anchor="middle" font-weight="400" fill="#1a1005" opacity=".86">last number: 7</text>
+<path d="M180 39 L240 39 L240 76 L297 76" fill="none" stroke="#747a80" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M290 71 L298 76 L290 81 Z" fill="#747a80"/>
+<text x="212" y="30" font-size="11.5" text-anchor="middle" font-weight="400" fill="#a3a8ad">next?</text>
+<path d="M180 143 L240 143 L240 106 L297 106" fill="none" stroke="#747a80" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M290 101 L298 106 L290 111 Z" fill="#747a80"/>
+<text x="212" y="160" font-size="11.5" text-anchor="middle" font-weight="400" fill="#a3a8ad">next?</text>
+<path d="M470 76 L530 76 L530 39 L577 39" fill="none" stroke="#747a80" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M570 34 L578 39 L570 44 Z" fill="#747a80"/>
+<path d="M470 106 L530 106 L530 143 L577 143" fill="none" stroke="#747a80" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M570 138 L578 143 L570 148 Z" fill="#747a80"/>
+<rect x="580" y="14" width="170" height="50" rx="7" fill="#19331f" stroke="#46a862" stroke-width="1.4"/>
+<text x="665.0" y="44.0" font-size="14" text-anchor="middle" font-weight="600" fill="#c8efd2">John gets v006</text>
+<rect x="580" y="118" width="170" height="50" rx="7" fill="#19331f" stroke="#46a862" stroke-width="1.4"/>
+<text x="665.0" y="148.0" font-size="14" text-anchor="middle" font-weight="600" fill="#c8efd2">Jane gets v007</text>
+<text x="380" y="196" font-size="12.5" text-anchor="middle" font-weight="400" fill="#a3a8ad">Only numbers pass through the relay. Files keep travelling through the synced folder.</text>
+</svg>

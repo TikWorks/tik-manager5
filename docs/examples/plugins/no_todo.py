@@ -1,4 +1,4 @@
-"""A validator: the scene file has no TODO left (worked example, docs/guide/developer-guide.md).
+"""A validator: the scene file has no TODO left (worked example, docs/develop/index.md).
 
 It works on any DCC whose scene is a text file (Maya ASCII, a Nuke script, a USDA layer).
 Try it: ``tik plugins test no_todo shot.ma`` (``--fix`` runs its fix too).

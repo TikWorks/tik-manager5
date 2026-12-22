@@ -108,8 +108,8 @@ def render_cli() -> str:
     out = [
         HEADER + "# `tik` command reference\n",
         "Every command, subcommand and argument of the `tik` command line, from its argument "
-        "parsers. `tik COMMAND --help` prints the same on any machine. See the user guide "
-        "(`docs/guide/user-guide.md`) for what to do with them.\n",
+        "parsers. `tik COMMAND --help` prints the same on any machine. See "
+        "[automation](../develop/automation.md) for how to use them in scripts.\n",
     ]
     (commands,) = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
     helps = {c.dest: (c.help or "") for c in commands._choices_actions}
@@ -150,7 +150,7 @@ def render_sidecar() -> str:
         "Every JSON-RPC method the sidecar serves, with its params and result, from the "
         "method registry: the same data `engine.describe` returns at run time. The "
         "transport, the shared shapes, errors and worked examples are in "
-        "`docs/sidecar-protocol.md`.\n",
+        "[the protocol](sidecar-protocol.md).\n",
         "Not served (they need the DCC's live scene, so the DCC panel calls them in "
         "process): " + ", ".join(f"`{n}`" for n in IN_PROCESS_ONLY) + ".\n",
         "Families: " + ", ".join(f"`{f}`" for f in families) + ".\n",

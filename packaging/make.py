@@ -26,6 +26,7 @@ Development (a ``.venv`` at the repository root, made by ``dev``):
                      the ones named (make dcc-install trigger3: Trigger only when named)
     dcc-uninstall [DCC...] take it out again
     docs-ref         regenerate docs/reference (the command line and sidecar pages)
+    docs             build the documentation site into build/docs, as Read the Docs does
 
 Packaging (into ``build/``; the pinned Python and PySide6 are downloaded once and kept):
 
@@ -211,6 +212,16 @@ def docs_ref() -> None:
     run(dev_python(), str(REPO / "tools" / "gen_reference.py"))
 
 
+def docs() -> None:
+    """The site in docs/, built with the pinned tools and as strictly as Read the Docs does."""
+    requirements = str(REPO / "docs" / "requirements.txt")
+    run(dev_python(), "-m", "pip", "install", "-q", "-r", requirements)
+    out = BUILD / "docs"
+    strict = ("-W", "--keep-going", "-j", "auto")
+    run(dev_python(), "-m", "sphinx", *strict, "-b", "html", str(REPO / "docs"), str(out))
+    print(f"open {out / 'index.html'}")
+
+
 # Packaging ----------------------------------------------------------------------------
 
 
@@ -389,6 +400,7 @@ JOBS = {
         "dcc", "install", *(_named_dccs(names) or ("--all",)), "--uninstall"
     ),
     "docs-ref": lambda *a: docs_ref(),
+    "docs": lambda *a: docs(),
     "version": lambda *a: print(build.version_as("pep440")),
     "installer": lambda *a: installer(a[0] if a else host_target()),
     "stage": lambda *a: stage(a[0] if a else host_target()),

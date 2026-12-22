@@ -11,7 +11,7 @@ name: Release
 #      a .sha256 per file and SHA256SUMS. Publishing the draft creates the tag.
 #
 # "build only" stops after step 2: the packages are this run's "release-files" artifact.
-# See docs/guide/releasing.md.
+# See docs/develop/releasing.md.
 
 on:
   workflow_dispatch:

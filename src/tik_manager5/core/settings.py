@@ -12,7 +12,7 @@ same three scopes, nearest first (decision 0011):
 
 then the built-in default. Project and studio settings are records, so they are never
 edited in place: a change is a newer annotation and the latest change wins
-(docs/schema.md, Annotations); a null value unsets the key there and it inherits again.
+(docs/reference/schema.md, Annotations); a null value unsets the key there and it inherits again.
 
 A *section* holds either fixed keys, each declared here with its type and default
 (``preview``), or *definitions*: keys the studio names, each with an object value

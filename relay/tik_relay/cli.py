@@ -6,7 +6,7 @@ On the machine that runs the relay::
     python relay/run_relay.py add-project PROJECT_ID_OR_FOLDER --db relay.sqlite3
     python relay/run_relay.py remove-project PROJECT_ID_OR_FOLDER --db relay.sqlite3
 
-Each artist's machine then runs ``tik relay use``. See docs/installing.md, "Running a relay".
+Each artist's machine then runs ``tik relay use``. See docs/studio/relay.md.
 """
 
 from __future__ import annotations

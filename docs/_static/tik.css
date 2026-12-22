@@ -1,0 +1,32 @@
+/* Pictures: a thin edge, so a dark window does not melt into a dark page. */
+article img:not(.diagram):not(.no-frame) {
+  border: 1px solid var(--color-background-border);
+  border-radius: 6px;
+}
+img.diagram { margin: 1.4rem auto; }
+figure { margin: 1.4rem 0; }
+figcaption { font-size: 0.85rem; color: var(--color-foreground-muted); }
+.sidebar-logo { max-width: 128px; }
+
+/* The first page's cards. */
+.sd-card { border-radius: 8px; }
+.sd-card img.sd-card-img-top {
+  border: 0; border-radius: 8px 8px 0 0; height: 170px; object-fit: cover; object-position: top left;
+}
+.sd-card .sd-card-title { margin-bottom: 0.3rem; }
+.dcc-cards .sd-card img { width: 40px; height: 40px; margin: 0.2rem auto 0; border: 0; border-radius: 0; }
+
+/* Tables made from the code: let words wrap and columns breathe. */
+table.docutils td, table.docutils th { vertical-align: top; }
+kbd { font-size: 0.82em; }
+.dcc-cards .sd-card-title { font-size: 0.78rem; overflow-wrap: normal; }
+.dcc-cards .sd-card-body { padding-inline: 0.2rem; }
+
+/* Room for a whole application window. */
+.content { width: 54em; }
+
+/* zoom.js */
+.zooms { cursor: zoom-in; }
+dialog.zoom { max-width: 97vw; max-height: 97vh; padding: 0; border: 0; background: none; }
+dialog.zoom::backdrop { background: rgb(0 0 0 / 80%); }
+dialog.zoom img { display: block; max-width: 97vw; max-height: 97vh; cursor: zoom-out; }
