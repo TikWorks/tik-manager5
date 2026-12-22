@@ -23,7 +23,7 @@ in four projects that all work well. The task is green, and the orange line is a
 Everything about Bolt is in one place, and file names are short and clear. A shot works the same way:
 `SH0010` is the task, with Layout, Animation and Lighting in it.
 
-**Good for** most small and medium teams. Most pictures in these pages show a project like this.
+**Good for** most small and medium teams. The example show in these pages is made like this.
 :::
 :::{grid-item}
 ### Every variant is a task
