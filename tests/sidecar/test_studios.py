@@ -101,9 +101,20 @@ def test_projects_release_and_forget(tmp_path, monkeypatch):
         rpc.call("studio.release", {"project_id": handle})
     left = rpc.call("studio.release", {"folder": str(studio), "project_id": project_id})
     assert left["projects"] == [] and left["can_release"]
+    assert [p["id"] for p in left["released"]] == [project_id]
     # The open project knows at once.
     assert rpc.call("access.whoami", {"handle": handle})["mode"] == "open"
     assert rpc.call("studio.show", {"handle": handle})["choice"]["why"] == "bound"
+
+    login["login"] = "jane"
+    with pytest.raises(PermissionDenied, match="needs Admin"):
+        rpc.call("studio.take_back", {"project_id": project_id})
+    login["login"] = "john"
+    back = rpc.call("studio.take_back", {"folder": str(studio), "project_id": project_id})
+    assert [p["id"] for p in back["projects"]] == [project_id] and back["released"] == []
+    assert rpc.call("access.whoami", {"handle": handle})["mode"] == "guardrails"
+    with pytest.raises(InvalidParams, match="has not released"):
+        rpc.call("studio.take_back", {"project_id": project_id})
 
     known = {s["name"]: s for s in rpc.call("studio.known", {})["studios"]}
     assert known["Studio X"]["default"] and not known["Studio Y"]["default"]

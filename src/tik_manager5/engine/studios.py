@@ -205,12 +205,12 @@ def forget_studio(uid: str) -> KnownStudio:
 
 
 # A studio's projects (TM5-190) -------------------------------------------------------------
-def project_rows(studio: Studio) -> list[dict[str, Any]]:
-    """The projects ``studio`` accepted and has not released, by name, as every client lists
-    them. ``name`` and the folders are what they were when it accepted the project: no
-    project folder is read."""
+def project_rows(studio: Studio, *, released: bool = False) -> list[dict[str, Any]]:
+    """The projects ``studio`` accepted and has not released (or, with ``released``, those it
+    released), by name, as every client lists them. ``name`` and the folders are what they
+    were when it accepted the project: no project folder is read."""
     rows = []
-    for record in studio.accepted_projects():
+    for record in studio.released_projects() if released else studio.accepted_projects():
         roots = dict(record.body.get("roots") or {})
         rows.append(
             {
@@ -232,8 +232,28 @@ def release_effect(project: str, studio: str) -> str:
         f"The roles and access mode of {studio} stop applying to {project}. Anyone who can "
         "reach the project folder can then change everything in it, unless the project sets "
         f"its own access mode. No files are deleted, and it still uses the other settings of "
-        f"{studio}. There is no undo for this yet."
+        f"{studio}. You can take it back later."
     )
+
+
+def take_back(studio: Studio, project_id: str) -> None:
+    """Undo a release (``Studio.take_back``), unless another studio this machine knows has
+    accepted the project since: it would then have two (``WrongKind``)."""
+    for entry in KnownStudios.load().entries:
+        folder = entry.folder()
+        if not folder or entry.uid == studio.uid:
+            continue
+        try:
+            other = open_studio(folder, studio.principal, studio.host)
+            other.expire()
+            taken = other.acceptance(project_id) is not None
+        except (OSError, TikError):
+            continue  # out of reach: it cannot be asked
+        if taken:
+            raise WrongKind(
+                f"{entry.name} has accepted this project since. Release it from {entry.name} first."
+            )
+    studio.take_back(project_id)
 
 
 # Opening studios ---------------------------------------------------------------------------

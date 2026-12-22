@@ -13,7 +13,7 @@ from tik_manager5.engine import Engine
 from tik_manager5.engine.errors import InvalidName, ReadOnlyProject, WrongKind
 from tik_manager5.engine.grants import Grants
 from tik_manager5.engine.settings import Studio, UserSettings, acceptance_id
-from tik_manager5.engine.studios import KnownStudio, KnownStudios
+from tik_manager5.engine.studios import KnownStudio, KnownStudios, take_back
 
 from .conftest import ADAM, ARDA
 
@@ -385,6 +385,35 @@ def test_what_a_release_changes(tmp_path):
     x.release(x.accepted_projects()[0].body["project_id"])
     assert seen() == {"mode": "open", "may": True, "super": False, "why": "bound", **stays}
     assert x.accepted_projects() == []
+    # Taking it back restores all of it, from the studio alone.
+    (gone,) = x.released_projects()
+    take_back(x, gone.body["project_id"])
+    assert seen() == {"mode": "guardrails", "may": False, "super": True, "why": "accepted", **stays}
+    assert x.released_projects() == []
+
+
+def test_taking_back_needs_an_admin_and_no_other_studio(tmp_path, studios):
+    from tik_manager5.core.errors import PermissionDenied
+    from tik_manager5.engine.errors import StudioNotFound
+
+    x, mine = studios
+    UserSettings.load().set("general", "studio_folder", str(x.folder))
+    engine = _project(tmp_path / "show", "Show")
+    project_id = engine.ctx.project_id()
+    with pytest.raises(StudioNotFound):
+        mine.take_back(project_id)  # never its project
+    x.release(project_id)
+    engine.bind_studio(mine)  # another studio has it now
+    KnownStudios.load().remember(mine)
+    with pytest.raises(WrongKind, match="Mine has accepted this project since"):
+        take_back(x, project_id)
+    assert x.acceptance(project_id) is None
+    mine.release(project_id)
+    x.set("access", "mode", "guardrails")
+    with pytest.raises(PermissionDenied):
+        take_back(Studio(x.folder, ADAM), project_id)
+    take_back(x, project_id)
+    assert x.acceptance(project_id) is not None
 
 
 def test_forgetting_a_studio_only_edits_this_machines_list(tmp_path, studios):

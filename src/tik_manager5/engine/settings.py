@@ -623,6 +623,13 @@ class Studio:
 
     def accepted_projects(self) -> list[Record]:
         """The projects bound to this studio and not released, oldest first."""
+        return self._projects(released=False)
+
+    def released_projects(self) -> list[Record]:
+        """The projects this studio accepted and then released, oldest first."""
+        return self._projects(released=True)
+
+    def _projects(self, *, released: bool) -> list[Record]:
         with self._lock:
             engine = self._fresh()
             if engine is None:
@@ -630,7 +637,7 @@ class Studio:
             return [
                 r
                 for r in engine.index.records("studio_project")
-                if not engine.index.value(r.id, "released", False)
+                if bool(engine.index.value(r.id, "released", False)) == released
             ]
 
     def accept(self, project_id: str, name: str, roots: Mapping[str, str]) -> Record:
@@ -680,6 +687,23 @@ class Studio:
                 )
             self.authorize("manage_access")
             return self.annotate(found.id, "released", True, reserved=True)
+
+    def take_back(self, project_id: str) -> None:
+        """Undo :meth:`release`: the studio's roles, grants and access mode apply to the
+        project again, with the grants it had. Nothing is written in the project. A project
+        that is not released is left as it is."""
+        with self._lock:
+            self._require()
+            engine = self._fresh(force=True)
+            assert engine is not None
+            found = find_known(engine.index, acceptance_id(project_id))
+            if found is None:
+                raise StudioNotFound(
+                    f"{self.name} never accepted project {project_id}", str(self.folder)
+                )
+            self.authorize("manage_access")
+            if engine.index.value(found.id, "released", False):
+                self.annotate(found.id, "released", False, reserved=True)
 
     def set(self, section: str, key: str, value: Any) -> Record:
         """Write the studio's value (null unsets it): one annotation. Raises

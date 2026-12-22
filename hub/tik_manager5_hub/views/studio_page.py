@@ -4,8 +4,8 @@ A studio is made only on purpose (decision 0013): picking a folder under User > 
 never turns it into one. This page shows what the folder is: a studio (its name, short uid
 and whether this person can change it), not a studio yet (with Create studio here), a
 damaged studio store, or a folder that cannot be reached. Below it, the projects the studio
-accepted (right-click > Release..., TM5-190) and the other studios this machine knows
-(right-click > Forget..., TM5-183).
+accepted (right-click > Release..., and Take Back on one it released, TM5-190) and the other
+studios this machine knows (right-click > Forget..., TM5-183).
 """
 
 from __future__ import annotations
@@ -163,9 +163,13 @@ class StudioPage(_Page):
         self.release_refusal = "" if answer["can_release"] else answer["reason"]
         self.projects.clear()
         muted = self.palette().placeholderText()
-        for project in answer["projects"]:
-            item = QTreeWidgetItem([project["name"], project["folder"]])
+        released = [{**p, "released": True} for p in answer["released"]]
+        for project in answer["projects"] + released:
+            gone = project.get("released", False)
+            item = QTreeWidgetItem([project["name"], "Released" if gone else project["folder"]])
             item.setData(0, Qt.ItemDataRole.UserRole, project)
+            if gone:
+                item.setForeground(0, muted)
             item.setForeground(1, muted)
             item.setToolTip(1, project["folder"])
             self.projects.addTopLevelItem(item)
@@ -178,7 +182,10 @@ class StudioPage(_Page):
 
     def project_menu(self, project: dict[str, Any]) -> QMenu:
         menu = QMenu(self)
-        release = menu.addAction("Release...", lambda: self.release(project))
+        if project.get("released"):
+            release = menu.addAction("Take Back", lambda: self.take_back(project))
+        else:
+            release = menu.addAction("Release...", lambda: self.release(project))
         if self.release_refusal:
             release.setEnabled(False)
             release.setToolTip(self.release_refusal)
@@ -207,6 +214,17 @@ class StudioPage(_Page):
             return False
         self.dialog.reload("studio/studio")
         return True
+
+    def take_back(self, project: dict[str, Any]) -> None:
+        """Undo a release. No question first: it only puts the studio's roles back."""
+        try:
+            self.dialog.api.raw(
+                "studio.take_back", folder=self.status["folder"], project_id=project["id"]
+            )
+        except HubError as exc:
+            self.dialog.show_problem(exc.message)
+            return
+        self.dialog.reload("studio/studio")
 
     # -- the other studios of this machine -----------------------------------------------
 

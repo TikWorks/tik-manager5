@@ -12,7 +12,13 @@ from typing import Any
 
 from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.engine.settings import Studio, UserSettings, short_uid, studio_folder
-from tik_manager5.engine.studios import KnownStudios, forget_studio, is_default, project_rows
+from tik_manager5.engine.studios import (
+    KnownStudios,
+    forget_studio,
+    is_default,
+    project_rows,
+    take_back,
+)
 from tik_manager5.sidecar.api import Param, SidecarApi, default_principal, method
 from tik_manager5.sidecar.errors import InvalidParams
 
@@ -179,17 +185,22 @@ def _projects_of(studio: Studio) -> dict[str, Any]:
         studio.authorize("manage_access")
     except PermissionDenied as exc:
         reason = str(exc)
-    return {"projects": project_rows(studio), "can_release": not reason, "reason": reason}
+    return {
+        "projects": project_rows(studio),
+        "released": project_rows(studio, released=True),
+        "can_release": not reason,
+        "reason": reason,
+    }
 
 
 @method(
     "studio.projects",
     "The projects the studio accepted and has not released, by name: {id, name, roots, "
     "folder, accepted_at} (name and folders as they were when it accepted them; folder: "
-    "this OS's), and whether this person may release one (reason: why not). Reads only the "
-    "studio folder.",
+    "this OS's), those it released, and whether this person may release one or take it back "
+    "(reason: why not). Reads only the studio folder.",
     (FOLDER, OPTIONAL_HANDLE),
-    result="{projects: StudioProject[], can_release, reason}",
+    result="{projects: StudioProject[], released: StudioProject[], can_release, reason}",
 )
 def _studio_projects(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     return _projects_of(_acting(api, p))
@@ -209,6 +220,27 @@ def _studio_release(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     if studio.acceptance(project_id) is None:
         raise InvalidParams(f"{studio.name} has no project {project_id}")
     studio.release(project_id)
+    return _binding_changed(api, studio, project_id)
+
+
+@method(
+    "studio.take_back",
+    "Take a released project back (needs manage_access): the studio's roles, grants and "
+    "access mode apply to it again, with the grants it had. Nothing is written in the "
+    "project. WrongKind (-32007) when another studio this machine knows accepted it since.",
+    (FOLDER, OPTIONAL_HANDLE, Param("project_id", "string", description="The project's id.")),
+    result="studio.projects",
+)
+def _studio_take_back(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    studio = _acting(api, p)
+    project_id = p["project_id"]
+    if project_id not in {r["id"] for r in project_rows(studio, released=True)}:
+        raise InvalidParams(f"{studio.name} has not released a project {project_id}")
+    take_back(studio, project_id)
+    return _binding_changed(api, studio, project_id)
+
+
+def _binding_changed(api: SidecarApi, studio: Studio, project_id: str) -> dict[str, Any]:
     for project in api.projects():
         if project.engine.ctx.project_id() == project_id:
             project.engine.studio_choice(force=True)  # the change applies here at once

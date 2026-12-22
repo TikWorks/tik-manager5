@@ -1208,7 +1208,7 @@ Options:
 
 A studio folder holds the settings, templates, people and roles every project of the studio shares (TM4's commons). Studios are made only on purpose.
 
-Subcommands: `init`, `show`, `locate`, `known`, `forget`, `projects`, `release`, `recover-owner`, `check`, `approve-plugins`, `import-tm4`, `rename`.
+Subcommands: `init`, `show`, `locate`, `known`, `forget`, `projects`, `release`, `take-back`, `recover-owner`, `check`, `approve-plugins`, `import-tm4`, `rename`.
 
 ### `tik studio init`
 
@@ -1270,7 +1270,19 @@ Options:
 
 ### `tik studio release`
 
-The studio's roles, grants and access mode stop applying to the project: anyone who can reach its folder can then change everything in it, unless the project sets its own access mode. No file is deleted. The project still names the studio, so its people and the studio's other settings stay. Needs Admin. There is no command to take it back yet.
+The studio's roles, grants and access mode stop applying to the project: anyone who can reach its folder can then change everything in it, unless the project sets its own access mode. No file is deleted. The project still names the studio, so its people and the studio's other settings stay. Needs Admin. 'tik studio take-back' undoes it.
+
+Arguments:
+
+- `project`: the project's id, or its name when only one has it
+
+Options:
+
+- `--studio FOLDER`: default: your studio folder
+
+### `tik studio take-back`
+
+The studio's roles, grants and access mode apply to the project again, with the grants it had. Nothing in the project is changed. Needs Admin. Refused when another studio this machine knows has accepted the project since.
 
 Arguments:
 

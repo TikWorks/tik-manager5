@@ -12,6 +12,7 @@
 - ``tik studio projects [FOLDER]``: the projects a studio accepted.
 - ``tik studio release PROJECT [--studio FOLDER]``: release one of them, so the studio's
   roles and access mode stop applying to it.
+- ``tik studio take-back PROJECT [--studio FOLDER]``: undo that release.
 - ``tik studio rename PATH NAME``: rename it (its uid never changes).
 - ``tik studio recover-owner PATH --principal ID --reason TEXT``: an owner again when every
   owner is gone; recorded, with a banner until another owner acknowledges it.
@@ -34,6 +35,7 @@ from tik_manager5.engine.studios import (
     forget_studio,
     project_rows,
     release_effect,
+    take_back,
 )
 
 
@@ -92,12 +94,23 @@ def register(subparsers) -> None:
         description="The studio's roles, grants and access mode stop applying to the project: "
         "anyone who can reach its folder can then change everything in it, unless the project "
         "sets its own access mode. No file is deleted. The project still names the studio, so "
-        "its people and the studio's other settings stay. Needs Admin. There is no command to "
-        "take it back yet.",
+        "its people and the studio's other settings stay. Needs Admin. 'tik studio take-back' "
+        "undoes it.",
     )
     release.add_argument("project", help="the project's id, or its name when only one has it")
     release.add_argument("--studio", metavar="FOLDER", help="default: your studio folder")
     release.set_defaults(func=run_release)
+
+    back = sub.add_parser(
+        "take-back",
+        help="undo a release: the studio's roles and access mode apply again",
+        description="The studio's roles, grants and access mode apply to the project again, "
+        "with the grants it had. Nothing in the project is changed. Needs Admin. Refused when "
+        "another studio this machine knows has accepted the project since.",
+    )
+    back.add_argument("project", help="the project's id, or its name when only one has it")
+    back.add_argument("--studio", metavar="FOLDER", help="default: your studio folder")
+    back.set_defaults(func=run_take_back)
 
     recover = sub.add_parser(
         "recover-owner",
@@ -297,39 +310,61 @@ def run_projects(args: argparse.Namespace) -> int:
     from tik_manager5.commands.access import _studio as resolved_studio
 
     studio = resolved_studio(args.folder)
-    rows = project_rows(studio)
+    rows, gone = project_rows(studio), project_rows(studio, released=True)
     if args.json:
-        print(json.dumps({"projects": rows}, indent=2, sort_keys=True))
+        print(json.dumps({"projects": rows, "released": gone}, indent=2, sort_keys=True))
         return 0
     if not rows:
         print(f"{studio.name} has no projects.")
     for row in rows:
         print(f"{row['id']}  {row['name']}  {row['folder'] or '-'}")
+    if gone:
+        print("Released (tik studio take-back):")
+    for row in gone:
+        print(f"{row['id']}  {row['name']}  {row['folder'] or '-'}")
     return 0
+
+
+def _pick_project(studio: Studio, rows: list[dict], ref: str, missing: str) -> dict:
+    """The one project ``ref`` (an id or a name) means among ``rows``."""
+    found = [r for r in rows if r["id"] == ref.lower()]
+    found = found or [r for r in rows if r["name"].casefold() == ref.casefold()]
+    if not found:
+        raise CommandError(f"{studio.name} {missing} {ref!r} (tik studio projects)")
+    if len(found) > 1:
+        raise CommandError(
+            f"{studio.name} has {len(found)} projects named {ref!r}. Give the id of one:\n"
+            + "\n".join(f"  {r['id']}  {r['folder'] or '-'}" for r in found)
+        )
+    return found[0]
 
 
 def run_release(args: argparse.Namespace) -> int:
     from tik_manager5.commands.access import _studio as resolved_studio
 
     studio = resolved_studio(args.studio)
-    ref = args.project.strip()
-    rows = project_rows(studio)
-    found = [r for r in rows if r["id"] == ref.lower()]
-    found = found or [r for r in rows if r["name"].casefold() == ref.casefold()]
-    if not found:
-        raise CommandError(f"{studio.name} has no project {ref!r} (tik studio projects)")
-    if len(found) > 1:
-        raise CommandError(
-            f"{studio.name} has {len(found)} projects named {ref!r}. Give the id of one:\n"
-            + "\n".join(f"  {r['id']}  {r['folder'] or '-'}" for r in found)
-        )
-    name = found[0]["name"]
+    found = _pick_project(studio, project_rows(studio), args.project.strip(), "has no project")
+    name = found["name"]
     try:
-        studio.release(found[0]["id"])
+        studio.release(found["id"])
     except (TikError, ValueError) as exc:
         raise CommandError(str(exc)) from None
     print(f"Released {name} from {studio.name}.")
     print(release_effect(name, studio.name))
+    return 0
+
+
+def run_take_back(args: argparse.Namespace) -> int:
+    from tik_manager5.commands.access import _studio as resolved_studio
+
+    studio = resolved_studio(args.studio)
+    rows = project_rows(studio, released=True)
+    found = _pick_project(studio, rows, args.project.strip(), "has not released a project")
+    try:
+        take_back(studio, found["id"])
+    except (TikError, ValueError) as exc:
+        raise CommandError(str(exc)) from None
+    print(f"Took {found['name']} back. The roles and access mode of {studio.name} apply again.")
     return 0
 
 

@@ -1684,14 +1684,14 @@ Result: `{required, files: PluginFile[], approved: Approval[]}`
 
 ### `studio.projects`
 
-The projects the studio accepted and has not released, by name: {id, name, roots, folder, accepted_at} (name and folders as they were when it accepted them; folder: this OS's), and whether this person may release one (reason: why not). Reads only the studio folder.
+The projects the studio accepted and has not released, by name: {id, name, roots, folder, accepted_at} (name and folders as they were when it accepted them; folder: this OS's), those it released, and whether this person may release one or take it back (reason: why not). Reads only the studio folder.
 
 Params:
 
 - `folder` (string, optional, default `null`, may be null): A studio folder; null: the studio of the open project (handle), else the user's studio folder.
 - `handle` (string, optional, default `null`, may be null): An open project's handle.
 
-Result: `{projects: StudioProject[], can_release, reason}`
+Result: `{projects: StudioProject[], released: StudioProject[], can_release, reason}`
 
 ### `studio.release`
 
@@ -1727,6 +1727,18 @@ Params:
 - `handle` (string, optional, default `null`, may be null): An open project's handle.
 
 Result: `StudioStatus | null`
+
+### `studio.take_back`
+
+Take a released project back (needs manage_access): the studio's roles, grants and access mode apply to it again, with the grants it had. Nothing is written in the project. WrongKind (-32007) when another studio this machine knows accepted it since.
+
+Params:
+
+- `folder` (string, optional, default `null`, may be null): A studio folder; null: the studio of the open project (handle), else the user's studio folder.
+- `handle` (string, optional, default `null`, may be null): An open project's handle.
+- `project_id` (string, required): The project's id.
+
+Result: `studio.projects`
 
 ## subproject
 

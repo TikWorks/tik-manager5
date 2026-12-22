@@ -1656,9 +1656,9 @@ is not touched, and opening one of its projects lists it again. `WrongKind` (-32
 studio folder in use, `StudioNotFound` (-32022) for a studio not on the list.
 
 #### `studio.projects`
-`{folder?, handle?}` → `{projects: StudioProject[], can_release: boolean, reason: string}`. The
-projects the studio accepted and has not released, by name; `reason` says why this person may
-not release one. Only the studio folder is read.
+`{folder?, handle?}` → `{projects: StudioProject[], released: StudioProject[], can_release:
+boolean, reason: string}`. The projects the studio accepted, and those it released, by name;
+`reason` says why this person may not release one or take it back. Only the studio folder is read.
 
 ```ts
 StudioProject = {id: Id, name: string,     // the name when the studio accepted it
@@ -1671,6 +1671,12 @@ StudioProject = {id: Id, name: string,     // the name when the studio accepted 
 `{folder?, handle?, project_id}` → as `studio.projects`. A `released` annotation on the studio's
 `studio_project` record (needs `manage_access`): see schema.md, The studio lock, for what stops
 applying. Always as the login. `InvalidParams` for a project the studio does not have.
+
+#### `studio.take_back`
+`{folder?, handle?, project_id}` → as `studio.projects`. Undoes `studio.release` (needs
+`manage_access`): the studio's roles, grants and access mode apply again. The project is not
+written. `InvalidParams` for a project it has not released, `WrongKind` (-32007) when another
+studio this machine knows accepted it since.
 
 #### `studio.init`
 `{folder, name, use_as_default?}` → `StudioStatus`. Make `folder` (which must exist) a

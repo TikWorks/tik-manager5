@@ -698,7 +698,9 @@ find the studio still opens the project read-only. The release never writes the 
 it personal as well (`Engine.bind_studio(None)`) is a separate choice: with no studio to name
 its people, a login no longer matches the person id in the records it wrote before. Accepting
 the project again (`Engine.bind_studio(studio)`, needs `create_project`) restores the binding
-with the grants it had.
+with the grants it had, and so does undoing the release from the studio alone
+(`engine.studios.take_back`, needs `manage_access`): `released` becomes false, and the project
+is not written.
 
 The engine picks a studio per project (`Engine.studio()`): an explicit one; the known
 studio that accepted the project; the known studio the `studio` annotation names (found by

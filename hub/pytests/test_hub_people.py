@@ -395,7 +395,15 @@ def test_release_a_project_from_the_studio_page(qtbot, window, studio_world, log
     assert window.api.call("access.whoami")["mode"] == "open"
     qtbot.waitUntil(lambda: not window.background.busy(), timeout=5000)
     page = dialog.pages["studio/studio"]
-    assert page.projects.isHidden() and page.projects_heading.isHidden()  # none left
+    item = page.projects.topLevelItem(0)  # still listed, greyed out, to take it back
+    assert (item.text(0), item.text(1)) == ("Show", "Released")
+    (action,) = page.project_menu(item.data(0, 0x0100)).actions()
+    assert action.text() == "Take Back" and action.isEnabled()
+    action.trigger()
+    assert window.api.call("access.whoami")["mode"] == "guardrails"
+    qtbot.waitUntil(lambda: not window.background.busy(), timeout=5000)
+    item = dialog.pages["studio/studio"].projects.topLevelItem(0)
+    assert item.text(1) == studio_world["root"]
 
 
 def test_the_projects_are_read_when_the_page_is_shown(qtbot, window, studio_world, monkeypatch):

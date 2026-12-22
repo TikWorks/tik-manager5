@@ -174,6 +174,19 @@ def test_projects_and_release(tmp_path, capsys, monkeypatch):
     code, out, _ = _run(capsys, "studio", "show", "--project", tmp_path / "p0")
     assert "has not accepted the project" in out
 
+    # And it can be undone, by an admin.
+    code, _, err = _run(capsys, "studio", "take-back", "show")
+    assert code == 1 and "needs Admin" in err
+    login["login"] = "john"
+    code, out, _ = _run(capsys, "studio", "projects")
+    assert "Released (tik studio take-back):" in out and "Show" in out
+    code, _, err = _run(capsys, "studio", "take-back", "Nope")
+    assert code == 1 and "has not released a project 'Nope'" in err
+    code, out, _ = _run(capsys, "studio", "take-back", "show")
+    assert code == 0 and "Took Show back." in out
+    login["login"] = "jane"
+    assert _run(capsys, *make_shots[:3], "More", "--type", "shot")[0] == 1
+
 
 def test_forget(tmp_path, capsys):
     uids = {}

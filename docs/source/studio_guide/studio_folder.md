@@ -52,7 +52,11 @@ checked, open the project first and run `tik access mode guardrails --project FO
 then has its own access mode, and its roles come from the project alone.
 
 The project still names your studio. A computer that does not know the studio keeps opening it
-read-only. There is no command to take a released project back yet.
+read-only.
+
+A released project stays in the list, greyed out. Right-click it and choose **Take Back** to undo the
+release: the studio's roles and access mode apply again, with the roles people had on the project. If
+another studio has accepted it since, release it from that one first.
 
 ### Forget a studio
 
@@ -64,10 +68,11 @@ again. Your own studio folder cannot be forgotten: pick another one first.
 
     tik studio projects
     tik studio release The_Lighthouse
+    tik studio take-back The_Lighthouse
     tik studio known
     tik studio forget "Studio X"
 
-When two projects have the same name, `release` lists their ids. Give one of those instead.
+When two projects have the same name, `release` and `take-back` list their ids. Give one of those instead.
 :::
 
 ## What is in it
