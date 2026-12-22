@@ -16,7 +16,8 @@ it came from.
 
 - Publishing writes a backup, an archive of the whole project, and a **texture bundle** with every channel of
   every object, one file per UDIM.
-- Bringing in a mesh starts a project if none is open. If one is open, it is added as another object.
+- Bringing in a mesh starts a project if none is open, with the frame range from the
+  [metadata](../user_guide/metadata.md). If one is open, it is added as another object.
 - The Scene Inventory updates a mesh as a new **geometry version** of the same object, so your paint stays.
 - Published images go into the Image Manager.
 

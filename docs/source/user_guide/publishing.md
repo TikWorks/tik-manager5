@@ -35,7 +35,8 @@ Each row is a check. The **State** column tells you how it went:
 ### Extracts
 
 These are the files the publish writes. Untick one you do not want this time. Selecting an
-extract shows its settings on the right, where you can change them for this one publish.
+extract shows its settings on the right, where you can change them for this one publish. A value that cannot
+be used turns red and says why, and **Publish** waits until it is fixed.
 
 Which checks and extracts you see depends on the **category**. A model gets different ones from an
 animation. Your lead or TD [decides that](../studio_guide/categories.md).

@@ -24,6 +24,10 @@ Tik Manager in the ZPlugin menu of ZBrush
   work version first. Nothing you sculpted is left out.
 - ZBrush runs Python only when asked to. When the hub needs something from it, it presses **Hub Sync** (`Alt+K`)
   for you. It waits while you are sculpting or a ZBrush window is open.
+- Sending [local files](../user_guide/local_work.md) to the studio does not need ZBrush, so it does not interrupt
+  you.
+- Others see that you have a work open from when you open or save it with Tik Manager. ZBrush cannot keep that up
+  to date in between.
 - A published `.ztl` loads as a tool. An OBJ, FBX or GoZ becomes a tool of its own, and never replaces the one you
   have open.
 

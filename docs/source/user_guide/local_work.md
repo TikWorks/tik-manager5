@@ -33,7 +33,8 @@ You save exactly as before. The difference is a badge on each version:
 - **Publishing sends for you.** A publish is written on your disk first and appears for others only
   when all of it has arrived.
 - **Make Available Locally** copies a version from the studio to your disk before you travel.
-- **Free Local Space** removes copies the studio already has. It shows you the list first.
+- **Free Local Space** removes copies the studio already has. It shows you the list first. If you set a
+  **Cache limit** in the settings, it keeps the ones you used last, up to that size. You can enter another size there.
 
 :::{warning}
 A version that was never sent exists only on your disk. If the disk dies, the version dies with it. Send at
