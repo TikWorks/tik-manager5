@@ -319,11 +319,14 @@ def test_local_files_name_works_outside_the_shown_category(qtbot, local):
 
 def test_free_local_space_starts_at_the_artists_cache_limit(qtbot, local, monkeypatch):
     from tik_manager5_hub.views.local_files_dialog import LocalFilesDialog
+    from tik_manager5_hub.views.settings_dialog import SettingsDialog
 
     window = local["window"]
     limit = {"scope": "user", "section": "local_cache", "key": "cache_limit_gb", "value": 50}
-    window.api.call("settings.apply", changes=[limit])
-    window.load_local_overview()
+    monkeypatch.setattr(
+        SettingsDialog, "exec", lambda self: window.api.call("settings.apply", changes=[limit])
+    )
+    window.open_settings()
     window.settle()
     opened = []
     monkeypatch.setattr(LocalFilesDialog, "open", lambda self: opened.append(self))

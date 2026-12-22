@@ -183,6 +183,10 @@ def _apply_one(api: SidecarApi, p: dict[str, Any], scope, section, key, value) -
                 "there is no studio folder: pick one under General (studio_folder) first"
             )
         studio.set(section, key, value)  # StudioNotFound when the folder holds no studio
+    if scope != "project":
+        # These reach every open project, which would answer from its last read for a while.
+        for project in api.projects():
+            project.engine.local.forget_settings()
 
 
 @method(
