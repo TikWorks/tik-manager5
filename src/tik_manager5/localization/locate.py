@@ -14,10 +14,12 @@ import os
 import threading
 import time
 from collections.abc import Iterable, Mapping
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from tik_manager5.core import sqlite
 from tik_manager5.core.machine import same_host
 from tik_manager5.localization.area import LocalArea
 from tik_manager5.localization.db import LocalDB
@@ -79,6 +81,13 @@ def _exists(path: Path | None, folder: bool) -> bool:
         return False
 
 
+#: Why localization is off in a DCC such as Krita's AppImage for Linux.
+NO_SQLITE = (
+    "Localization is off in this application: its Python comes without SQLite, which keeps "
+    "track of local files. Every file is saved at the studio."
+)
+
+
 class Localizer:
     """Local work for one engine: the effective settings, this machine's area, the local
     files DB, and ``locate``. ``folder`` fixes the Local Cache Folder (tests, tools)."""
@@ -96,7 +105,9 @@ class Localizer:
 
     # Settings ---------------------------------------------------------------------
     def effective(self, *, fresh: bool = False) -> Effective:
-        """The localization in effect for this person in this project (cached briefly)."""
+        """The localization in effect for this person in this project (cached briefly).
+        Off where Python has no SQLite: nothing could keep track of what is still to be
+        sent, so every file goes straight to the studio."""
         with self._lock:
             now = time.monotonic()
             if fresh or self._effective is None or now - self._read_at > SETTINGS_MAX_AGE:
@@ -104,6 +115,17 @@ class Localizer:
                     settings = self.engine.settings()
                     project = self.project()
                     self._effective = effective(settings, project.id if project else None)
+                    if self._effective.enabled and not sqlite.AVAILABLE:
+                        self._effective = replace(
+                            self._effective,
+                            enabled=False,
+                            locked=True,
+                            cache_works=False,
+                            cache_publishes=False,
+                            publish_staging="direct",
+                            source="policy",
+                            reason=NO_SQLITE,
+                        )
                 except Exception:  # noqa: BLE001 - unreadable settings: localization off
                     self._effective = Effective(reason="The settings could not be read.")
                 self._read_at = now

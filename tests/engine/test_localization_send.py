@@ -63,6 +63,21 @@ def test_a_local_save_claims_centrally_and_writes_no_origin_folder(world):
     assert arda.new_work_version(work.id, FakeSceneHandler()).body["number"] == 2
 
 
+def test_without_sqlite_every_file_goes_to_the_studio(world, monkeypatch):
+    """Krita's AppImage for Linux: nothing there could keep track of an unsent file."""
+    arda, work = world["arda"], world["work"]
+    unsent = arda.new_work_version(work.id, FakeSceneHandler(content="v1"))
+    monkeypatch.setattr("tik_manager5.core.sqlite.AVAILABLE", False)
+    arda.local.forget_settings()
+    found = arda.local.effective()
+    assert not found.enabled and "SQLite" in found.reason
+    assert arda.local.publish_mode() == ("direct", None)
+    version = arda.new_work_version(work.id, FakeSceneHandler(content="v2"))
+    assert arda.ctx.abs_path(version.body["scene_path"]).read_text() == "v2"
+    assert arda.locate(version.id).where == "origin"
+    assert arda.locate(unsent.id).where == "local"  # still found on this machine
+
+
 def test_a_bad_folder_refuses_before_the_claim_and_the_save(world):
     bad = world["root"] / "inside-the-project"
     arda = world["make"](folder=bad)

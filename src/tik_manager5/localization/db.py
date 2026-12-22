@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import contextlib
 import os
-import sqlite3
 import threading
 import time
 from collections.abc import Iterator
@@ -29,6 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from tik_manager5.core import sqlite as sqlite3
 from tik_manager5.localization.area import STATE_DIR
 
 __all__ = ["DB_NAME", "FileRow", "LocalDB"]

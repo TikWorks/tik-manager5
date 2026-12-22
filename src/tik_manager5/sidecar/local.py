@@ -12,10 +12,10 @@ imported.
 from __future__ import annotations
 
 import logging
-import sqlite3
 import threading
 from typing import Any
 
+from tik_manager5.core import sqlite as sqlite3
 from tik_manager5.sidecar.api import HANDLE, Param, SidecarApi, _engine, method, record_dict
 from tik_manager5.sidecar.errors import InvalidParams
 
