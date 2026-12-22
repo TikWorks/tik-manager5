@@ -59,6 +59,19 @@ def module_file_text(module_dir: str, bridge_path: str, engine_path: Optional[st
     return "\n".join(line.replace("\\", "/") for line in lines) + "\n"
 
 
+def remove_written(path: str, marker: str) -> bool:
+    """Delete the file ``path`` if ``tik dcc install`` wrote it (its first line starts with
+    ``marker``); never a file of the same name someone else put there."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            ours = handle.readline().startswith(marker)
+    except OSError:
+        return False
+    if ours:
+        os.remove(path)
+    return ours
+
+
 def _engine_arg(engine_path: Optional[str]) -> Optional[str]:
     """``None`` means "the engine beside this bridge, if any"; ``""`` means no engine path."""
     if engine_path is None:

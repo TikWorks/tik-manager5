@@ -30,4 +30,4 @@ This list comes from the plugins Tik Manager ships. Which of them a publish runs
 
 ## What the installer writes
 
-`tik_manager5.py` in `Documents\Mari\Scripts` (`~/Mari/Scripts` on macOS and Linux).
+`tik_manager5_menu.py` in `Documents\Mari\Scripts` (`~/Mari/Scripts` on macOS and Linux).

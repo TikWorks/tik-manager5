@@ -275,7 +275,7 @@ def expected_files(system: str, host: Host) -> dict[str, list[Path]]:
             "houdini": [docs / "houdini20.5/packages/tik_bridge.json"],
             "nuke": [home / ".nuke/init.py", home / ".nuke/menu.py"],
             "blender": [
-                blender / "addons/tik_manager5.py",
+                blender / "addons/tik_manager5_menu.py",
                 blender / "startup/tik_manager5_enable.py",
             ],
         }
@@ -287,7 +287,7 @@ def expected_files(system: str, host: Host) -> dict[str, list[Path]]:
             "houdini": [prefs / "houdini/20.5/packages/tik_bridge.json"],
             "nuke": [home / ".nuke/init.py", home / ".nuke/menu.py"],
             "blender": [
-                blender / "addons/tik_manager5.py",
+                blender / "addons/tik_manager5_menu.py",
                 blender / "startup/tik_manager5_enable.py",
             ],
         }
@@ -297,7 +297,7 @@ def expected_files(system: str, host: Host) -> dict[str, list[Path]]:
         "houdini": [home / "houdini20.5/packages/tik_bridge.json"],
         "nuke": [home / ".nuke/init.py", home / ".nuke/menu.py"],
         "blender": [
-            blender / "addons/tik_manager5.py",
+            blender / "addons/tik_manager5_menu.py",
             blender / "startup/tik_manager5_enable.py",
         ],
     }
@@ -546,7 +546,7 @@ def test_bridge_setup_runs_without_a_dcc(tmp_path):
     addon = blender_setup.install_addon(str(tmp_path / "addons"), "/b", "")
     enabler = blender_setup.install_enabler(str(tmp_path / "startup"))
     assert "TIK_PATHS = ['/b']" in Path(addon).read_text()
-    assert "addon_utils.enable('tik_manager5', default_set=True)" in Path(enabler).read_text()
+    assert "addon_utils.enable('tik_manager5_menu', default_set=True)" in Path(enabler).read_text()
     removed = blender_setup.uninstall(str(tmp_path / "addons"), str(tmp_path / "startup"))
     assert removed == [addon, enabler]
 

@@ -24,4 +24,4 @@ This list comes from the plugins Tik Manager ships. Which of them a publish runs
 
 ## What the installer writes
 
-The `tik_manager5` plugin in `pykrita` (`%APPDATA%\krita`, `~/.local/share/krita`, `~/Library/Application Support/krita`), switched on in `kritarc`.
+The `tik_manager5_menu` plugin in `pykrita` (`%APPDATA%\krita`, `~/.local/share/krita`, `~/Library/Application Support/krita`), switched on in `kritarc`.

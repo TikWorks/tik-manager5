@@ -242,7 +242,7 @@ jobs:
           if (-not (Test-Path $lnk)) { throw "no Start menu shortcut at $lnk" }
           $docs = [Environment]::GetFolderPath('MyDocuments')
           if (-not (Test-Path "$docs\maya\modules\tik_bridge.mod")) { throw "Maya module not installed" }
-          if (-not (Test-Path "$env:APPDATA\Blender Foundation\Blender\4.2\scripts\addons\tik_manager5.py")) { throw "Blender add-on not installed" }
+          if (-not (Test-Path "$env:APPDATA\Blender Foundation\Blender\4.2\scripts\addons\tik_manager5_menu.py")) { throw "Blender add-on not installed" }
           "Installed to $home5; PATH, Start menu shortcut and DCC integrations are in place."
 
       - name: Smoke test the installed copy
@@ -279,7 +279,7 @@ jobs:
           if ($userPath -like "*$env:TIK_HOME\bin*") { throw "bin is still on the user PATH" }
           $docs = [Environment]::GetFolderPath('MyDocuments')
           if (Test-Path "$docs\maya\modules\tik_bridge.mod") { throw "Maya module left behind" }
-          if (Test-Path "$env:APPDATA\Blender Foundation\Blender\4.2\scripts\addons\tik_manager5.py") { throw "Blender add-on left behind" }
+          if (Test-Path "$env:APPDATA\Blender Foundation\Blender\4.2\scripts\addons\tik_manager5_menu.py") { throw "Blender add-on left behind" }
           "Uninstalled: files, PATH entry and DCC integrations removed." >> $env:GITHUB_STEP_SUMMARY
 
       - uses: actions/upload-artifact@v7
@@ -503,7 +503,7 @@ jobs:
           tar -xzf build/installers/*.tar.gz -C "$RUNNER_TEMP/download"
           "$RUNNER_TEMP"/download/tik-manager5-*/install.sh
           test -f "$HOME/maya/modules/tik_bridge.mod"
-          test -f "$HOME/.config/blender/4.2/scripts/addons/tik_manager5.py"
+          test -f "$HOME/.config/blender/4.2/scripts/addons/tik_manager5_menu.py"
           test -x "$HOME/.local/bin/tik"
           test -f "$HOME/.local/share/applications/tik-manager5-hub.desktop"
 
@@ -530,7 +530,7 @@ jobs:
           test ! -e "$HOME/.local/share/tik-manager5"
           test ! -e "$HOME/.local/bin/tik"
           test ! -e "$HOME/maya/modules/tik_bridge.mod"
-          test ! -e "$HOME/.config/blender/4.2/scripts/addons/tik_manager5.py"
+          test ! -e "$HOME/.config/blender/4.2/scripts/addons/tik_manager5_menu.py"
           echo "Uninstalled: files and DCC integrations removed." >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v7

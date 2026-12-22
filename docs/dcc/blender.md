@@ -33,4 +33,4 @@ This list comes from the plugins Tik Manager ships. Which of them a publish runs
 
 ## What the installer writes
 
-The `tik_manager5` add-on in each version's `scripts/addons`, plus `scripts/startup/tik_manager5_enable.py`, which enables it.
+The `tik_manager5_menu` add-on in each version's `scripts/addons`, plus `scripts/startup/tik_manager5_enable.py`, which enables it.
