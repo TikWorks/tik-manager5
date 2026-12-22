@@ -19,6 +19,10 @@ Every half minute the hub asks the sidecar to work the queue (auto-send latest, 
 what a closed DCC left), and once nobody has used the hub for ``send_when_idle_minutes`` it
 queues every unsent version of this person's.
 
+In ZBrush, which runs no Python while idle, files are moved by the hub's own engine
+(``HubApi.local``, TM5-182): no timer here asks the DCC anything. It is only asked to read
+the project again once something was sent.
+
 ``LocalWorkActions`` is a mixin of the main window, next to ``VersionActions``.
 """
 
@@ -154,6 +158,7 @@ class LocalWorkActions:
         self.send_all_button.hide()
         self.local_jobs: dict[str, Any] = {}
         self._queue_was_running = False
+        self._jobs_sent: set[int] = set()  # the jobs whose send the window already shows
         self._last_input = time.monotonic()
         self._input_watch = _InputWatch(self)
         app = QApplication.instance()
@@ -219,18 +224,37 @@ class LocalWorkActions:
         overview = getattr(self, "local_overview", None) or {}
         return bool((overview.get("effective") or {}).get("enabled"))
 
+    def _files_api(self: MainWindow) -> Any:
+        """What an action on this machine's files runs on: ``HubApi.local``, or with
+        localization off the window's own API, never a second engine."""
+        return self.api.local if self._local_enabled() else self.api
+
+    def reload_after_transfer(self: MainWindow) -> None:
+        """``reload`` once files were sent. Sent by the hub's own engine, their records are
+        news to the DCC's, which may answer from a read a moment old: it reads them first."""
+        api, epoch = self.api, self._local_epoch
+        if api.local is api:
+            self.reload()
+            return
+
+        def show(_result):
+            if epoch == self._local_epoch:
+                self.reload()
+
+        self._local_run(lambda: api.call("project.refresh"), show, lambda _exc: None)
+
     def show_local_files(self: MainWindow) -> None:
         from tik_manager5_hub.views.local_files_dialog import LocalFilesDialog
 
         labels = {n["id"]: str(n.get("label") or "") for n in self.works}
-        dialog = LocalFilesDialog(self.api, self.background, labels, parent=self)
-        dialog.finished.connect(lambda _r: self.reload())
+        dialog = LocalFilesDialog(self._files_api(), self.background, labels, parent=self)
+        dialog.finished.connect(lambda _r: self.reload_after_transfer())
         dialog.open()
 
     def make_available(self: MainWindow, ids: list[str], with_dependencies: bool = False) -> None:
         """Make Available Locally, off the UI thread; ``with_dependencies`` also copies
         every version they depend on (TM5-175)."""
-        api = self.api
+        api = self._files_api()
         self.set_status("Copying to this machine...")
 
         def fetch():
@@ -326,6 +350,7 @@ class LocalWorkActions:
         self._local_epoch += 1  # and so is a transfers poll
         self.local_overview, self.local_jobs = {}, {}
         self._queue_was_running = False
+        self._jobs_sent = set()
         self._hub_said_open_for = ""
         self._jobs_timer.stop()
         self.local_bar.hide()
@@ -634,7 +659,7 @@ class LocalWorkActions:
             return
         wait = int((self.local_overview.get("effective") or {}).get("send_when_idle_minutes") or 0)
         idle = bool(wait) and self.idle_minutes() >= wait
-        api = self.api
+        api = self.api.local  # a timer calls this: never through a DCC that must be woken
 
         def fetch():
             return api.call("local.run_queue", idle=idle)
@@ -651,7 +676,7 @@ class LocalWorkActions:
             self._jobs_timer.stop()
             return
         # Not _local_token: a newer overview must not drop this poll, only a reset may.
-        epoch, api = self._local_epoch, self.api
+        epoch, api = self._local_epoch, self.api.local
 
         def fetch():
             return api.call("local.jobs")
@@ -673,14 +698,21 @@ class LocalWorkActions:
             self._jobs_timer.start()
         if not running:
             self._jobs_timer.stop()
-        if self._queue_was_running and not running:
-            results = self.local_jobs.get("results") or []
+        results = self.local_jobs.get("results") or []
+        # A DCC that must be woken is, once, when something was sent (it cannot say so
+        # itself, as others do), and not each time a send is tried while the share is down.
+        wakes = self.api.wakes_dcc
+        sent = {r["job"] for r in results if r.get("ok")} if wakes else set()
+        news = sent - self._jobs_sent
+        if not running and (self._queue_was_running or news):
+            self._jobs_sent = sent
             failed = [r for r in results[-20:] if not r.get("ok") and r.get("state") == "failed"]
             if failed:
                 self.set_status(failed[-1]["message"], error=True)
             else:
                 self.set_status("Sending finished.")
-            self.reload()
+            if news or not wakes:
+                self.reload_after_transfer()
         self._queue_was_running = running
         if summary := self.local_jobs.get("summary"):
             self.local_overview = {**self.local_overview, "summary": summary}
@@ -733,7 +765,7 @@ class LocalWorkActions:
     def send_versions(self: MainWindow, record_ids: list[str] | None) -> None:
         """Send to Studio, off the UI thread. ``None``: Send All, through the transfer
         queue, with its progress in the status bar."""
-        api = self.api
+        api = self._files_api()
         if record_ids is None:
             mine = list(self.local_overview.get("mine_here") or [])
             if not mine:
@@ -768,7 +800,7 @@ class LocalWorkActions:
                 )
             else:
                 self.set_status("Nothing to send.")
-            self.reload()
+            self.reload_after_transfer()
 
         def failed(exc):
             self.send_all_button.setEnabled(True)

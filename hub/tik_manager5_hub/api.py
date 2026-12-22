@@ -48,6 +48,7 @@ class HubApi:
         #: Each request wakes the DCC (ZBrush, which runs no Python while idle): the hub
         #: then skips its periodic background reads, each of which would stall the DCC.
         self.wakes_dcc = False
+        self._own_engine: _OwnEngine | None = None
         self._lock = threading.Lock()
 
     # -- calls ---------------------------------------------------------------------------
@@ -63,6 +64,19 @@ class HubApi:
                 raise HubError("No project is open.", "NoProject")
             params["handle"] = self.handle
         return self._transport(method, params)
+
+    @property
+    def local(self) -> HubApi | _OwnEngine:
+        """Where local work's files are moved (the transfer queue, sends, pulls, hashing):
+        this API, or for a DCC that must be woken the same project in the hub's own
+        process (TM5-182). There a copy would stall while the DCC is idle, and each look at
+        its progress would stall the DCC. Cheap: that project opens on its first call."""
+        with self._lock:
+            if not self.wakes_dcc or self.project is None:
+                return self
+            if self._own_engine is None:
+                self._own_engine = _OwnEngine(self.project)
+            return self._own_engine
 
     # -- project -------------------------------------------------------------------------
 
@@ -90,6 +104,9 @@ class HubApi:
     def close_project(self) -> None:
         with self._lock:
             handle, self.handle, self.project = self.handle, None, None
+            own, self._own_engine = self._own_engine, None
+        if own is not None:
+            own.close()
         if handle is not None:
             try:
                 self.raw("project.close", handle=handle)
@@ -100,6 +117,53 @@ class HubApi:
         hello = self.raw("engine.hello")
         self.dcc = hello.get("dcc") if isinstance(hello, dict) else None
         return hello
+
+
+class _OwnEngine:
+    """The project a DCC has open, open in the hub's process too (see ``HubApi.local``).
+
+    It opens on the first ``call``, so call it off the UI thread; one that could not open is
+    tried again on the next call. Two processes on one project are the everyday hub beside
+    a DCC: the caches, the event log and the transfer queue are made for it.
+    """
+
+    def __init__(self, attached: dict[str, Any]):
+        self._root = str(attached.get("project_root", ""))
+        self._actor = attached.get("actor")
+        self._api: HubApi | None = None
+        self._closed = False
+        self._lock = threading.Lock()  # held while the project opens
+
+    def call(self, method: str, **params: Any) -> Any:
+        with self._lock:
+            if self._api is None and not self._closed:
+                self._api = self._open()
+            api = self._api
+        if self._closed or api is None:
+            self.close()  # close() may have come while the project was opening
+            raise HubError("The project was closed.", "NoProject")
+        return api.call(method, **params)
+
+    def _open(self) -> HubApi:
+        api = local_api()
+        actor = api.open_project(self._root).get("actor")
+        if self._actor and actor != self._actor:
+            # Never send in someone else's name (a DCC started with another TIK_USER).
+            api.close_project()
+            raise HubError(f"The hub works as {actor}, the DCC as {self._actor}.", "WrongPerson")
+        return api
+
+    def close(self) -> None:
+        """Close the project, without waiting: a ``call`` still opening it closes it."""
+        self._closed = True
+        if not self._lock.acquire(blocking=False):
+            return
+        try:
+            api, self._api = self._api, None
+        finally:
+            self._lock.release()
+        if api is not None:
+            api.close_project()
 
 
 def local_api(principal=None, cache_dir=None, read_max_age=None) -> HubApi:
