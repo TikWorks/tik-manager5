@@ -22,10 +22,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-__all__ = ["HubSettings", "MAX_RECENT", "default_path"]
+__all__ = ["HubSettings", "MAX_RECENT", "THUMBNAIL_SIZES", "default_path"]
 
 MAX_RECENT = 10
 THEMES = ("system", "dark", "light")
+#: How big the versions list shows its thumbnails (TM5-195): the name saved, its label and
+#: the frame's height in pixels. ``auto`` follows the density (Comfortable or Compact). Any
+#: bigger than ``large`` leaves the text beside it no room in a window of the usual width.
+THUMBNAIL_SIZES: dict[str, tuple[str, int | None]] = {
+    "auto": ("Automatic", None),
+    "small": ("Small", 40),
+    "medium": ("Medium", 64),
+    "large": ("Large", 96),
+}
 
 
 def _key(root: str) -> str:
@@ -122,6 +131,8 @@ class HubSettings:
     recent_projects: list[str] = field(default_factory=list)
     plugin_dirs: list[str] = field(default_factory=list)
     theme: str = "system"
+    #: How big the versions list shows its thumbnails: a ``THUMBNAIL_SIZES`` name.
+    thumbnails: str = "auto"
     #: Set Project: the folder it lists projects from, and the user's bookmarked projects.
     projects_root: str = ""
     bookmarks: list[str] = field(default_factory=list)
@@ -167,6 +178,7 @@ class HubSettings:
             "recent_projects",
             "plugin_dirs",
             "theme",
+            "thumbnails",
             "projects_root",
             "bookmarks",
             "bookmarks_set",
@@ -178,6 +190,7 @@ class HubSettings:
         recent = data.get("recent_projects")
         plugins = data.get("plugin_dirs")
         theme = data.get("theme")
+        thumbnails = data.get("thumbnails")
         bookmarks = data.get("bookmarks")
         selection = data.get("last_selection")
         ingestors = data.get("ingestors")
@@ -195,6 +208,9 @@ class HubSettings:
             if isinstance(plugins, list)
             else [],
             theme=theme if theme in THEMES else "system",
+            thumbnails=thumbnails
+            if isinstance(thumbnails, str) and thumbnails in THUMBNAIL_SIZES
+            else "auto",
             projects_root=str(data.get("projects_root") or ""),
             bookmarks=[str(p) for p in bookmarks if isinstance(p, str)]
             if isinstance(bookmarks, list)
@@ -223,6 +239,7 @@ class HubSettings:
             "recent_projects": self.recent_projects[:MAX_RECENT],
             "plugin_dirs": self.plugin_dirs,
             "theme": self.theme,
+            "thumbnails": self.thumbnails,
             "projects_root": self.projects_root,
             "bookmarks": self.bookmarks,
             "bookmarks_set": self.bookmarks_set,

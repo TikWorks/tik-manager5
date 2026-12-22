@@ -344,7 +344,8 @@ the built-in default.
   Play preview opens those videos, one per camera. `checks` (Scene Checks, project and
   studio) holds `fps`, `frame_range` and `dcc_version`, each `warn`, `block` or `off`: the
   pre-flight's policies (TM5-153, see Metadata). `categories` and `metadata` hold definitions, merged name by name across the scopes:
-  a category is `{type: "" | "asset" | "shot", archived}`, a metadata key `{type, default,
+  a category is `{type: "" | "asset" | "shot", archived, ticked?}` (`ticked: false` leaves it
+  unticked in New Task; without it, tasks of its type start with it), a metadata key `{type, default,
   enum}` (TM4's types) with optional form rules `min`, `max`, `decimals`, `placeholder` and
   `required` (TM5-165): a value outside them is refused, as a wrong type is. Fixed keys,
   plugin settings (`Setting(23, minimum=0, maximum=51, visible_if={"key": "format",

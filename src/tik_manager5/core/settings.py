@@ -56,6 +56,7 @@ __all__ = [
     "default_categories",
     "default_metadata_definitions",
     "category_names",
+    "ticked_categories",
 ]
 
 #: An annotation field ``setting.<section>.<key>`` holds one project or studio setting.
@@ -916,8 +917,9 @@ SECTIONS: dict[str, Section] = {
             "categories",
             "Categories",
             PROJECT_SCOPES,
-            "The categories New Task offers. A category's type says which tasks get it "
-            "ticked: asset tasks, shot tasks, or any. Archived ones are not offered.",
+            "The categories New Task offers. One ticked by default comes ticked in new tasks "
+            "of its type: asset tasks, shot tasks, or any. The others are there to tick by "
+            "hand. Archived ones are not offered.",
             definitions=True,
         ),
         Section(
@@ -1128,7 +1130,7 @@ def _check_category(name: str, value: Any) -> dict[str, Any]:
         raise InvalidSetting(str(exc)) from None
     if not isinstance(value, Mapping):
         raise InvalidSetting(f"category {name}: give {{type, archived}}")
-    known = {"type", "archived", "settings", *CATEGORY_PLUGIN_LISTS, *CATEGORY_TEXT}
+    known = {"type", "archived", "ticked", "settings", *CATEGORY_PLUGIN_LISTS, *CATEGORY_TEXT}
     unknown = sorted(set(value) - known)
     if unknown:
         raise InvalidSetting(f"category {name}: unknown fields {', '.join(unknown)}")
@@ -1138,7 +1140,12 @@ def _check_category(name: str, value: Any) -> dict[str, Any]:
     archived = value.get("archived", False)
     if not isinstance(archived, bool):
         raise InvalidSetting(f"category {name}: archived must be true or false")
+    ticked = value.get("ticked", True)
+    if not isinstance(ticked, bool):
+        raise InvalidSetting(f"category {name}: ticked must be true or false")
     out: dict[str, Any] = {"type": kind, "archived": archived}
+    if not ticked:  # ticked is the default, so only "not" is written (TM5-194)
+        out["ticked"] = False
     for field_name in CATEGORY_PLUGIN_LISTS:
         if field_name not in value:
             continue
@@ -1335,3 +1342,9 @@ def category_names(categories: Mapping[str, Any], *, kind: str | None = None) ->
         and not value.get("archived")
         and (kind is None or value.get("type", "") in ("", kind))
     ]
+
+
+def ticked_categories(categories: Mapping[str, Any], kind: str) -> list[str]:
+    """The categories a new ``kind`` (asset or shot) task starts with: the live ones of that
+    type or of any, less those the studio or the project does not tick by default (TM5-194)."""
+    return [n for n in category_names(categories, kind=kind) if categories[n].get("ticked", True)]

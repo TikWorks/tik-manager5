@@ -60,6 +60,8 @@ __all__ = ["WorksPanel", "ITEM_ROLE", "work_list"]
 
 ITEM_ROLE = Qt.ItemDataRole.UserRole + 2
 THUMB_W, THUMB_H = 112, 64
+#: Its height in the compact density.
+COMPACT_THUMB_H = 40
 
 
 def _rounded(painter: QPainter, rect: QRect, radius: float, color: QColor) -> None:
@@ -232,9 +234,10 @@ class _WorkDelegate(_RowDelegate):
 class _VersionDelegate(_RowDelegate):
     #: The thumbnail frame's width: thumb_h times the project's display ratio (TM5-165).
     thumb_w = THUMB_W
-    #: The thumbnail frame's height: smaller in the compact density.
+    #: The thumbnail frame's height: smaller in the compact density, or as the person set it
+    #: (Settings > General, TM5-195).
     thumb_h = THUMB_H
-    #: Compact density: a small thumbnail, the date beside the number, the notes under.
+    #: A short row (compact, or small thumbnails): the date beside the number, the notes under.
     compact = False
     #: The animated thumbnail under the mouse, playing: (its path, the movie).
     playing: tuple[str, QMovie] | None = None
@@ -444,6 +447,8 @@ class WorksPanel(QFrame):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        #: The versions' thumbnail height the person set; None follows the density (TM5-195).
+        self._thumb_height: int | None = None
         set_role(self, "panel")
         self.setAcceptDrops(True)
         layout = QVBoxLayout(self)
@@ -689,21 +694,37 @@ class WorksPanel(QFrame):
             return
         height = delegate.thumb_h
         default = round(THUMB_W * height / THUMB_H)
-        width = default if not ratio else max(height, min(round(height * ratio), 160))
+        # At most 2.5 times as wide as high, so a very wide ratio leaves room for the text.
+        width = default if not ratio else max(height, min(round(height * ratio), height * 5 // 2))
         if delegate.thumb_w != width:
             delegate.thumb_w = width
             self.versions.viewport().update()
 
     def set_compact(self, compact: bool) -> None:
         """The compact density: tighter margins, shorter work rows, small thumbnails."""
-        works, versions = self.works.itemDelegate(), self.versions.itemDelegate()
-        works.compact = versions.compact = compact
-        versions.thumb_h = 40 if compact else THUMB_H
+        self.works.itemDelegate().compact = compact
         self.layout().setContentsMargins(*((8, 6, 8, 6) if compact else (16, 14, 16, 12)))
+        self.works.doItemsLayout()  # the rows' heights changed
+        self.works.viewport().update()
+        self._size_versions()
+
+    def set_thumbnail_height(self, height: int | None) -> None:
+        """How high the versions list shows its thumbnails (Settings > General, TM5-195);
+        None follows the density."""
+        if height != self._thumb_height:
+            self._thumb_height = height
+            self._size_versions()
+
+    def _size_versions(self) -> None:
+        """Lay the versions out for the density and the thumbnail height."""
+        compact = self.works.itemDelegate().compact
+        versions = self.versions.itemDelegate()
+        versions.thumb_h = self._thumb_height or (COMPACT_THUMB_H if compact else THUMB_H)
+        # Three lines of text need the usual height; a shorter row takes the compact two.
+        versions.compact = compact or versions.thumb_h < THUMB_H
         self.set_display_ratio(getattr(self, "_ratio", None))
-        for view in (self.works, self.versions):
-            view.doItemsLayout()  # the rows' heights changed
-            view.viewport().update()
+        self.versions.doItemsLayout()
+        self.versions.viewport().update()
 
     def set_context(self, me: str, dcc: str | None, assignments: bool = True) -> None:
         """Who "Mine" and "Assigned to me" mean (the person's id), and the DCC "This DCC"

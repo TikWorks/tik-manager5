@@ -64,7 +64,7 @@ from tik_manager5_hub.dccs import (
     split_executable_key,
     version_in_path,
 )
-from tik_manager5_hub.settings import THEMES, HubSettings
+from tik_manager5_hub.settings import THEMES, THUMBNAIL_SIZES, HubSettings
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.category_publish import (
     CategoryPublishDialog,
@@ -608,7 +608,7 @@ class _DefinitionsPage(_Page):
         self.categories = self.section == "categories"
         self.launch = self.section == "launch"
         columns = (
-            ["Name", "Type", "Archived", "Publish", "From", ""]
+            ["Name", "Type", "Ticked by default", "Archived", "Publish", "From", ""]
             if self.categories
             else ["Profile", "DCC", "Version", "Environment", "From", ""]
             if self.launch
@@ -706,18 +706,25 @@ class _DefinitionsPage(_Page):
             for text, data in (("Any task", ""), ("Asset tasks", "asset"), ("Shot tasks", "shot")):
                 kind.addItem(text, data)
             kind.setCurrentIndex(max(kind.findData(value.get("type", "")), 0))
+            ticked = QCheckBox()
+            ticked.setChecked(bool(value.get("ticked", True)))
+            ticked.setToolTip("New Task starts with this category ticked, in tasks of its type.")
             archived = QCheckBox()
             archived.setChecked(bool(value.get("archived")))
+            ticked.setHidden(archived.isChecked())  # New Task does not offer it at all
+            archived.toggled.connect(ticked.setHidden)
+            ticked.toggled.connect(lambda _on, k=key: self._edited(k))
             kind.currentIndexChanged.connect(lambda _i, k=key: self._edited(k))
             archived.toggled.connect(lambda _on, k=key: self._edited(k))
             self.table.setCellWidget(row, 1, kind)
-            self.table.setCellWidget(row, 2, _centered(archived))
+            self.table.setCellWidget(row, 2, _centered(ticked))
+            self.table.setCellWidget(row, 3, _centered(archived))
             publish = QPushButton(summary(value))
             set_role(publish, "small")
             publish.setToolTip("The validations and extracts a publish of this category runs.")
             publish.clicked.connect(lambda _=False, k=key: self.edit_publish(k))
-            self.table.setCellWidget(row, 3, publish)
-            widgets: list[QWidget] = [kind, archived]
+            self.table.setCellWidget(row, 4, publish)
+            widgets: list[QWidget] = [kind, ticked, archived]
         elif self.launch:
             dcc = QComboBox()
             for dcc_id in KNOWN_DCCS:
@@ -807,7 +814,7 @@ class _DefinitionsPage(_Page):
     def publish_edited(self, key: str, value: dict[str, Any]) -> None:
         row = self._row_of(key)
         self.table.item(row, 0).setData(Qt.ItemDataRole.UserRole + 1, dict(value))
-        self.table.cellWidget(row, 3).setText(summary(value))
+        self.table.cellWidget(row, 4).setText(summary(value))
         self._edited(key)
 
     def _row_of(self, key: str) -> int:
@@ -820,9 +827,13 @@ class _DefinitionsPage(_Page):
         row = self._row_of(key)
         widgets = self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)
         if self.categories:
-            kind, archived = widgets
-            kept = self.table.item(row, 0).data(Qt.ItemDataRole.UserRole + 1) or {}
-            return dict(kept, type=kind.currentData(), archived=archived.isChecked())
+            kind, ticked, archived = widgets
+            kept = dict(self.table.item(row, 0).data(Qt.ItemDataRole.UserRole + 1) or {})
+            kept.update(type=kind.currentData(), archived=archived.isChecked())
+            kept.pop("ticked", None)
+            if not ticked.isChecked():  # as stored: ticked is what leaving it out means
+                kept["ticked"] = False
+            return kept
         if self.launch:
             from tik_manager5.core import settings as st
 
@@ -1062,19 +1073,35 @@ class _GeneralPage(_KeysPage):
         )
         self.projects_root.set_value(dialog.hub.projects_root)
         self.projects_root.changed.connect(dialog.hub_changed)
+        # How big the versions list shows its thumbnails (TM5-195): this person's taste. The
+        # size they are saved at is the project's and the studio's (Preview).
+        self.thumbnails = QComboBox()
+        for name, (label, _height) in THUMBNAIL_SIZES.items():
+            self.thumbnails.addItem(label, name)
+        self.thumbnails.setCurrentIndex(max(self.thumbnails.findData(dialog.hub.thumbnails), 0))
+        self.thumbnails.currentIndexChanged.connect(lambda _i: dialog.hub_changed())
         grid.addWidget(QLabel("Theme"), 0, 0)
         grid.addWidget(self.theme, 0, 1)
-        grid.addWidget(QLabel("Projects root"), 1, 0)
-        grid.addWidget(self.projects_root, 1, 1)
+        grid.addWidget(QLabel("Thumbnail size"), 1, 0)
+        grid.addWidget(self.thumbnails, 1, 1)
+        thumbnails_hint = QLabel(
+            "How big the versions list shows them. The size they are saved at is Thumbnail "
+            "resolution, in the project's or the studio's Preview settings."
+        )
+        thumbnails_hint.setWordWrap(True)
+        set_role(thumbnails_hint, "muted")
+        grid.addWidget(thumbnails_hint, 2, 1)
+        grid.addWidget(QLabel("Projects root"), 3, 0)
+        grid.addWidget(self.projects_root, 3, 1)
         hint = QLabel("Set Project lists the projects in this folder.")
         set_role(hint, "muted")
-        grid.addWidget(hint, 2, 1)
+        grid.addWidget(hint, 4, 1)
         self.plugin_dirs = QPlainTextEdit("\n".join(dialog.hub.plugin_dirs))
         self.plugin_dirs.setPlaceholderText("One folder per line")
         self.plugin_dirs.setFixedHeight(76)
         self.plugin_dirs.textChanged.connect(dialog.hub_changed)
-        grid.addWidget(QLabel("Plugin folders"), 3, 0, Qt.AlignmentFlag.AlignTop)
-        grid.addWidget(self.plugin_dirs, 3, 1)
+        grid.addWidget(QLabel("Plugin folders"), 5, 0, Qt.AlignmentFlag.AlignTop)
+        grid.addWidget(self.plugin_dirs, 5, 1)
         plugins_hint = QLabel(
             "Validators, extracts and ingests a DCC started from the hub loads, after the "
             "studio's (<studio folder>/plugins), the project's (.tik/plugins) and your own. "
@@ -1082,21 +1109,28 @@ class _GeneralPage(_KeysPage):
         )
         plugins_hint.setWordWrap(True)
         set_role(plugins_hint, "muted")
-        grid.addWidget(plugins_hint, 4, 1)
+        grid.addWidget(plugins_hint, 6, 1)
         self.layout_.insertWidget(self.layout_.count() - 2, grid_holder)
-        labels = [grid.itemAtPosition(row, 0).widget() for row in (0, 1, 3)]
+        labels = [grid.itemAtPosition(row, 0).widget() for row in (0, 1, 3, 5)]
         self.add_search_row("hub_theme", "Theme light dark colours colors", labels[0], self.theme)
+        self.add_search_row(
+            "hub_thumbnails",
+            f"Thumbnail size {thumbnails_hint.text()}",
+            labels[1],
+            self.thumbnails,
+            thumbnails_hint,
+        )
         self.add_search_row(
             "hub_projects_root",
             f"Projects root {hint.text()}",
-            labels[1],
+            labels[2],
             self.projects_root,
             hint,
         )
         self.add_search_row(
             "hub_plugin_dirs",
             f"Plugin folders {plugins_hint.text()}",
-            labels[2],
+            labels[3],
             self.plugin_dirs,
             plugins_hint,
         )
@@ -1362,6 +1396,7 @@ class SettingsDialog(QDialog):
         general = self.pages.get("user/general")
         if isinstance(general, _GeneralPage):
             draft["theme"] = general.theme.currentData()
+            draft["thumbnails"] = general.thumbnails.currentData()
             draft["projects_root"] = general.projects_root.value()
             draft["plugin_dirs"] = general.plugin_dirs_value()
         return draft
@@ -1371,6 +1406,9 @@ class SettingsDialog(QDialog):
         general = self.pages.get("user/general")
         if isinstance(general, _GeneralPage) and "theme" in draft:
             general.theme.setCurrentIndex(max(general.theme.findData(draft["theme"]), 0))
+            general.thumbnails.setCurrentIndex(
+                max(general.thumbnails.findData(draft["thumbnails"]), 0)
+            )
             general.projects_root.set_value(draft["projects_root"])
             general.plugin_dirs.setPlainText("\n".join(draft["plugin_dirs"]))
         self.dcc_page.table.setRowCount(0)
@@ -1662,6 +1700,7 @@ class SettingsDialog(QDialog):
             general = self.pages.get("user/general")
             if isinstance(general, _GeneralPage):
                 self.hub.theme = general.theme.currentData()
+                self.hub.thumbnails = general.thumbnails.currentData()
                 self.hub.projects_root = general.projects_root.value()
                 self.hub.plugin_dirs = general.plugin_dirs_value()
             self.hub.dcc_executables = self.dcc_page.executables()

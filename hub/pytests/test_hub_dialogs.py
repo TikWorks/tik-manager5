@@ -238,6 +238,8 @@ def test_new_task_ticks_the_shot_categories_for_a_capitalised_shot_type():
         "Comp": {"type": "shot"},
     }
     assert _presets("shot", mixed) == (["Edit", "Comp", "Groom"], ["Edit", "Comp"])
+    mixed["Comp"]["ticked"] = False  # TM5-194: still among the shot ones, not ticked
+    assert _presets("shot", mixed) == (["Edit", "Comp", "Groom"], ["Edit"])
 
 
 def test_a_long_folder_wraps_at_folders_and_copies_clean(qtbot):

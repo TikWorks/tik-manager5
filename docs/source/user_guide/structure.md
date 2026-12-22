@@ -29,7 +29,8 @@ Right-click the place it belongs in, or use the **+** above the tree.
 
 - **New subproject...** makes a folder. Its **type** (asset, shot, sequence, episode or global)
   decides the icon and which categories its tasks start with.
-- **New task...** makes something to work on. The usual categories are ticked for you.
+- **New task...** makes something to work on. The usual categories are ticked for you;
+  your studio [decides which](../studio_guide/categories.md#categories-in-new-tasks).
 - **New category...** on a task adds one later.
 
 ```{image} /images/hub/new-subproject.webp

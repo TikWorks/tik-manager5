@@ -29,7 +29,18 @@ only in Maya.
    will do in each application.
 4. Select one to change its settings for this category.
 
-You can also add categories of your own here. Everyone who creates a task is offered them.
+## Categories in new tasks
+
+The same page decides what the **New Task** window offers.
+
+- **Type** says which tasks a category is for: assets, shots, or any task.
+- **Ticked by default** says whether it comes ticked in those tasks. Untick the ones you rarely need. People can
+  still tick them by hand.
+- **Archived** takes a category out of the window. Tasks that already have it keep it.
+
+You can add categories of your own at the bottom. Everyone who creates a task is offered them.
+
+This only changes how a new task starts. Tasks you already have stay as they are.
 
 ## Which setting wins
 

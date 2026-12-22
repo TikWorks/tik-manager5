@@ -8,6 +8,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QCheckBox, QComboBox, QLabel
 
 from tik_manager5.engine.settings import UserSettings
+from tik_manager5_hub.settings import HubSettings
 from tik_manager5_hub.views.settings_dialog import SettingsDialog
 
 
@@ -144,7 +145,7 @@ def test_studio_folder_brings_studio_pages_and_categories(qtbot, opened, tmp_pat
     kind.setCurrentIndex(kind.findData("asset"))
     project_categories = dialog.pages["project/categories"]
     row = project_categories._row_of("Temp")
-    project_categories.table.cellWidget(row, 2).findChild(QCheckBox).setChecked(True)
+    project_categories.table.cellWidget(row, 3).findChild(QCheckBox).setChecked(True)
     assert len(dialog.pending) == 2
     assert dialog.apply()
     groom = _item(opened, "categories", "Groom")
@@ -163,6 +164,66 @@ def test_studio_folder_brings_studio_pages_and_categories(qtbot, opened, tmp_pat
     task = next(n for n in opened.nodes if n["kind"] == "task" and n["label"] == "fur")
     made = {n["label"] for n in opened.nodes if n["parent_id"] == task["id"]}
     assert made == {"Model", "Assembly", "LookDev", "Rig", "Groom"}
+
+
+def test_settings_say_which_categories_new_task_ticks(qtbot, opened, dialogs):
+    """TM5-194: a category unticked in Settings is offered by New Task, unticked."""
+    dialog = _dialog(qtbot, opened, "project/categories")
+
+    def box(name, column):
+        page = dialog.pages["project/categories"]  # Apply builds the pages again
+        return page.table.cellWidget(page._row_of(name), column).findChild(QCheckBox)
+
+    assert box("Assembly", 2).isChecked()  # as TM4: every category of the type
+    box("Assembly", 2).setChecked(False)
+    assert [key for _scope, _section, key in dialog.pending] == ["Assembly"]
+    box("Temp", 3).setChecked(True)
+    assert box("Temp", 2).isHidden()  # archived: New Task does not offer it
+    assert dialog.apply()
+    stored = _item(opened, "categories", "Assembly")["value"]
+    assert stored["ticked"] is False and stored["extracts"] == ["source"]  # the rest is kept
+    assert not box("Assembly", 2).isChecked()
+
+    assets = next(n for n in opened.nodes if n["kind"] == "subproject" and n["label"] == "Assets")
+    dialogs.answers = [{"name": "fur"}]
+    opened.new_task(assets)
+    opened.settle()
+    task = next(n for n in opened.nodes if n["kind"] == "task" and n["label"] == "fur")
+    made = {n["label"] for n in opened.nodes if n["parent_id"] == task["id"]}
+    assert made == {"Model", "LookDev", "Rig"}
+
+    # Ticked again: stored as before the setting existed.
+    box("Assembly", 2).setChecked(True)
+    assert dialog.apply()
+    assert "ticked" not in _item(opened, "categories", "Assembly")["value"]
+
+
+def test_thumbnail_size_is_set_in_settings_and_kept(qtbot, opened):
+    """TM5-195: the versions list's thumbnails, sized by the person."""
+    delegate = opened.works_panel.versions.itemDelegate()
+    assert (delegate.thumb_w, delegate.thumb_h) == (114, 64)  # 16:9
+    dialog = _dialog(qtbot, opened, "user/general")
+    dialog.on_hub_applied = opened.show_thumbnail_size
+    combo = dialog.pages["user/general"].thumbnails
+    assert combo.currentText() == "Automatic"
+
+    def pick(name):
+        combo.setCurrentIndex(combo.findData(name))
+        assert dialog.apply()
+
+    pick("large")
+    assert (delegate.thumb_w, delegate.thumb_h) == (171, 96) and not delegate.compact
+    opened.set_density("compact", save=False)
+    assert delegate.thumb_h == 96  # the person's size, whatever the density
+    opened.set_density("comfortable", save=False)
+    pick("small")
+    assert delegate.thumb_h == 40 and delegate.compact  # two lines of text fit beside it
+    assert not opened.works_panel.works.itemDelegate().compact
+    assert HubSettings.load(opened.settings.path).thumbnails == "small"
+    pick("auto")
+    assert delegate.thumb_h == 64 and not delegate.compact
+    opened.set_density("compact", save=False)
+    assert delegate.thumb_h == 40
 
 
 def test_metadata_definitions_type_values(qtbot, opened):
@@ -319,7 +380,7 @@ def test_a_categorys_publish_is_edited_here(qtbot, opened):
     dialog = _dialog(qtbot, opened, "project/categories")
     page = dialog.pages["project/categories"]
     row = page._row_of("Rig")
-    assert page.table.cellWidget(row, 3).text() == "2 validations · 3 extracts"
+    assert page.table.cellWidget(row, 4).text() == "2 validations · 3 extracts"
     editor = page.edit_publish("Rig", exec_dialog=False)
     qtbot.addWidget(editor)
     assert editor.validations.names() == ["forbidden_nodes", "turtle"]
