@@ -341,7 +341,12 @@ class PluginRegistry:
 
     def _error(self, origin: str, source: str, exc: BaseException) -> None:
         tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
-        self.errors.append(PluginLoadError(origin, source, f"{type(exc).__name__}: {exc}", tb))
+        message = f"{type(exc).__name__}: {exc}"
+        if isinstance(exc, ImportError):
+            from tik_manager5.plugins import tm4_adapter
+
+            message = tm4_adapter.explain_import_error(exc) or message
+        self.errors.append(PluginLoadError(origin, source, message, tb))
 
 
 def _check_declaration(plugin: Any) -> None:

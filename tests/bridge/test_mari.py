@@ -338,6 +338,16 @@ def test_ingestors(registry, mari, tmp_path):
     assert [pv for pv, _n, _i in MariHandler().iter_input_stamps()] == ["pv-mesh", "pv-image"]
 
 
+@pytest.mark.parametrize("where", ["metadata", "source_metadata"])
+def test_a_new_project_gets_the_metadatas_frame_range(registry, mari, tmp_path, where):
+    path = tmp_path / "body.usd"
+    path.write_text("data")
+    plugin = registry.get("ingestor", "mesh", "mari").plugin()
+    context = PluginContext(dcc=MariHandler(), **{where: {"start_frame": 1001, "end_frame": 1050}})
+    run_ingest(plugin, IngestRequest("pv-1", 2, "usd", path, "import"), context)
+    assert mari.current.created_meta == {"StartFrame": 1001, "EndFrame": 1050}
+
+
 # -- the menu and the installer ------------------------------------------------------------------
 
 

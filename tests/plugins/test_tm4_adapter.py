@@ -195,6 +195,7 @@ def test_tm4_ingestor_failure_raises_plugin_failure(registry, tm4_compat, tmp_pa
 
 
 def test_compat_modules_step_aside_for_real_tik_manager4(monkeypatch):
+    tm4_adapter.remove_compat_modules()  # what another test's plugins left in this process
     real = type(sys)("tik_manager4")
     monkeypatch.setitem(sys.modules, "tik_manager4", real)
     assert tm4_adapter.install_compat_modules() == []

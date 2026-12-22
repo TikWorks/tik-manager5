@@ -58,7 +58,7 @@ build. `make docs` builds it here, the same way as Read the Docs (`.readthedocs.
 | Path | What it is | License |
 |---|---|---|
 | `src/tik_manager5/` | The engine: records, the file store, save and publish rules. Python 3.9+, no dependencies, never imports Qt. | LGPL-3.0-or-later |
-| `bridge/tik_bridge/` | The small panel inside each DCC. Python 3.9 syntax. | LGPL-3.0-or-later |
+| `bridge/tik_bridge/` | What runs inside each DCC: its menu, its scene handler and the sidecar the hub attaches to. Python 3.9 syntax. | LGPL-3.0-or-later |
 | `hub/` | The desktop hub (PySide6, Python 3.11+): build and edit the structure (create, rename, delete and restore subprojects, tasks and categories), browse their works, work versions and publish versions, open them in the right DCC, see who has what open. Runs the engine in its own process, or drives a DCC through that DCC's sidecar. | LGPL-3.0-or-later |
 | `relay/` | The relay: hands out version numbers from one place for sync-folder teams (decision 0004). | LGPL-3.0-or-later |
 | `gateway/` | The gateway: serves a project to external seats (freelancers), every request authorized and audited, their publishes into the studio's inbox (decision 0007). | LGPL-3.0-or-later |

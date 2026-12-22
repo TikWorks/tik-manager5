@@ -22,6 +22,8 @@ import importlib
 from pathlib import Path
 from typing import List
 
+from tik_bridge import tm4_helpers
+
 __all__ = ["BUILTIN_FOLDER", "DCC_MODULES", "builtin_folders"]
 
 #: This folder.
@@ -62,7 +64,10 @@ def shipped_for(folder: str, name: str) -> List[str]:
 
 
 def builtin_folders(dcc: str) -> List:
-    """``[PluginFolder("builtin", ...)]`` when ``dcc`` ships plugins and runs here, else []."""
+    """``[PluginFolder("builtin", ...)]`` when ``dcc`` ships plugins and runs here, else [].
+
+    Every plugin load inside a DCC starts here, so this is also where the studio's Tik
+    Manager 4 plugins are given TM4's helpers for this DCC (``tik_bridge.tm4_helpers``)."""
     from tik_manager5.plugins.folders import PluginFolder
 
     module = DCC_MODULES.get(str(dcc or "").lower())
@@ -72,4 +77,5 @@ def builtin_folders(dcc: str) -> List:
         importlib.import_module(module)
     except ImportError:
         return []
+    tm4_helpers.provide(dcc)
     return [PluginFolder("builtin", BUILTIN_FOLDER)]

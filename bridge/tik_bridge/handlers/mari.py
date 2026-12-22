@@ -393,11 +393,19 @@ class MariHandler(DccHandler):
         name = os.path.splitext(os.path.basename(mesh_path))[0]
         mari.projects.create(name, os.fspath(mesh_path), channels, [], meta)
 
-    def ingest(self, abs_path: str, publish_version_id: str, number: int, mode: str = "import"):
+    def ingest(
+        self,
+        abs_path: str,
+        publish_version_id: str,
+        number: int,
+        mode: str = "import",
+        frames: Optional[Mapping[str, Any]] = None,
+    ):
         """Bring a published mesh or image in and stamp it.
 
         A mesh starts a project when none is open and is added to the open project
-        otherwise. An image goes into the Image Manager.
+        otherwise. An image goes into the Image Manager. ``frames`` is a new project's
+        ``{"start_frame", "end_frame"}`` (TM4 took them from the metadata).
         """
         if mode not in ("reference", "import"):
             raise ValueError("mode must be 'reference' or 'import', not %r" % mode)
@@ -406,7 +414,7 @@ class MariHandler(DccHandler):
         ext = os.path.splitext(path)[1].lower()
         if ext in MESH_EXTENSIONS:
             if self.project() is None:
-                self.create_project(path)
+                self.create_project(path, frames)
                 geo = self.geos()[0]
             else:
                 loaded = list(mari.geo.load(path) or [])

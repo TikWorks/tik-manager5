@@ -202,7 +202,7 @@ class Engine:
         #: returns a line for the artist or None. Production trackers post here
         #: (``tik_manager5.trackers.push.after_publish``). A hook never fails a publish.
         self.publish_hooks: list[PublishHook] = default_publish_hooks()
-        #: What the hooks said about the last publish (the DCC panel shows it).
+        #: What the hooks said about the last publish (the publish's result shows it).
         self.publish_messages: list[str] = []
         #: The artist's choices for the hooks of the publish being made, set by whoever
         #: publishes and cleared after it (``{"tracker": {"kitsu": "WIP"}}``: the status to

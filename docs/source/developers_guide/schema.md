@@ -480,9 +480,8 @@ number; only its file may live on one machine.
 - Settings: `localization` (project and studio) is the policy: `policy` (`off`,
   `optional`, `default_on`, `required`), `cache_works`, `cache_publishes`,
   `publish_staging` (`local_then_send`, `direct`), `send_source_on_publish`,
-  `auto_send_latest`, `send_on_close`, `send_when_idle_minutes`, `max_unsent_days`,
-  `keep_local_after_send`. `local_cache` (the
-  user's own file) is the artist's choice: `enabled`, `cache_folder`, `cache_works`,
+  `auto_send_latest`, `send_on_close`, `send_when_idle_minutes`, `max_unsent_days`.
+  `local_cache` (the user's own file) is the artist's choice: `enabled`, `cache_folder`, `cache_works`,
   `cache_publishes`, `projects` (`{project id: bool}`), `pull_on_open`,
   `cache_limit_gb`. The effective value is the artist's choice clamped by the policy.
 
@@ -691,6 +690,18 @@ for one process and is never saved.
   known studio that lists the project binds it whatever the project's own annotation says,
   and a `released` annotation (true) on it unbinds the project.
 
+After a release the project's own `studio` annotation still names the studio, so the project is
+bound but unconfirmed. The studio's roles, grants and access mode no longer apply: the
+project's own `access.mode` (open unless it sets one), roles and grants do, and its creator owns
+it. The studio's other settings, templates and people still resolve, and a machine that cannot
+find the studio still opens the project read-only. The release never writes the project. Making
+it personal as well (`Engine.bind_studio(None)`) is a separate choice: with no studio to name
+its people, a login no longer matches the person id in the records it wrote before. Accepting
+the project again (`Engine.bind_studio(studio)`, needs `create_project`) restores the binding
+with the grants it had, and so does undoing the release from the studio alone
+(`engine.studios.take_back`, needs `manage_access`): `released` becomes false, and the project
+is not written.
+
 The engine picks a studio per project (`Engine.studio()`): an explicit one; the known
 studio that accepted the project; the known studio the `studio` annotation names (found by
 uid, then through its roots); `TIK_STUDIO` (refused when its uid differs from the binding);
@@ -873,11 +884,14 @@ recorded). An abandoned number is never reused.
 
 ## Presence
 
-"Who has this open." Opening a work (the panel's open, New Work, New Version)
-writes a note; the panel heartbeats it every 60 s and clears it on close. The
-hub and panel show "Adam has had this open since 10:02". Presence is advisory:
-it never blocks a save, an open or a publish, and a presence failure never
-fails an action.
+"Who has this open." Opening a work (Load, Save New Work, New Version) writes a note.
+While a hub is attached to the DCC, the DCC's sidecar keeps the note on the open scene,
+also one opened with the DCC's own File > Open, and heartbeats it every 60 s from its own
+thread (`tik_bridge.scene_presence`). An untitled scene, or one outside the project, clears
+the note; so do closing the hub and closing the DCC. ZBrush runs Python only while a button
+does, so there only the actions write the note and nothing refreshes it. The hub shows
+"Adam has had this open since 10:02". Presence is advisory: it never blocks a save, an open
+or a publish, and a presence failure never fails an action.
 
 Notes are not records: they are small documents each actor replaces in place.
 

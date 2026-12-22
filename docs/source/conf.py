@@ -46,7 +46,11 @@ autoapi_dirs = [
     str(ROOT / "gateway" / "tik_gateway"),
 ]
 # Loose files that a DCC runs: the shipped plugins and start-up scripts are not an API.
-autoapi_ignore = ["*/tik_bridge/plugins/*/*/*", "*/tik_bridge/*_setup/*/*"]
+autoapi_ignore = [
+    "*/tik_bridge/plugins/*/*/*",
+    "*/tik_bridge/*_setup/*/*",
+    "*/tik_bridge/tm4_helpers/*/*",
+]
 autoapi_root = "api"
 autoapi_add_toctree_entry = False
 autoapi_member_order = "bysource"

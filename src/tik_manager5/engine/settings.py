@@ -46,7 +46,7 @@ from tik_manager5.engine.index import find_known
 
 if TYPE_CHECKING:
     from tik_manager5.engine import Engine
-    from tik_manager5.engine.auth import Policy, Principal
+    from tik_manager5.engine.auth import Principal
 
 __all__ = [
     "STUDIO_ENV",
@@ -288,14 +288,12 @@ class Studio:
         self,
         folder: str | os.PathLike[str],
         principal: Principal,
-        policy: Policy | None = None,
         *,
         host: str | None = None,
         max_age: float = 5.0,
     ):
         self.folder = Path(folder)
         self.principal = principal
-        self.policy = policy
         self.host = host or host_name()
         self.max_age = max_age
         self._engine: Engine | None = None
@@ -397,7 +395,7 @@ class Studio:
                 self._engine = Engine.open(
                     self.folder,
                     self.principal,
-                    self.policy or AllowAllPolicy(),
+                    AllowAllPolicy(),  # ``authorize`` checks each change, by the studio's grants
                     metadata_root=self.metadata_root,
                     host=self.host,
                     studio=None,
@@ -625,6 +623,13 @@ class Studio:
 
     def accepted_projects(self) -> list[Record]:
         """The projects bound to this studio and not released, oldest first."""
+        return self._projects(released=False)
+
+    def released_projects(self) -> list[Record]:
+        """The projects this studio accepted and then released, oldest first."""
+        return self._projects(released=True)
+
+    def _projects(self, *, released: bool) -> list[Record]:
         with self._lock:
             engine = self._fresh()
             if engine is None:
@@ -632,7 +637,7 @@ class Studio:
             return [
                 r
                 for r in engine.index.records("studio_project")
-                if not engine.index.value(r.id, "released", False)
+                if bool(engine.index.value(r.id, "released", False)) == released
             ]
 
     def accept(self, project_id: str, name: str, roots: Mapping[str, str]) -> Record:
@@ -667,7 +672,10 @@ class Studio:
 
     def release(self, project_id: str) -> Record:
         """Unbind a project on the studio side (a ``released`` annotation, kept in its
-        history): the studio's people, roles and grants stop applying to it."""
+        history): the studio's roles, grants and access mode stop applying to it. The
+        project's own ``studio`` annotation is left alone, so it keeps naming the studio
+        (unconfirmed): its people stay the same people and the studio's other settings still
+        apply. Making it personal as well would cut its people off from their own work."""
         with self._lock:
             self._require()
             engine = self._fresh(force=True)
@@ -679,6 +687,23 @@ class Studio:
                 )
             self.authorize("manage_access")
             return self.annotate(found.id, "released", True, reserved=True)
+
+    def take_back(self, project_id: str) -> None:
+        """Undo :meth:`release`: the studio's roles, grants and access mode apply to the
+        project again, with the grants it had. Nothing is written in the project. A project
+        that is not released is left as it is."""
+        with self._lock:
+            self._require()
+            engine = self._fresh(force=True)
+            assert engine is not None
+            found = find_known(engine.index, acceptance_id(project_id))
+            if found is None:
+                raise StudioNotFound(
+                    f"{self.name} never accepted project {project_id}", str(self.folder)
+                )
+            self.authorize("manage_access")
+            if engine.index.value(found.id, "released", False):
+                self.annotate(found.id, "released", False, reserved=True)
 
     def set(self, section: str, key: str, value: Any) -> Record:
         """Write the studio's value (null unsets it): one annotation. Raises

@@ -1,4 +1,4 @@
-"""A small blocking client for the sidecar (tests, the DCC panel, scripts).
+"""A small blocking client for the sidecar (tests, scripts).
 
 ::
 

@@ -536,11 +536,20 @@ class MaxHandler(DccHandler):
     def import_stl(self, abs_path: str) -> list:
         return self._new_nodes(lambda: self._import(abs_path, _rt().STL_Import))
 
-    def ingest(self, abs_path: str, publish_version_id: str, number: int, mode: str = "reference"):
+    def ingest(
+        self,
+        abs_path: str,
+        publish_version_id: str,
+        number: int,
+        mode: str = "reference",
+        up_axis: str = "y",
+        animation: bool = True,
+    ):
         """Bring a published file in and stamp its top nodes. Returns them.
 
         ``.max``: XRef objects (``mode="reference"``) or merged (``"import"``, as TM4).
-        Alembic, FBX, USD and STL are imported.
+        Alembic, FBX, USD and STL are imported: an Alembic as written with ``up_axis``
+        ("y" or "z"), an FBX with its ``animation`` or without.
         """
         if mode not in ("reference", "import"):
             raise ValueError("mode must be 'reference' or 'import', not %r" % mode)
@@ -548,9 +557,9 @@ class MaxHandler(DccHandler):
         if ext == ".max":
             tops = self.xref_max(abs_path) if mode == "reference" else self.merge_max(abs_path)
         elif ext == ".abc":
-            tops = self.import_alembic(abs_path)
+            tops = self.import_alembic(abs_path, up_axis)
         elif ext == ".fbx":
-            tops = self.import_fbx(abs_path)
+            tops = self.import_fbx(abs_path, animation)
         elif ext in USD_EXTENSIONS:
             tops = self.import_usd(abs_path)
         elif ext == ".stl":

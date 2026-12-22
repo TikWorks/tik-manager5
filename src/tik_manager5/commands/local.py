@@ -107,7 +107,12 @@ def _register_files(sub) -> None:
     clean = sub.add_parser("clean", help="Free Local Space: list, then remove with --apply")
     _common(clean)
     clean.add_argument("--apply", action="store_true", help="remove what the plan lists")
-    clean.add_argument("--limit-gb", type=float, default=None, help="keep the area under N GB")
+    clean.add_argument(
+        "--limit-gb",
+        type=float,
+        default=None,
+        help="keep the area under N GB (default: your Cache limit setting)",
+    )
     clean.add_argument(
         "--include-deleted-unsent",
         action="store_true",
@@ -162,7 +167,10 @@ def run_pull(args: argparse.Namespace) -> int:
 @_engine_errors
 def run_clean(args: argparse.Namespace) -> int:
     engine = open_engine(args)
-    options = {"limit_gb": args.limit_gb, "include_deleted_unsent": args.include_deleted_unsent}
+    limit_gb = args.limit_gb
+    if limit_gb is None:  # the artist's Cache limit (Settings > Localization), 0 for none
+        limit_gb = engine.localization().cache_limit_gb or None
+    options = {"limit_gb": limit_gb, "include_deleted_unsent": args.include_deleted_unsent}
     if not args.apply:
         plan = engine.free_local_space(dry_run=True, **options)
         free = sum(i.size for i in plan if i.action != "keep")

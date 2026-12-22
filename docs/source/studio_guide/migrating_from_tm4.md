@@ -57,8 +57,8 @@ each; confirm or correct it with `--login TM4NAME=LOGIN`, or take them all with
 **Settings > Studio > People** (`tik people bind`). Old records written by a TM4 user name
 show that person's name.
 
-TM4 checked levels only in its own dialogs. TM5 checks roles in every entry point (hub, DCC
-panels, `tik`, headless publishes); see the [security model](security_model.md) for what
+TM4 checked levels only in its own dialogs. TM5 checks roles in every entry point (hub, DCCs,
+`tik`, headless publishes); see the [security model](security_model.md) for what
 that guarantees on a plain share. TM5 adds a Supervisor role (a Lead who promotes and sets
 live) and an Owner, and grants roles at the studio or at one place in a project
 (`tik access grant`).
@@ -131,5 +131,7 @@ Import: TM4's live and promoted flags become the `live` and `promoted` pointers.
 
 TM4 validators, extractors and ingestors in the commons (`<dcc>/validation`, `<dcc>/extract`,
 `<dcc>/ingest`) load unchanged through the TM4 adapter. Outside access mode `open` they run
-only once an admin approved them (`tik studio approve-plugins`). New plugins are best
+only once an admin approved them (`tik studio approve-plugins`). Plugins that import TM4's
+`utils` for Maya, Houdini or Blender work too; one that needs another TM4 module says which
+([the list](../developers_guide/tm4_plugins.md#tm4s-dcc-helpers)). New plugins are best
 written against TM5's plugin API v1 ([developer guide](../developers_guide/plugins.md)).

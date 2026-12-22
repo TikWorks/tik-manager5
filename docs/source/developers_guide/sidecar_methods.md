@@ -4,7 +4,7 @@
 
 Every JSON-RPC method the sidecar serves, with its params and result, from the method registry: the same data `engine.describe` returns at run time. The transport, the shared shapes, errors and worked examples are in [the protocol](sidecar_protocol.md).
 
-Not served (they need the DCC's live scene, so the DCC panel calls them in process): `work_versions.new_work_version`, `work_versions.save`, `publish_versions.publish`.
+Not served (they need the DCC's live scene, so the DCC bridge calls them in process): `work_versions.new_work_version`, `work_versions.save`, `publish_versions.publish`.
 
 Families: `access`, `annotations`, `assignments`, `conflicts`, `create`, `engine`, `events`, `files`, `grants`, `inbox`, `local`, `metadata`, `naming`, `notes`, `paths`, `pick`, `plugins`, `presence`, `principals`, `project`, `publish_versions`, `publishes`, `purge`, `records`, `relay`, `search`, `seat`, `settings`, `structure`, `studio`, `subproject`, `support`, `tasks`, `templates`, `tm4`, `tracker`, `work_versions`, `workflows`, `works`.
 
@@ -1618,6 +1618,16 @@ Params:
 
 Result: `studio.plugins`
 
+### `studio.forget`
+
+Take a studio off this machine's list (as tik studio forget). Nothing in the studio folder is touched; opening one of its projects lists it again. WrongKind (-32007) for the studio folder in use, StudioNotFound (-32022) for a studio not on the list.
+
+Params:
+
+- `uid` (string, required): The studio's uid, as studio.known gives it.
+
+Result: `studio.known`
+
 ### `studio.import_tm4`
 
 Turn a TM4 commons into a studio (TM5-126, as ``tik studio import-tm4``): its category definitions, metadata and preview settings, extra structures as templates, users as people with TM4's levels as roles. Passwords are never read. With dry_run only the plan (CommonsPlan) is returned; otherwise what was done (CommonsImport).
@@ -1646,7 +1656,7 @@ Result: `StudioStatus`
 
 ### `studio.known`
 
-The studios this machine has opened, most recent first: {uid, name, folders, last_seen, folder} (folder: this OS's).
+The studios this machine has opened, most recent first: {uid, name, folders, last_seen, folder, default} (folder: this OS's; default: it is the studio folder in use).
 
 Result: `{studios: KnownStudio[]}`
 
@@ -1672,6 +1682,29 @@ Params:
 
 Result: `{required, files: PluginFile[], approved: Approval[]}`
 
+### `studio.projects`
+
+The projects the studio accepted and has not released, by name: {id, name, roots, folder, accepted_at} (name and folders as they were when it accepted them; folder: this OS's), those it released, and whether this person may release one or take it back (reason: why not). Reads only the studio folder.
+
+Params:
+
+- `folder` (string, optional, default `null`, may be null): A studio folder; null: the studio of the open project (handle), else the user's studio folder.
+- `handle` (string, optional, default `null`, may be null): An open project's handle.
+
+Result: `{projects: StudioProject[], released: StudioProject[], can_release, reason}`
+
+### `studio.release`
+
+Release a project from the studio (needs manage_access): the studio's roles, grants and access mode stop applying to it. No file is deleted, and the project still names the studio, so its people and the studio's other settings stay.
+
+Params:
+
+- `folder` (string, optional, default `null`, may be null): A studio folder; null: the studio of the open project (handle), else the user's studio folder.
+- `handle` (string, optional, default `null`, may be null): An open project's handle.
+- `project_id` (string, required): The project's id.
+
+Result: `studio.projects`
+
 ### `studio.rename`
 
 Rename the studio (a label annotation; its uid never changes).
@@ -1694,6 +1727,18 @@ Params:
 - `handle` (string, optional, default `null`, may be null): An open project's handle.
 
 Result: `StudioStatus | null`
+
+### `studio.take_back`
+
+Take a released project back (needs manage_access): the studio's roles, grants and access mode apply to it again, with the grants it had. Nothing is written in the project. WrongKind (-32007) when another studio this machine knows accepted it since.
+
+Params:
+
+- `folder` (string, optional, default `null`, may be null): A studio folder; null: the studio of the open project (handle), else the user's studio folder.
+- `handle` (string, optional, default `null`, may be null): An open project's handle.
+- `project_id` (string, required): The project's id.
+
+Result: `studio.projects`
 
 ## subproject
 

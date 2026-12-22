@@ -212,7 +212,7 @@ def person_chip(principal: dict[str, Any] | None, role: str | None = None):
 
 def studio_status_chip(status: dict[str, Any] | None) -> tuple[str, str, str]:
     """``studio.show`` (the studio that applies, with the open project's ``choice``) as a
-    chip: ``Studio X · 3f9a1c`` in the engine's own words, so the hub and the DCC panel say
+    chip: ``Studio X · 3f9a1c`` in the engine's own words, so the hub and ``tik`` say
     the same. Danger when the project's studio is not found here (read-only), the folder is
     offline or the studio store is damaged; muted when no studio applies."""
     from tik_manager5.engine.access import studio_chip as engine_studio_chip

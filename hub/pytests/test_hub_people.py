@@ -4,6 +4,8 @@ settings pages and greyed-out actions (TM5-123, TM5-124)."""
 from __future__ import annotations
 
 import pytest
+from PySide6.QtGui import QContextMenuEvent
+from PySide6.QtWidgets import QApplication, QLabel
 
 from tik_manager5.engine import identity as identity_module
 from tik_manager5.engine.settings import UserSettings
@@ -349,3 +351,93 @@ def test_people_page_works_on_the_studio_it_shows(qtbot, window, studio_world, t
         )
         roles[name] = (item.get("scopes") or {}).get("studio")
     assert roles["x"] == "observer" and roles["y"] != "observer"
+
+
+def _studio_page(qtbot, window):
+    """The Studio page as the hub opens it, its projects read on a worker thread."""
+    dialog = SettingsDialog(
+        window.api,
+        window.settings,
+        parent=window,
+        page="studio/studio",
+        background=window.background,
+    )
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitUntil(lambda: not window.background.busy(), timeout=5000)
+    return dialog, dialog.pages["studio/studio"]
+
+
+def test_release_a_project_from_the_studio_page(qtbot, window, studio_world, login, dialogs):
+    window.api.call("principals.create", name="Jane Doe", logins=["jane"])
+    dialog, page = _studio_page(qtbot, window)
+    assert not page.projects.isHidden() and page.projects.topLevelItemCount() == 1
+    item = page.projects.topLevelItem(0)
+    assert (item.text(0), item.text(1)) == ("Show", studio_world["root"])
+    project = item.data(0, 0x0100)
+
+    # An artist sees the list; Release is greyed out and says why.
+    login["login"] = "jane"
+    jane_dialog, jane_page = _studio_page(qtbot, window)
+    (action,) = jane_page.project_menu(project).actions()
+    assert action.text() == "Release..." and not action.isEnabled()
+    assert "needs Admin" in action.toolTip()
+    jane_dialog.close()
+
+    login["login"] = "arda"
+    dialogs.answers = [None]  # cancelled: nothing changes
+    assert not page.release(project)
+    assert len(window.api.raw("studio.projects", folder=str(studio_world["folder"]))["projects"])
+    (action,) = page.project_menu(project).actions()
+    assert action.isEnabled()
+    dialogs.answers = [{}]
+    action.trigger()
+    assert window.api.call("access.whoami")["mode"] == "open"
+    qtbot.waitUntil(lambda: not window.background.busy(), timeout=5000)
+    page = dialog.pages["studio/studio"]
+    item = page.projects.topLevelItem(0)  # still listed, greyed out, to take it back
+    assert (item.text(0), item.text(1)) == ("Show", "Released")
+    (action,) = page.project_menu(item.data(0, 0x0100)).actions()
+    assert action.text() == "Take Back" and action.isEnabled()
+    action.trigger()
+    assert window.api.call("access.whoami")["mode"] == "guardrails"
+    qtbot.waitUntil(lambda: not window.background.busy(), timeout=5000)
+    item = dialog.pages["studio/studio"].projects.topLevelItem(0)
+    assert item.text(1) == studio_world["root"]
+
+
+def test_the_projects_are_read_when_the_page_is_shown(qtbot, window, studio_world, monkeypatch):
+    calls: list[str] = []
+    transport = window.api._transport
+    monkeypatch.setattr(window.api, "_transport", lambda m, p: calls.append(m) or transport(m, p))
+    dialog = _dialog(qtbot, window, "user/general")
+    dialog.show()
+    assert "studio.projects" not in calls
+    dialog.select_page("studio/studio")
+    assert calls.count("studio.projects") == 1
+
+
+def test_forget_another_studio(qtbot, window, studio_world, tmp_path, dialogs):
+    other = tmp_path / "y_common"
+    other.mkdir()
+    window.api.raw("studio.init", folder=str(other), name="Studio Y")
+    dialog, page = _studio_page(qtbot, window)
+    (uid,) = page.use_buttons
+    entry = next(s for s in window.api.raw("studio.known")["studios"] if s["uid"] == uid)
+    (blocked,) = page.known_menu({**entry, "default": True}).actions()
+    assert not blocked.isEnabled() and "your studio folder" in blocked.toolTip()
+    # A right-click anywhere on the row, its labels too, opens the menu.
+    row = page.use_buttons[uid].parentWidget()
+    opened = []
+    row.customContextMenuRequested.disconnect()
+    row.customContextMenuRequested.connect(opened.append)
+    label = row.findChildren(QLabel)[0]
+    at = label.rect().center()
+    event = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, at, label.mapToGlobal(at))
+    QApplication.sendEvent(label, event)
+    assert opened
+    dialogs.answers = [{}]
+    page.known_menu(entry).actions()[0].trigger()
+    assert [s["name"] for s in window.api.raw("studio.known")["studios"]] == ["Studio X"]
+    assert not hasattr(dialog.pages["studio/studio"], "use_buttons")
+    assert (other / ".tik-studio").is_dir()

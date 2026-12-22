@@ -520,7 +520,7 @@ No params → `{projects: OpenProject[]}`.
 
 #### `project.refresh`
 `{handle}` → `{refreshed: true}`. Catches the index up with records other writers
-(other machines, the DCC panel) created. `events.poll` does this automatically.
+(other machines, a DCC) created. `events.poll` does this automatically.
 
 ### records
 
@@ -686,7 +686,7 @@ crashed mid-save). `work_id: null` checks every work.
 #### Not served: `work_versions.new_work_version`, `work_versions.save`, `publish_versions.publish`
 These write scene files and need a live DCC scene handler, so they are not
 exposed to the hub in this phase (`works.create_from_file` only copies a file that
-already exists). The DCC panel runs its own in-process
+already exists). The DCC bridge runs its own in-process
 `tik_manager5.engine.Engine` and calls `Engine.new_work_version` (TM4's Increment
 Version), `Engine.save` and `Engine.publish` directly. The hub sees the results
 through `events.poll`. A sidecar running inside a DCC serves them as the
@@ -1647,8 +1647,36 @@ studio: `folder` must hold a studio with the binding's uid (`WrongKind`, -32007,
 It joins the known studios and the project can be changed again at once.
 
 #### `studio.known`
-`{}` → `{studios: {uid, name, folders, last_seen, folder}[]}`. The studios this machine has
-opened, most recent first (`folder`: this OS's).
+`{}` → `{studios: {uid, name, folders, last_seen, folder, default}[]}`. The studios this machine
+has opened, most recent first (`folder`: this OS's; `default`: it is the studio folder in use).
+
+#### `studio.forget`
+`{uid}` → as `studio.known`. Take a studio off this machine's list and nothing else: its folder
+is not touched, and opening one of its projects lists it again. `WrongKind` (-32007) for the
+studio folder in use, `StudioNotFound` (-32022) for a studio not on the list.
+
+#### `studio.projects`
+`{folder?, handle?}` → `{projects: StudioProject[], released: StudioProject[], can_release:
+boolean, reason: string}`. The projects the studio accepted, and those it released, by name;
+`reason` says why this person may not release one or take it back. Only the studio folder is read.
+
+```ts
+StudioProject = {id: Id, name: string,     // the name when the studio accepted it
+                 roots: {windows?, linux?, darwin?},
+                 folder: string,           // this OS's root, "" when it has none
+                 accepted_at: string}
+```
+
+#### `studio.release`
+`{folder?, handle?, project_id}` → as `studio.projects`. A `released` annotation on the studio's
+`studio_project` record (needs `manage_access`): see schema.md, The studio lock, for what stops
+applying. Always as the login. `InvalidParams` for a project the studio does not have.
+
+#### `studio.take_back`
+`{folder?, handle?, project_id}` → as `studio.projects`. Undoes `studio.release` (needs
+`manage_access`): the studio's roles, grants and access mode apply again. The project is not
+written. `InvalidParams` for a project it has not released, `WrongKind` (-32007) when another
+studio this machine knows accepted it since.
 
 #### `studio.init`
 `{folder, name, use_as_default?}` → `StudioStatus`. Make `folder` (which must exist) a
@@ -2167,7 +2195,7 @@ Which validators and extractors a publish runs, in what order, is a publish work
 JSON file per workflow in `<metadata root>/workflows/` (`docs/decisions/0006-publish-workflows.md`,
 format in `docs/source/developers_guide/schema.md`, Publish workflows). These methods read and check them for the
 hub; they never write and never run a workflow (that needs the DCC's scene and happens in
-the DCC panel). TDs write workflows with `tik workflow` or an editor.
+the DCC). TDs write workflows with `tik workflow` or an editor.
 
 ```ts
 WorkflowProblem = {
@@ -2670,7 +2698,7 @@ where, host, owner, unsent, requests, badge, tooltip, hub_open}`, from records a
 problems, free_bytes, area: {root, exists} | null, unsent_here}`. `effective` is the
 localization in effect (`{policy, enabled, locked, cache_works, cache_publishes,
 publish_staging, send_source_on_publish, auto_send_latest, max_unsent_days,
-keep_local_after_send, pull_on_open, cache_limit_gb, cache_folder, source, reason}`): the
+pull_on_open, cache_limit_gb, cache_folder, source, reason}`): the
 artist's `local_cache` choice clamped by the project's or studio's `localization` policy.
 `source` says where the choice comes from (`policy`, `project`, `switch`, `default`).
 

@@ -494,6 +494,7 @@ class MainWindow(
         if self.api.is_open:
             self.load_display_ratio()  # the project's display ratio may have changed
             self.refresh_status_chips()  # the studio folder may have changed
+            self.load_local_overview()  # the cache limit may have changed
             if dialog.synced:
                 self.reload()
             else:

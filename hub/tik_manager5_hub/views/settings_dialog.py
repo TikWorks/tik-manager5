@@ -426,7 +426,11 @@ class _PluginsPage(_Page):
             self.form.show_plugin(None, None, {})
             return
         here, above = self._values(name)
-        spec = {"label": plugin["label"], "settings": _deep_copy(plugin.get("settings") or {})}
+        spec = {
+            "name": name,
+            "label": plugin["label"],
+            "settings": _deep_copy(plugin.get("settings") or {}),
+        }
         _inherit(spec["settings"], above)
         self.form.show_plugin(spec, None, here)
         for editor, _spec in self.form.editors.values():
@@ -1658,6 +1662,13 @@ class SettingsDialog(QDialog):
     def apply(self) -> bool:
         """Write every pending change; True when all of them were written."""
         self.show_problem("")
+        for name, page in self.pages.items():
+            refused = page.form.problems() if isinstance(page, _PluginsPage) else []
+            if refused:  # nothing is written until every value is one the plugin takes
+                self.select_page(name)
+                page.form.show_problems()
+                self.show_problem("Not saved yet. " + " ".join(refused))
+                return False
         if self._hub_dirty:
             general = self.pages.get("user/general")
             if isinstance(general, _GeneralPage):

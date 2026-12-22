@@ -1,4 +1,4 @@
-"""A publish from a DCC panel says what Kitsu got, in the same result as the publish."""
+"""A publish from a DCC says what Kitsu got, in the same result as the publish."""
 
 from __future__ import annotations
 

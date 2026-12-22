@@ -1030,6 +1030,34 @@ def _publish_plan(**extra):
     return plan
 
 
+def test_a_publish_waits_for_a_value_its_extract_does_not_take(qtbot):
+    from PySide6.QtWidgets import QCheckBox
+
+    from tik_manager5_hub.views.publish_window import PublishWindow
+
+    background = _HeldBackground()
+    win = PublishWindow(object(), background)
+    qtbot.addWidget(win)
+    crf = {"crf": {"type": "int", "default": 23, "min": 0, "max": 51, "label": "Quality"}}
+    extracts = [
+        {"plugin": "preview", "label": "Preview", "settings": crf},
+        {"plugin": "source", "label": "Source", "settings": {}},
+    ]
+    win.show_plan(_publish_plan(validations=[], extracts=extracts))
+    win.notes.setPlainText("first pass")
+    win.form.editors[("crf",)][0].setText("80")
+    calls = len(background.calls)
+    win.publish()
+    assert len(background.calls) == calls
+    assert win.problem.text() == "Quality: 80 must be at most 51."
+    win.extracts.selectRow(1)  # still so with another extract shown
+    win.publish()
+    assert len(background.calls) == calls and "Preview: 80" in win.problem.text()
+    win.extracts.cellWidget(0, 0).findChild(QCheckBox).setChecked(False)
+    win.publish()  # turned off: its settings are not used
+    assert len(background.calls) == calls + 1 and win.problem.isHidden()
+
+
 class _HeldBackground:
     """Keeps each call's callbacks instead of running it: the call is in flight."""
 

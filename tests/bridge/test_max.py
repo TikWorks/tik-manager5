@@ -477,6 +477,42 @@ def test_ingestors(registry, rt, tmp_path):
     assert registry.get("ingestor", "fbx", "3dsmax").plugin().modes == ("import",)
 
 
+def test_alembic_comes_in_with_the_up_axis_it_was_written_with(registry, rt, tmp_path):
+    """A Z-up Alembic was always read as Y-up, so it came in lying down."""
+    plugin = registry.get("ingestor", "alembic", "3dsmax").plugin()
+
+    def axis(up_axis="", **metadata):
+        path = tmp_path / "anim.abc"
+        request = IngestRequest("pv-1", 3, "alembic", path, "import", up_axis=up_axis)
+        run_ingest(plugin, request, PluginContext(dcc=MaxHandler(), **metadata))
+        return rt.AlembicImport.values["CoordinateSystem"]
+
+    assert axis() == "yup"
+    assert axis("z") == "zup"
+    # As TM4, the metadata when the publish recorded none: the source's before the task's.
+    assert axis(source_metadata={"up_axis": "z"}) == "zup"
+    assert axis(source_metadata={"up_axis": "y"}, metadata={"up_axis": "z"}) == "yup"
+    assert axis(metadata={"up_axis": "Z"}) == "zup"
+    assert axis("y", source_metadata={"up_axis": "z"}) == "yup"
+
+    scene(rt)
+    for fields, wanted in (({"settings": {"up_axis": "z"}}, "z"), ({}, "y")):
+        extractor, context, out = make(registry, "extractor", "alembic", tmp_path, **fields)
+        (element,) = extractor.extract(out, context)
+        assert element.meta["up_axis"] == wanted
+    metadata = {"up_axis": "z"}
+    extractor, context, out = make(registry, "extractor", "alembic", tmp_path, metadata=metadata)
+    assert extractor.extract(out, context)[0].meta["up_axis"] == "z"
+
+
+def test_a_model_fbx_comes_in_without_animation(registry, rt, tmp_path):
+    plugin = registry.get("ingestor", "fbx", "3dsmax").plugin()
+    for category, wanted in (("Model", False), ("Animation", True), ("Rig", True)):
+        request = IngestRequest("pv-1", 3, "fbx", tmp_path / "rig.fbx", "import")
+        run_ingest(plugin, request, PluginContext(dcc=MaxHandler(), category=category))
+        assert dict(rt.fbx_import)["Animation"] is wanted, category
+
+
 # -- macros, menus, callbacks and the launcher --------------------------------------------------
 
 

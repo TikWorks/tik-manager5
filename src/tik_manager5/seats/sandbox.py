@@ -11,8 +11,8 @@ SHA-256). Records are write-once, so the mirror only ever grows; files are repla
 when the gateway's hash differs. A local copy's hash is remembered in
 ``<sandbox>/.tik/seat/pulled.json`` with its size, mtime, inode and ctime, so a later pull
 re-reads only the files whose stat changed (git's index makes the same trade-off). The
-mirror opens with a normal ``Engine`` (see ``engine``), so the seat can browse it, and the
-DCC panel can, offline.
+mirror opens with a normal ``Engine`` (see ``engine``), so the seat can browse it, and a
+DCC can, offline.
 """
 
 from __future__ import annotations

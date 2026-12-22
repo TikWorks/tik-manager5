@@ -12,6 +12,7 @@ project's and the user's), read once per Settings window.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import Any
 
 from PySide6.QtCore import Qt
@@ -183,15 +184,32 @@ class _SettingsForm(QGroupBox):
 
     def __init__(self, parent=None):
         super().__init__("Settings", parent)
-        self.form = QFormLayout(self)
+        self.form = QFormLayout()
         self.note = QLabel("Pick a plugin to set its values for this category.")
         set_role(self.note, "muted")
         self.note.setWordWrap(True)
         self.form.addRow(self.note)
+        #: What is wrong with the shown plugin's fields, under them.
+        self.problem = QLabel("")
+        self.problem.setWordWrap(True)
+        set_role(self.problem, "danger")
+        self.problem.hide()
         self.editors: dict[tuple[str, ...], tuple[QWidget, dict]] = {}
         self.fields: dict[tuple[str, ...], QWidget] = {}
+        self._name = ""  # the shown plugin
+        self._label = ""
+        #: Text that is no value, per plugin left with it: shown again when it comes back.
+        self._refused: dict[str, tuple[str, dict[tuple[str, ...], str]]] = {}
+        outer = QVBoxLayout(self)
+        outer.addLayout(self.form)
+        outer.addWidget(self.problem)
+        outer.addStretch(1)
 
     def show_plugin(self, plugin: dict | None, category: str | None, values: dict) -> None:
+        """Show ``plugin``'s fields. Its ``name`` keeps it apart from the others."""
+        self._keep_refused()
+        self._name = self._label = ""
+        self.problem.hide()
         while self.form.rowCount() > 1:
             self.form.removeRow(1)
         self.editors = {}
@@ -199,6 +217,8 @@ class _SettingsForm(QGroupBox):
         if plugin is None:
             self.note.setText("Pick a plugin to set its values for this category.")
             return
+        self._label = plugin["label"]
+        self._name = str(plugin.get("name") or self._label)
         settings = plugin.get("settings") or {}
         fields: list[tuple[tuple[str, ...], dict]] = []
         # No category (the Plugin Settings page): every group's fields, labelled by group.
@@ -250,6 +270,9 @@ class _SettingsForm(QGroupBox):
                 else editor.editingFinished
             )
             signal.connect(lambda *_a: self.update_visibility())
+        for path, text in self._refused.pop(self._name, ("", {}))[1].items():
+            if path in self.editors:
+                self.editors[path][0].setText(text)
         self.update_visibility()
 
     def _effective(self, path: tuple[str, ...]) -> Any:
@@ -269,6 +292,7 @@ class _SettingsForm(QGroupBox):
             field = self.fields.get(path)
             if field is not None:
                 self.form.setRowVisible(field, is_visible(spec.get("visible_if"), siblings))
+        self.show_problems()
 
     def _editor(self, spec: dict, value: Any) -> QWidget:
         kind = spec.get("type")
@@ -323,15 +347,53 @@ class _SettingsForm(QGroupBox):
             return None  # outside the allowed range: the default stays
         return value
 
-    def problems(self) -> list[str]:
-        """The fields whose text is not used: out of range or not a number."""
+    def _problem_of(self, path: tuple[str, ...]) -> str:
+        """Why a field's text is not used, or "" (an empty or hidden field is fine)."""
+        editor, spec = self.editors[path]
+        if not isinstance(editor, QLineEdit) or not editor.text().strip():
+            return ""
+        field = self.fields.get(path)
+        if field is not None and not self.form.isRowVisible(field):
+            return ""
+        if self._read(editor, spec) is not None:
+            return ""
+        label = spec.get("label") or path[-1]
+        text = editor.text().strip()
+        try:
+            value = _parse(text, spec.get("type"))
+        except (ValueError, OverflowError):
+            many = str(spec.get("type")).startswith("vector")
+            return f"{label}: {text} is not " + ("a list of numbers." if many else "a number.")
+        limits = {k: spec[k] for k in ("min", "max") if spec.get(k) is not None}
+        return f"{label}: {text} {rules_from(limits).problem(value)}."
+
+    def problems(self, only: Collection[str] | None = None) -> list[str]:
+        """The fields whose text is not used: out of range or not a number. Plugins shown
+        before and left with such a field count too; ``only`` limits it to those named."""
         out = []
-        for path, (editor, spec) in self.editors.items():
-            if isinstance(editor, QLineEdit) and editor.text().strip():
-                if self._read(editor, spec) is None:
-                    label = spec.get("label") or path[-1]
-                    out.append(f"{label}: {editor.text().strip()} is not allowed")
+        if self._name and (only is None or self._name in only):
+            out = [p for p in map(self._problem_of, self.editors) if p]
+        for name, (label, texts) in self._refused.items():
+            if name != self._name and (only is None or name in only):
+                out += [f"{label}: {text} is not a value it takes." for text in texts.values()]
         return out
+
+    def show_problems(self) -> None:
+        """Mark the shown plugin's refused fields and say why, under them."""
+        found = {path: self._problem_of(path) for path in self.editors}
+        for path, (editor, _spec) in self.editors.items():
+            if isinstance(editor, QLineEdit):
+                set_role(editor, "invalid" if found[path] else "")
+        self.problem.setText("\n".join(p for p in found.values() if p))
+        self.problem.setVisible(any(found.values()))
+
+    def _keep_refused(self) -> None:
+        """Remember what the shown plugin's refused fields hold before it goes."""
+        texts = {
+            path: self.editors[path][0].text() for path in self.editors if self._problem_of(path)
+        }
+        if texts:
+            self._refused[self._name] = (self._label, texts)
 
     def values(self) -> dict:
         """``{key: value}`` (``{group: {key: value}}`` in a group) of the fields set."""
@@ -440,6 +502,11 @@ class CategoryPublishDialog(QDialog):
         self.everything.setChecked("validations" not in definition and "extracts" not in definition)
         self.everything.toggled.connect(self._everything_toggled)
         outer.addWidget(self.everything)
+        self.problem = QLabel("")
+        self.problem.setWordWrap(True)
+        set_role(self.problem, "danger")
+        self.problem.hide()
+        outer.addWidget(self.problem)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
@@ -447,6 +514,21 @@ class CategoryPublishDialog(QDialog):
         buttons.rejected.connect(self.reject)
         outer.addWidget(buttons)
         self._everything_toggled(self.everything.isChecked())
+
+    def accept(self) -> None:
+        """OK, unless a listed plugin has a value it does not take: say which instead."""
+        if not self.everything.isChecked():
+            lists = self._lists()
+            names = {
+                f"{kind}/{name}" for kind, key in LISTS.items() for name in lists.get(key) or []
+            }
+            problems = self.form.problems(names)
+            if problems:
+                self.form.show_problems()
+                self.problem.setText("Not saved yet. " + " ".join(problems))
+                self.problem.show()
+                return
+        super().accept()
 
     def _everything_toggled(self, on: bool) -> None:
         for widget in (self.validations, self.extracts, self.form):
@@ -471,8 +553,11 @@ class CategoryPublishDialog(QDialog):
             return
         name = item.data(NAME_ROLE)
         self._shown = (kind, name)
+        plugin = self.plugins.get((kind, name))
         self.form.show_plugin(
-            self.plugins.get((kind, name)), self.category, self.settings.get(name, {})
+            plugin and {**plugin, "name": f"{kind}/{name}"},
+            self.category,
+            self.settings.get(name, {}),
         )
 
     def _update_preview(self, *_args) -> None:
