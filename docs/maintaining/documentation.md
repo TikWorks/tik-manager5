@@ -34,7 +34,7 @@ To add a page, put it in one of those folders and name it in the `toctree` of th
 | Tables of settings, roles, categories, plugins, shortcuts | The code, on every build (`docs/source/_ext/tik_docs.py`) |
 | [Command line](../source/developers_guide/cli.md), [sidecar methods](../source/developers_guide/sidecar_methods.md) | The code. Run `make docs-ref` after changing a command or a method, and commit the result. A test fails when they are out of date. |
 | Diagrams | `tools/docs/diagrams.py`, which writes a light and a dark one |
-| Pictures of the hub and Blender | Scripts in `tools/docs/`, see below |
+| Pictures of the hub, Blender and Krita | Scripts in `tools/docs/`, see below |
 
 To put one of those tables on a page:
 
@@ -52,11 +52,13 @@ real project. When the hub changes, take them again:
 python tools/docs/demo_project.py /srv/northlight
 python tools/docs/shoot_hub.py /srv/northlight
 python tools/docs/shoot_blender.py /srv/northlight /opt/blender-4.2/blender
+python tools/docs/shoot_krita.py /srv/northlight /opt/krita/AppRun
 ```
 
 Add names to retake only some, for example `shoot_hub.py /srv/northlight overview tree`. The hub's
-pictures need PySide6 and Pillow. Blender's also need Linux with Xvfb. The other applications are
-photographed by hand, with the same demo project.
+pictures need PySide6 and Pillow. Blender's and Krita's also need Linux with Xvfb, and each of them saves
+new works, so give each a new demo project. The other applications are photographed by hand, with the same
+demo project.
 
 ## Style
 
