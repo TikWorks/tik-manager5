@@ -31,7 +31,7 @@ from __future__ import annotations
 import os
 from typing import List, Optional
 
-from tik_bridge.maya_setup import _engine_arg, bridge_dir
+from tik_bridge.maya_setup import _engine_arg, bridge_dir, remove_written
 
 __all__ = [
     "ADDON_FILE",
@@ -47,11 +47,17 @@ __all__ = [
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ADDON_SOURCE = os.path.join(HERE, "tik_manager5_addon.py")
-#: The file name the add-on is installed as.
-ADDON_FILE = "tik_manager5.py"
+#: The file name the add-on is installed as. Not ``tik_manager5``: Blender imports the add-on
+#: by this name, and that name is the engine's package.
+ADDON_FILE = "tik_manager5_menu.py"
+#: What installs before 5.0.0a3 wrote; :func:`install_addon` removes it.
+OLD_ADDON_FILE = "tik_manager5.py"
+#: How the add-on's first line starts, old file name or new.
+MARKER = '"""Tik Manager 5 for Blender'
 #: The ``scripts/startup`` module that enables the add-on on every start.
 ENABLER_FILE = "tik_manager5_enable.py"
 ADDON_MODULE = ADDON_FILE[: -len(".py")]
+OLD_ADDON_MODULE = OLD_ADDON_FILE[: -len(".py")]
 #: The line ``addon_text`` replaces with the real paths.
 PATHS_LINE = "TIK_PATHS = []  # filled in by tik_bridge.blender_setup.install_addon"
 
@@ -79,7 +85,7 @@ def install_addon(
     bridge_path: Optional[str] = None,
     engine_path: Optional[str] = None,
 ) -> str:
-    """Write ``tik_manager5.py`` into ``addons_dir``; return its path.
+    """Write ``tik_manager5_menu.py`` into ``addons_dir``; return its path.
 
     ``bridge_path`` defaults to this bridge, ``engine_path`` to the engine beside it
     (``""`` for none).
@@ -90,6 +96,7 @@ def install_addon(
     path = os.path.join(addons_dir, ADDON_FILE)
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(addon_text(bridge_path or bridge_dir(), _engine_arg(engine_path)))
+    remove_written(os.path.join(addons_dir, OLD_ADDON_FILE), MARKER)
     return path
 
 
@@ -102,8 +109,13 @@ def enabler_text() -> str:
             "",
             "def _enable():",
             "    import addon_utils",
+            "    import bpy",
             "",
             "    try:",
+            "        # the name it had before 5.0.0a3, still ticked in the preferences",
+            "        addons = bpy.context.preferences.addons",
+            "        if %r in addons:" % OLD_ADDON_MODULE,
+            "            addons.remove(addons[%r])" % OLD_ADDON_MODULE,
             "        addon_utils.enable(%r, default_set=True)" % ADDON_MODULE,
             "    except Exception as error:  # never break Blender's start-up",
             "        print('Tik Manager 5 add-on could not be enabled: %s' % error)",
@@ -137,6 +149,9 @@ def install_enabler(startup_dir: str) -> str:
 def uninstall(addons_dir: str, startup_dir: Optional[str] = None) -> List[str]:
     """Remove the add-on (and the enabler); return the files removed."""
     removed = []
+    old = os.path.join(addons_dir, OLD_ADDON_FILE)
+    if remove_written(old, MARKER):
+        removed.append(old)
     candidates = [os.path.join(addons_dir, ADDON_FILE)]
     if startup_dir:
         candidates.append(os.path.join(startup_dir, ENABLER_FILE))

@@ -141,11 +141,11 @@ What it writes, all in your own user folders:
 | Maya | `tik_bridge.mod` in `Documents\maya\modules` (macOS `~/Library/Preferences/Autodesk/maya/modules`, Linux `~/maya/modules`) |
 | Houdini | `packages/tik_bridge.json` in each version's user folder (`houdini20.5`) |
 | Nuke | a marked block in `~/.nuke/init.py` and `menu.py`; the rest of those files is left alone |
-| Blender | the `tik_manager5` add-on in each version's `scripts/addons`, plus `scripts/startup/tik_manager5_enable.py`, which enables it |
+| Blender | the `tik_manager5_menu` add-on in each version's `scripts/addons`, plus `scripts/startup/tik_manager5_enable.py`, which enables it |
 | 3ds Max | `scripts/startup/tik_manager5.ms` and `tik_manager5_startup.py` in each version's user folder (`%LOCALAPPDATA%\Autodesk\3dsMax\2025 - 64bit\ENU\scripts`) |
-| Krita | the `tik_manager5` plugin in `pykrita` (`%APPDATA%\krita`, `~/.local/share/krita`, `~/Library/Application Support/krita`), switched on in `kritarc` |
-| Substance 3D Painter | `tik_manager5.py` in `Documents\Adobe\Adobe Substance 3D Painter\python\startup` (`~/Documents/...` on macOS and Linux), or in the first folder of `SUBSTANCE_PAINTER_PLUGINS_PATH` when it is set |
-| Mari | `tik_manager5.py` in `Documents\Mari\Scripts` (`~/Mari/Scripts` on macOS and Linux) |
+| Krita | the `tik_manager5_menu` plugin in `pykrita` (`%APPDATA%\krita`, `~/.local/share/krita`, `~/Library/Application Support/krita`), switched on in `kritarc` |
+| Substance 3D Painter | `tik_manager5_menu.py` in `Documents\Adobe\Adobe Substance 3D Painter\python\startup` (`~/Documents/...` on macOS and Linux), or in the first folder of `SUBSTANCE_PAINTER_PLUGINS_PATH` when it is set |
+| Mari | `tik_manager5_menu.py` in `Documents\Mari\Scripts` (`~/Mari/Scripts` on macOS and Linux) |
 | Katana | a marked block in `~/.katana/init.py` (the rest of the file is left alone) and the `Shelves/tik_manager5` shelf |
 | Gaffer | `gui/tik_manager5.py` in `~/gaffer/startup`, which every Gaffer version reads |
 | Cinema 4D | the `tik_manager5` plugin (`tik_manager5.pyp`) in the `plugins` folder of each version's preferences (`%APPDATA%\Maxon\Maxon Cinema 4D 2025_<id>`, macOS `~/Library/Preferences/Maxon/...`); start Cinema 4D once first, so that folder exists |

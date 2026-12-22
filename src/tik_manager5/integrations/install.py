@@ -8,19 +8,19 @@ running:
 - Houdini: ``packages/tik_bridge.json`` in each version's user folder (``houdini20.5``).
 - Nuke: marked blocks in ``~/.nuke/init.py`` and ``menu.py``; the rest of the files
   (TM4's block included) is left alone.
-- Blender: the ``tik_manager5`` add-on in each version's ``scripts/addons`` plus a small
+- Blender: the ``tik_manager5_menu`` add-on in each version's ``scripts/addons`` plus a small
   ``scripts/startup`` module that enables it, so nothing has to be ticked.
 - 3ds Max (Windows): ``scripts/startup/tik_manager5.ms`` and the
   ``scripts/tik_manager5_startup.py`` it runs, in each version's user folder
   (``%LOCALAPPDATA%\\Autodesk\\3dsMax\\2025 - 64bit\\ENU``).
-- Krita: the ``tik_manager5`` Python plugin in ``pykrita`` (``%APPDATA%\\krita``,
+- Krita: the ``tik_manager5_menu`` Python plugin in ``pykrita`` (``%APPDATA%\\krita``,
   ``~/.local/share/krita``, ``~/Library/Application Support/krita``), switched on in
   ``kritarc`` so nothing has to be ticked in the Python Plugin Manager.
-- Substance 3D Painter: ``tik_manager5.py`` in its ``python/startup`` folder
+- Substance 3D Painter: ``tik_manager5_menu.py`` in its ``python/startup`` folder
   (``Documents/Adobe/Adobe Substance 3D Painter``, or the first folder of
   ``SUBSTANCE_PAINTER_PLUGINS_PATH``), which adds the Tik Manager menu.
-- Mari: ``tik_manager5.py`` in its Scripts folder (``Documents\\Mari\\Scripts``,
-  ``~/Mari/Scripts``), which adds the Tik Manager menu.
+- Mari: ``tik_manager5_menu.py`` in its Scripts folder
+  (``Documents\\Mari\\Scripts``, ``~/Mari/Scripts``), which adds the Tik Manager menu.
 - Katana: a marked block in ``~/.katana/init.py`` and the ``Shelves/tik_manager5`` shelf;
   the rest of ``init.py`` (TM4's block included) is left alone.
 - Gaffer: ``gui/tik_manager5.py`` in the user's startup folder (``~/gaffer/startup``),
@@ -48,6 +48,10 @@ running:
   Cloud has it (every Photoshop version shares the one panel).
 
 Running it again rewrites the same files. Removing takes out only what it wrote.
+
+Blender, Krita, Substance Painter and (possibly) Mari import the installed file by its own
+name, so it must never be called ``tik_manager5``: it would hide the engine's package from
+the DCC. Installs before 5.0.0a3 did that; installing and removing both clear those files.
 """
 
 from __future__ import annotations
@@ -85,6 +89,9 @@ _C4D_PREF = re.compile(r"^(?:Maxon )?Cinema 4D (\S+?)_[0-9A-Fa-f]{6,}$", re.IGNO
 _SETUP_MODULES = {"3dsmax": "max_setup"}
 #: Whether a Photoshop install also runs Adobe's plugin installer (tests turn it off).
 PHOTOSHOP_REGISTER: dict = {"enabled": True}
+#: What the file (or Krita's plugin folder) is called in the DCCs that import it by name,
+#: and what installs before 5.0.0a3 called it.
+_MENU_NAMES = ("tik_manager5_menu", "tik_manager5")
 
 
 @dataclass
@@ -600,26 +607,31 @@ def _uninstall_one(host: Host, target: Target, bridge: Path | None) -> Action:
                     removed.append(str(path))
         elif target.dcc == "krita":
             removed = []
-            for path in (folder / "tik_manager5.desktop", folder / "tik_manager5"):
-                if path.is_dir():
-                    _remove_tree(path)
-                    removed.append(str(path))
-                elif path.is_file():
-                    path.unlink()
-                    removed.append(str(path))
+            for name in _MENU_NAMES:
+                if not _is_ours(folder / name / "__init__.py"):
+                    continue
+                desktop = folder / f"{name}.desktop"
+                if desktop.is_file():
+                    desktop.unlink()
+                    removed.append(str(desktop))
+                _remove_tree(folder / name)
+                removed.append(str(folder / name))
             kritarc = kritarc_path(host)
             if removed and kritarc.is_file():
+                keys = tuple(f"enable_{name}=" for name in _MENU_NAMES)
                 lines = kritarc.read_text(encoding="utf-8").splitlines()
-                kept = [line for line in lines if not line.startswith("enable_tik_manager5=")]
+                kept = [line for line in lines if not line.startswith(keys)]
                 kritarc.write_text("\n".join(kept) + "\n", encoding="utf-8")
         elif target.dcc in ("substance", "mari", "gaffer"):
             removed = []
-            path = folder / ("gui" if target.dcc == "gaffer" else "") / "tik_manager5.py"
-            if path.is_file() and path.read_text(errors="replace").startswith(
-                "# Tik Manager 5 for "
-            ):
-                path.unlink()
-                removed.append(str(path))
+            if target.dcc == "gaffer":
+                paths = [folder / "gui" / "tik_manager5.py"]
+            else:
+                paths = [folder / f"{name}.py" for name in _MENU_NAMES]
+            for path in paths:
+                if _is_ours(path):
+                    path.unlink()
+                    removed.append(str(path))
         elif target.dcc == "photoshop":
             removed = []
             for name in ("plugin", "tik_manager5.ccx", "tik_photoshop.vbs"):
@@ -656,16 +668,31 @@ def _uninstall_one(host: Host, target: Target, bridge: Path | None) -> Action:
             removed = list(_setup_module(bridge, "nuke").uninstall(str(folder)))
         else:
             removed = []
-            for path in (
-                folder / "addons" / "tik_manager5.py",
-                folder / "startup" / "tik_manager5_enable.py",
-            ):
-                if path.is_file():
+            for path in [folder / "addons" / f"{name}.py" for name in _MENU_NAMES]:
+                if _is_ours(path):
                     path.unlink()
                     removed.append(str(path))
+            enabler = folder / "startup" / "tik_manager5_enable.py"
+            if enabler.is_file():
+                enabler.unlink()
+                removed.append(str(enabler))
     except (OSError, ImportError, UnicodeError) as exc:
         return Action(target.dcc, target.label, "failed", note=str(exc))
     return Action(target.dcc, target.label, "removed" if removed else "not installed", removed)
+
+
+def _is_ours(path: Path) -> bool:
+    """Whether ``path`` is a menu file ``tik dcc install`` wrote (its first line says so)."""
+    if not path.is_file():
+        return False
+    first = path.read_text(encoding="utf-8", errors="replace").partition("\n")[0]
+    return first.startswith(("# Tik Manager 5 for ", '"""Tik Manager 5 for '))
+
+
+def _has_menu_file(folder: Path, suffix: str = ".py") -> bool:
+    """Whether ``folder`` holds the menu file, under its old name too: such an install still
+    has to be refreshed, or taken out when the artist unticks the DCC in the installer."""
+    return any(_is_ours(folder / f"{name}{suffix}") for name in _MENU_NAMES)
 
 
 def _remove_tree(path: Path) -> None:
@@ -706,11 +733,11 @@ def is_installed(host: Host, install: DccInstall) -> bool:
     if install.dcc == "katana":
         return (katana_dir(host) / "Shelves" / "tik_manager5").is_dir()
     if install.dcc == "mari":
-        return (mari_scripts_dir(host) / "tik_manager5.py").is_file()
+        return _has_menu_file(mari_scripts_dir(host))
     if install.dcc == "substance":
-        return (substance_dir(host) / "startup" / "tik_manager5.py").is_file()
+        return _has_menu_file(substance_dir(host) / "startup")
     if install.dcc == "krita":
-        return (krita_dir(host) / "pykrita" / "tik_manager5" / "__init__.py").is_file()
+        return _has_menu_file(krita_dir(host) / "pykrita", "/__init__.py")
     if not install.pref_version:
         return False
     if install.dcc == "3dsmax":
@@ -723,4 +750,4 @@ def is_installed(host: Host, install: DccInstall) -> bool:
             houdini_pref_dir(host, install.pref_version) / "packages" / "tik_bridge.json"
         ).is_file()
     scripts = blender_scripts_dir(host, install.pref_version)
-    return (scripts / "addons" / "tik_manager5.py").is_file()
+    return _has_menu_file(scripts / "addons")

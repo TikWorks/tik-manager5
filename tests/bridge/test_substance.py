@@ -541,10 +541,10 @@ def test_detect_and_install_substance(tmp_path):
     actions = install(host, ["substance"], [found], BRIDGE, "")
     assert [a.status for a in actions] == ["installed"]
     script = documents / "Adobe" / "Adobe Substance 3D Painter" / "python" / "startup"
-    assert (script / "tik_manager5.py").is_file() and is_installed(host, found)
+    assert (script / "tik_manager5_menu.py").is_file() and is_installed(host, found)
     removed = uninstall(host, ["substance"], [found], BRIDGE)
     assert [a.status for a in removed] == ["removed"] and not is_installed(host, found)
-    other = script / "tik_manager5.py"
+    other = script / "tik_manager5_menu.py"
     other.write_text("# someone else's\n")  # never removes a file it did not write
     assert [a.status for a in uninstall(host, ["substance"], [found], BRIDGE)] == ["not installed"]
     assert other.is_file()
@@ -556,7 +556,7 @@ def test_detect_and_install_substance(tmp_path):
         registry=lambda dcc: [],
     )
     actions = install(custom, ["substance"], [found], BRIDGE, "")
-    assert (tmp_path / "studio" / "sp" / "startup" / "tik_manager5.py").is_file()
+    assert (tmp_path / "studio" / "sp" / "startup" / "tik_manager5_menu.py").is_file()
 
 
 def test_hub_knows_substance_projects():

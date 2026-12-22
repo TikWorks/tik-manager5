@@ -4,10 +4,10 @@ TM4 had the artist copy a ``.desktop`` file and a folder into ``pykrita``, edit 
 placeholder path inside it by hand and tick the plugin in Settings > Configure Krita >
 Python Plugin Manager. ``install()`` (run by ``tik dcc install krita``) does all of it:
 
-- ``pykrita/tik_manager5.desktop`` and ``pykrita/tik_manager5/__init__.py``, which puts
-  the bridge (and the engine) on ``sys.path`` and registers
+- ``pykrita/tik_manager5_menu.desktop`` and ``pykrita/tik_manager5_menu/__init__.py``,
+  which puts the bridge (and the engine) on ``sys.path`` and registers
   ``tik_bridge.krita_setup.extension``;
-- ``enable_tik_manager5=true`` in the ``[python]`` section of ``kritarc``, so the plugin
+- ``enable_tik_manager5_menu=true`` in the ``[python]`` section of ``kritarc``, so the plugin
   is on at the next start without a visit to the Plugin Manager.
 
 Python 3.9 syntax. Nothing here imports ``krita``.
@@ -16,9 +16,10 @@ Python 3.9 syntax. Nothing here imports ``krita``.
 from __future__ import annotations
 
 import os
+import shutil
 from typing import List, Optional
 
-from tik_bridge.maya_setup import _engine_arg, bridge_dir
+from tik_bridge.maya_setup import _engine_arg, bridge_dir, remove_written
 
 __all__ = [
     "DESKTOP_FILE",
@@ -29,9 +30,15 @@ __all__ = [
     "package_text",
 ]
 
-PLUGIN_NAME = "tik_manager5"
+#: Not ``tik_manager5``: Krita imports the plugin by this name, and that name is the
+#: engine's package.
+PLUGIN_NAME = "tik_manager5_menu"
+#: What installs before 5.0.0a3 wrote; :func:`install` removes it.
+OLD_PLUGIN_NAME = "tik_manager5"
 DESKTOP_FILE = PLUGIN_NAME + ".desktop"
 ENABLE_KEY = "enable_" + PLUGIN_NAME
+OLD_ENABLE_KEY = "enable_" + OLD_PLUGIN_NAME
+MARKER = '"""Tik Manager 5 for Krita: written by tik dcc install."""'
 
 
 def desktop_text() -> str:
@@ -55,7 +62,7 @@ def package_text(bridge_path: str, engine_path: Optional[str] = None) -> str:
     listed = ", ".join(repr(str(p).replace("\\", "/")) for p in paths)
     return "\n".join(
         [
-            '"""Tik Manager 5 for Krita: written by tik dcc install."""',
+            MARKER,
             "import sys",
             "",
             "for _tik_path in (%s,):" % listed,
@@ -73,14 +80,15 @@ def package_text(bridge_path: str, engine_path: Optional[str] = None) -> str:
 
 
 def enable(kritarc: str) -> None:
-    """Set ``enable_tik_manager5=true`` under ``[python]`` in ``kritarc``, leaving every
-    other line as it was."""
+    """Set ``enable_tik_manager5_menu=true`` under ``[python]`` in ``kritarc``, leaving every
+    other line but the old plugin's as it was."""
     try:
         with open(kritarc, encoding="utf-8") as handle:
             lines = handle.read().splitlines()
     except FileNotFoundError:
         lines = []
-    lines = [line for line in lines if not line.strip().startswith(ENABLE_KEY + "=")]
+    ours = (ENABLE_KEY + "=", OLD_ENABLE_KEY + "=")
+    lines = [line for line in lines if not line.strip().startswith(ours)]
     if "[python]" in (line.strip() for line in lines):
         index = [line.strip() for line in lines].index("[python]")
         lines.insert(index + 1, ENABLE_KEY + "=true")
@@ -93,6 +101,16 @@ def enable(kritarc: str) -> None:
         os.makedirs(parent)
     with open(kritarc, "w", encoding="utf-8") as handle:
         handle.write("\n".join(lines) + "\n")
+
+
+def _remove_old(pykrita_dir: str) -> None:
+    """Remove the plugin an install before 5.0.0a3 wrote."""
+    package = os.path.join(pykrita_dir, OLD_PLUGIN_NAME)
+    if remove_written(os.path.join(package, "__init__.py"), MARKER):
+        shutil.rmtree(package)
+        desktop = os.path.join(pykrita_dir, OLD_PLUGIN_NAME + ".desktop")
+        if os.path.isfile(desktop):
+            os.remove(desktop)
 
 
 def install(
@@ -111,6 +129,7 @@ def install(
     init = os.path.join(package, "__init__.py")
     with open(init, "w", encoding="utf-8") as handle:
         handle.write(package_text(bridge_path or bridge_dir(), _engine_arg(engine_path)))
+    _remove_old(pykrita_dir)
     written = [desktop, init]
     if kritarc:
         enable(kritarc)
