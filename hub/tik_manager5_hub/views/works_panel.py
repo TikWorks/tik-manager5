@@ -336,6 +336,7 @@ class _VersionDelegate(_RowDelegate):
             meta = painter.fontMetrics().elidedText(meta, Qt.TextElideMode.ElideRight, room)
             painter.drawText(QRect(bx, rect.top() + line1 + 1, room, 18), 0, meta)
         else:
+            meta = painter.fontMetrics().elidedText(meta, right, end - x)
             painter.drawText(QRect(x, rect.top() + line2, rect.right() - x, 18), 0, meta)
         painter.setFont(self._font(option, 0))
         painter.setPen(QColor(palette.text))
