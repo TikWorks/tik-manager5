@@ -19,5 +19,7 @@ agree that your change is released under the same license.
 6. Branch from `main` and target `main`: it is the only long-lived branch (trunk-based, no
    `dev`). CI and the installer builds run on every pull request and must be green before
    it merges. Releases are cut by hand from `main` ([releasing](docs/maintaining/releasing.md)).
+7. After it merges, check the documentation against it and send what is missing as a small
+   follow-up ([how](docs/maintaining/documentation.md#after-a-pull-request-is-merged)).
 
 Use universal placeholder names in examples and tests (John Smith, Jane Doe).

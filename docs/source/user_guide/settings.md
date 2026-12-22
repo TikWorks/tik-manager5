@@ -59,6 +59,38 @@ Pictures and playblasts.
 ```{tik-settings} preview
 ```
 
+#### Thumbnail size
+
+**Thumbnail resolution** is the size Tik Manager captures the picture of a version at when you save. A screen region
+or an image of your own is made to fit in it too. It starts at 220 x 124. If you want to see more in the details
+panel and in the full view, make it bigger.
+
+```{admonition} Bigger thumbnails add up
+:class: warning
+
+Every version of every work keeps its own picture, and the versions list reads them from your project folder. At
+960 x 540 a picture takes about six times the space of one at 220 x 124, and about four times as long to read. That
+is nothing for a small project. For thousands of versions on a slow network drive, go up in small steps: 480 x 270
+is a good first one.
+```
+
+| Thumbnail resolution | One picture | 1,000 versions | To read one for the list |
+|---|---|---|---|
+| 220 x 124 (default) | 4 KB | 4.5 MB | 0.2 ms |
+| 480 x 270 | 10 KB | 10.5 MB | 0.3 ms |
+| 960 x 540 | 26 KB | 27 MB | 0.7 ms |
+
+:::{dropdown} How this was measured
+These are averages of 15 rendered pictures of the show in this documentation, saved as JPEG at quality 85 and read
+from a local disk by the hub's own code. A network drive adds its own time to each picture.
+
+Your scenes can be heavier. In Maya 2027, a plain shaded view took 19 KB at 960 x 540, and a view full of wireframe
+226 KB. In that test a save took 0.08 seconds, against 0.06 seconds at 220 x 124.
+:::
+
+A new size counts from the next save. Versions you already have keep their picture. To take one again, open it and
+choose **Re-take** on the picture.
+
 ### Scene checks
 
 What Tik Manager looks at before a save or an open.
@@ -77,7 +109,8 @@ What Tik Manager looks at before a save or an open.
 
 ### Categories
 
-See [Checks and extracts per category](../studio_guide/categories.md).
+Which categories new tasks are offered, which come ticked, and what each checks and writes. See
+[Categories in new tasks](../studio_guide/categories.md#categories-in-new-tasks).
 
 ### Metadata
 

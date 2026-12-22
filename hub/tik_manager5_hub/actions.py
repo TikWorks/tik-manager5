@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from tik_manager5.core.settings import category_names
+from tik_manager5.core.settings import category_names, ticked_categories
 from tik_manager5.plugins.ingest import bundle_extensions, rank_ingestors
 from tik_manager5_hub.api import HubError
 from tik_manager5_hub.dccs import (
@@ -289,9 +289,10 @@ def _presets(
     """Category presets and the ones ticked by default, for a subproject's type.
 
     ``categories`` are the project's category definitions (Settings > Categories:
-    ``{name: {type, archived}}``). As in TM4's New Task, the live ones of the subproject's
-    kind (asset or shot) and those for any task come ticked; the other kind's are offered
-    unticked. Without definitions, TM4's defaults.
+    ``{name: {type, archived, ticked}}``). As in TM4's New Task, the live ones of the
+    subproject's kind (asset or shot) and those for any task come ticked, unless Settings
+    says not to (TM5-194); the other kind's are offered unticked. Without definitions,
+    TM4's defaults.
     """
     kind = "shot" if str(subproject_type or "").strip().lower() in SHOT_TYPES else "asset"
     if categories is None:
@@ -303,9 +304,9 @@ def _presets(
                 "Comp",
             ]
         return [*ASSET_CATEGORIES, *SHOT_CATEGORIES], ["Model", "Rig", "LookDev"]
-    ticked = category_names(categories, kind=kind)
-    rest = [name for name in category_names(categories) if name not in ticked]
-    return [*ticked, *rest], ticked
+    fitting = category_names(categories, kind=kind)
+    rest = [name for name in category_names(categories) if name not in fitting]
+    return [*fitting, *rest], ticked_categories(categories, kind)
 
 
 class StructureActions:

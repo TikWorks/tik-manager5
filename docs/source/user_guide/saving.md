@@ -75,6 +75,9 @@ Every save takes a picture of your viewport. It is what makes a list of versions
 - **Paste** or **drag** an image onto it. An animated GIF works too, and plays when you point at it.
 - **Click it**, or press `Space` in the version list, to see it full size.
 
+If the pictures look soft, your studio can have them
+[captured bigger](settings.md#thumbnail-size). They are kept small to begin with, so that projects stay light.
+
 ### Movies
 
 **Create Preview** on the DCC's bar makes a playblast and keeps it with the version. The play

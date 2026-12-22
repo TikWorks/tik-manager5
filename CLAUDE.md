@@ -10,3 +10,4 @@
 - Run `ruff check .`, `ruff format --check .` and `pytest -q` before committing.
 - Use Tik Manager 4's terms exactly: project, subproject, task, category, work, work version, publish, publish version (see docs/source/developers_guide/schema.md).
 - tik_manager4 is a read-only reference. Port ideas, not code wholesale, and never write to that repo.
+- **Every branch looks after its documentation** (Arda, 2026-12-22). When your pull request is merged, whoever made it checks the documentation against what was merged and fixes it in a small follow-up pull request of its own. How, and what to check: "After a pull request is merged" in docs/maintaining/documentation.md.

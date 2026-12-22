@@ -133,7 +133,8 @@ def test_another_project_is_only_this_save_s_and_said(qtbot, api, project, tmp_p
 
     root, info = project
     other_root = tmp_path / "other"
-    shutil.copytree(root, other_root)
+    # The hub may be writing its snapshot in the background: its temporary file comes and goes.
+    shutil.copytree(root, other_root, ignore=shutil.ignore_patterns(".snapshot*.tmp"))
     other = local_api()
     other.hello()
     other.open_project(str(other_root))

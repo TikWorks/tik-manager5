@@ -69,6 +69,12 @@ def test_definitions_are_checked():
         st.check_value("categories", "Groom", {"type": "fx"}, "studio")
     with pytest.raises(st.InvalidSetting):
         st.check_value("categories", "Bad/Name", {"type": ""}, "studio")
+    # Ticked by default is what leaving it out means, so only "not ticked" is stored (TM5-194).
+    unticked = {"type": "asset", "archived": False, "ticked": False}
+    assert st.check_value("categories", "Groom", unticked, "studio") == unticked
+    assert "ticked" not in st.check_value("categories", "Groom", {"ticked": True}, "studio")
+    with pytest.raises(st.InvalidSetting, match="ticked"):
+        st.check_value("categories", "Groom", {"ticked": "no"}, "studio")
     combo = {"type": "combo", "enum": ["day", "night"], "default": "day"}
     assert st.check_value("metadata", "look", combo, "project") == combo
     with pytest.raises(st.InvalidSetting, match="choices"):
@@ -344,6 +350,15 @@ def test_plugin_settings_layer_studio_under_project(studio_dir, engine, shot):
         engine.set_setting("plugins", "alembic", ["not", "an", "object"])
     with pytest.raises(st.InvalidSetting, match="set for the project or studio"):
         st.check_value("plugins", "alembic", {}, "user")
+
+
+def test_a_new_task_starts_with_the_ticked_categories(engine, shot):
+    engine.set_setting("categories", "Assembly", {"type": "asset", "ticked": False})
+    engine.set_setting("categories", "Temp", {"type": "", "ticked": False})
+    categories = engine.settings().section("categories")
+    assert st.ticked_categories(categories, "asset") == ["Model", "LookDev", "Rig"]
+    assert "Temp" not in st.ticked_categories(categories, "shot")
+    assert "Assembly" in st.category_names(categories, kind="asset")  # still offered
 
 
 def test_a_rig_publishes_trigger_s_rig_and_extras_by_default(engine, shot):

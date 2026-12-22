@@ -314,6 +314,27 @@ def test_grab_region_offers_every_screen_and_returns_the_hub(qtbot, monkeypatch)
     assert hub.isVisible()
 
 
+def test_the_details_panel_shows_every_pixel_of_a_big_capture(window, project, qtbot, tmp_path):
+    """TM5-195: a 960 x 540 capture reaches the details panel whole, however wide the panel,
+    and the memory the big pictures take stays bounded."""
+    from tik_manager5_hub.views.thumbs import Thumbnails, thumbnails
+
+    big = _png(tmp_path / "capture.png", 960, 540)
+    details = window.details
+    thumbnails().clear()
+    details._thumbnail(big)
+    qtbot.waitUntil(lambda: details._thumbnail(big) is not None)
+    scale = min(1.0, 420 * details.devicePixelRatioF() / 540)  # it shows 420 high at most
+    assert details._thumbnail(big).height() == round(540 * scale)
+
+    cache = Thumbnails(workers=1, limit_mb=1)
+    for n in range(4):
+        path = _png(tmp_path / f"{n}.png", 400, 400)  # 0.6 MB each
+        cache.get(path, 400, 400, True)
+        qtbot.waitUntil(lambda p=path: cache.get(p, 400, 400, True) is not None)
+    assert len(cache._cache) == 1
+
+
 def test_the_details_thumbnail_reads_its_file_once_for_every_hover(qtbot, monkeypatch, tmp_path):
     """Whether the big thumbnail animates is read from its file on the first hover only;
     a file not synced yet is asked again."""
@@ -507,6 +528,29 @@ def test_the_versions_hover_filter_survives_the_hub_closing(window):
     )
     for event in (leave, move, QEvent(QEvent.Type.Hide)):
         assert panel.eventFilter(viewport, event) is False
+
+
+def test_maya_thumbnails_are_saved_lighter(qtbot, tmp_path):
+    """TM5-195: Maya ignores the JPEG quality it is given, so its file is saved again."""
+    from tik_bridge.handlers.maya import _lighten_jpeg
+
+    busy = QImage(960, 540, QImage.Format.Format_RGB32)
+    for x in range(0, 960):
+        for y in range(0, 540):
+            busy.setPixel(x, y, 0xFFFFFFFF if (x * y) % 7 < 2 else 0xFF336699)
+    path = tmp_path / "t.jpg"
+    assert busy.save(str(path), "JPG", 98)
+    before = path.stat().st_size
+    _lighten_jpeg(str(path))
+    after = path.stat().st_size
+    assert after < before * 0.8 and QImage(str(path)).size().toTuple() == (960, 540)
+    _lighten_jpeg(str(path))  # already light: never bigger
+    assert path.stat().st_size <= after
+
+    path.write_bytes(b"not an image")
+    _lighten_jpeg(str(path))
+    assert path.read_bytes() == b"not an image"  # left as Maya wrote it
+    assert [p.name for p in tmp_path.iterdir()] == ["t.jpg"]
 
 
 def test_max_thumbnails_fill_the_frame_and_previews_keep_the_whole_view(qtbot, tmp_path):

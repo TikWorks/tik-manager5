@@ -612,7 +612,7 @@ class _DefinitionsPage(_Page):
         self.categories = self.section == "categories"
         self.launch = self.section == "launch"
         columns = (
-            ["Name", "Type", "Archived", "Publish", "From", ""]
+            ["Name", "Type", "Ticked by default", "Archived", "Publish", "From", ""]
             if self.categories
             else ["Profile", "DCC", "Version", "Environment", "From", ""]
             if self.launch
@@ -710,18 +710,25 @@ class _DefinitionsPage(_Page):
             for text, data in (("Any task", ""), ("Asset tasks", "asset"), ("Shot tasks", "shot")):
                 kind.addItem(text, data)
             kind.setCurrentIndex(max(kind.findData(value.get("type", "")), 0))
+            ticked = QCheckBox()
+            ticked.setChecked(bool(value.get("ticked", True)))
+            ticked.setToolTip("New Task starts with this category ticked, in tasks of its type.")
             archived = QCheckBox()
             archived.setChecked(bool(value.get("archived")))
+            ticked.setHidden(archived.isChecked())  # New Task does not offer it at all
+            archived.toggled.connect(ticked.setHidden)
+            ticked.toggled.connect(lambda _on, k=key: self._edited(k))
             kind.currentIndexChanged.connect(lambda _i, k=key: self._edited(k))
             archived.toggled.connect(lambda _on, k=key: self._edited(k))
             self.table.setCellWidget(row, 1, kind)
-            self.table.setCellWidget(row, 2, _centered(archived))
+            self.table.setCellWidget(row, 2, _centered(ticked))
+            self.table.setCellWidget(row, 3, _centered(archived))
             publish = QPushButton(summary(value))
             set_role(publish, "small")
             publish.setToolTip("The validations and extracts a publish of this category runs.")
             publish.clicked.connect(lambda _=False, k=key: self.edit_publish(k))
-            self.table.setCellWidget(row, 3, publish)
-            widgets: list[QWidget] = [kind, archived]
+            self.table.setCellWidget(row, 4, publish)
+            widgets: list[QWidget] = [kind, ticked, archived]
         elif self.launch:
             dcc = QComboBox()
             for dcc_id in KNOWN_DCCS:
@@ -811,7 +818,7 @@ class _DefinitionsPage(_Page):
     def publish_edited(self, key: str, value: dict[str, Any]) -> None:
         row = self._row_of(key)
         self.table.item(row, 0).setData(Qt.ItemDataRole.UserRole + 1, dict(value))
-        self.table.cellWidget(row, 3).setText(summary(value))
+        self.table.cellWidget(row, 4).setText(summary(value))
         self._edited(key)
 
     def _row_of(self, key: str) -> int:
@@ -824,9 +831,13 @@ class _DefinitionsPage(_Page):
         row = self._row_of(key)
         widgets = self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)
         if self.categories:
-            kind, archived = widgets
-            kept = self.table.item(row, 0).data(Qt.ItemDataRole.UserRole + 1) or {}
-            return dict(kept, type=kind.currentData(), archived=archived.isChecked())
+            kind, ticked, archived = widgets
+            kept = dict(self.table.item(row, 0).data(Qt.ItemDataRole.UserRole + 1) or {})
+            kept.update(type=kind.currentData(), archived=archived.isChecked())
+            kept.pop("ticked", None)
+            if not ticked.isChecked():  # as stored: ticked is what leaving it out means
+                kept["ticked"] = False
+            return kept
         if self.launch:
             from tik_manager5.core import settings as st
 
