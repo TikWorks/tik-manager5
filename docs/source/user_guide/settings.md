@@ -68,7 +68,7 @@ panel and in the full view, make it bigger.
 ```{admonition} Bigger thumbnails add up
 :class: warning
 
-Every version of every work keeps its own picture, and the versions list reads them all from your project folder. At
+Every version of every work keeps its own picture, and the versions list reads them from your project folder. At
 960 x 540 a picture takes about six times the space of one at 220 x 124, and about four times as long to read. That
 is nothing for a small project. For thousands of versions on a slow network drive, go up in small steps: 480 x 270
 is a good first one.
