@@ -1,5 +1,5 @@
 # Tik Manager 5 jobs on macOS and Linux: make help, make dev, make check, make installer...
-# Every target runs packaging/make.py, which make.bat runs too (see docs/develop/packaging.md).
+# Every target runs packaging/make.py, which make.bat runs too (see docs/maintaining/packaging.md).
 # A target that takes a platform reads TARGET (win-x64, osx-arm64, osx-x64, linux-x64);
 # without it, the computer you run it on.
 
@@ -81,7 +81,7 @@ dcc-uninstall: ## Take it out of the DCCs again (DCC=...)
 	$(MAKE_PY) dcc-uninstall $(DCC)
 
 .PHONY: docs-ref
-docs-ref: ## Regenerate docs/reference from the code
+docs-ref: ## Regenerate the command line and sidecar pages from the code
 	$(MAKE_PY) docs-ref
 
 .PHONY: docs

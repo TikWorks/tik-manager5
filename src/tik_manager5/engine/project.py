@@ -457,7 +457,7 @@ class Projects:
         """Write one annotation. It supersedes what this index sees for (target, field).
 
         The index is refreshed first so the writer sees the latest state; ``body.supersedes``
-        lists every actor's latest annotation of the field (docs/reference/schema.md "Annotations").
+        lists every actor's latest annotation of the field (schema.md "Annotations").
         Notes are a log and supersede nothing. Reserved fields (``ingest``) are written only
         by their own module (``tik_manager5.inbox``), which passes ``reserved=True``.
         ``action`` replaces the one the field needs (omitting your own work, ``omit``).
@@ -587,7 +587,7 @@ class Projects:
         elif field == "deleted" and value is False:
             self._check_ancestors(target)  # work versions, publishes, publish versions
         body: dict[str, Any] = {"field": field, "value": value}
-        # Latest change wins: the edit supersedes what its writer saw (docs/reference/schema.md,
+        # Latest change wins: the edit supersedes what its writer saw (schema.md,
         # Annotations). Notes stay a log either way; this only picks the text to show.
         seen = self.ctx.index.latest_per_actor(target_id, field)
         body["supersedes"] = sorted(r.id for r in seen)
@@ -947,7 +947,7 @@ class Projects:
     def notes_of(self, principal: Principal, record_id: str) -> list[dict[str, Any]]:
         """The notes log of a work version or publish version: the notes it was saved with,
         then every note annotation (by record id, for display only). ``current`` marks the
-        text to show, picked by the annotation rule (docs/reference/schema.md, Annotations)."""
+        text to show, picked by the annotation rule (schema.md, Annotations)."""
         self.ctx.authorize(principal, "read", record_id)
         target = self._of_kind(record_id, VERSION_KINDS)
         index = self.ctx.index

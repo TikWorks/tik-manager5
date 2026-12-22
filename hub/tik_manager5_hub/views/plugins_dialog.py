@@ -308,7 +308,7 @@ class NewPluginDialog(QDialog):
         form = QFormLayout(self)
         self.kind = QComboBox()
         for kind in KINDS:
-            if kind != "extension":  # no template yet: see docs/develop/plugins.md
+            if kind != "extension":  # no template yet: see docs/source/developers_guide/plugins.md
                 self.kind.addItem(kind.title(), kind)
         self.name = QLineEdit()
         self.name.setPlaceholderText("my_check")

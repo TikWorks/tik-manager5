@@ -1,6 +1,6 @@
 """Draw the documentation's diagrams: one light and one dark SVG each, from this file.
 
-    python tools/docs/diagrams.py            # rewrite docs/images/diagrams/*.svg
+    python tools/docs/diagrams.py            # rewrite docs/source/images/diagrams/*.svg
 
 Standard library only. A diagram is a function that places boxes, arrows and words on a
 ``Sheet``; the same words and shapes are written once per theme. Text that would not fit its
@@ -12,7 +12,7 @@ from __future__ import annotations
 from html import escape
 from pathlib import Path
 
-OUT = Path(__file__).resolve().parents[2] / "docs" / "images" / "diagrams"
+OUT = Path(__file__).resolve().parents[2] / "docs" / "source" / "images" / "diagrams"
 FONT = "Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif"
 
 THEMES = {

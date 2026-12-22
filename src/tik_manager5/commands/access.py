@@ -10,7 +10,7 @@
 - ``tik access preview (--mode MODE | --role ROLE --capabilities A,B)``: who would lose what.
 - ``tik access acknowledge GRANT``: another owner acknowledges an owner recovery.
 - ``tik access acl-plan [--studio FOLDER]``: the Windows and POSIX permissions that make the
-  studio folder admin-only (docs/studio/protecting.md).
+  studio folder admin-only (docs/source/studio_guide/protecting.md).
 
 Everything is written as whoever this login is in the studio; the engine refuses what the
 rules refuse (yourself, more than you hold, the last owner).
@@ -34,7 +34,7 @@ def register(subparsers) -> None:
         "access",
         help="roles, grants and the access mode",
         description="Who may change what. Guardrails prevent mistakes, not malice; see "
-        "docs/studio/security-model.md for what each setup guarantees.",
+        "docs/source/studio_guide/security_model.md for what each setup guarantees.",
     )
     sub = parser.add_subparsers(dest="access_command", metavar="<subcommand>", required=True)
 

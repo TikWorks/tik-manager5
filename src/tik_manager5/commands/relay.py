@@ -11,7 +11,7 @@ On each artist's machine::
     tik relay offline ROOT on|off                  # when the relay is down and work must go on
     tik relay disable ROOT                         # back to claim files alone, for everyone
 
-See docs/decisions/0004-relay.md and docs/studio/relay.md.
+See docs/decisions/0004-relay.md and docs/source/studio_guide/relay.md.
 """
 
 from __future__ import annotations

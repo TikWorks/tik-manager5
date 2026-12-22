@@ -30,8 +30,8 @@ if TYPE_CHECKING:
 __all__ = ["DOCS_URL", "ISSUES_URL", "SUPPORT_URL", "HelpActions", "hub_facts"]
 
 REPO = "https://github.com/TikWorks/tik-manager5"
-#: Help > Documentation: the documentation index (docs/index.md), read on GitHub (TM5-163).
-DOCS_URL = f"{REPO}/blob/main/docs/index.md"
+#: Help > Documentation: the documentation index (docs/source/index.md), read on GitHub (TM5-163).
+DOCS_URL = f"{REPO}/blob/main/docs/source/index.md"
 ISSUES_URL = f"{REPO}/issues/new"
 SUPPORT_URL = "https://www.patreon.com/c/tikmanager"
 #: The automatic check runs at most this often (seconds).
