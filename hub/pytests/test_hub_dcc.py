@@ -1309,10 +1309,10 @@ def test_a_cut_label_says_the_whole_text_in_its_tooltip(qtbot):
     label = ElidedLabel()
     qtbot.addWidget(label)
     label.setText("Sequences / SEQ010 / SH0010 / anim")
-    label.resize(label.fontMetrics().horizontalAdvance(label.text()) + 20, 20)
+    label.resize(5000, 20)  # far more than it needs, in any font
     label.grab()
     assert label.toolTip() == ""
-    label.resize(label.width() // 2, 20)
+    label.resize(40, 20)
     label.grab()
     assert label.toolTip() == label.text() == "Sequences / SEQ010 / SH0010 / anim"
 
