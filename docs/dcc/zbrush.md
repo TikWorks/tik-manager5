@@ -11,6 +11,12 @@ Start ZBrush once before you install Tik Manager. If you installed first, start 
 `tik dcc install zbrush`.
 :::
 
+```{figure} /images/dcc/zbrush-menu.webp
+:alt: Tik Manager in the ZPlugin menu of ZBrush
+
+Tik Manager in the ZPlugin menu of ZBrush
+```
+
 ## Good to know
 
 - A work is a whole project (`.zpr`) or a single tool (`.ztl`).

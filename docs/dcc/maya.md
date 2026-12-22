@@ -6,6 +6,18 @@
 | **Where to find it** | The **Tik Manager** menu and the **TikManager5** shelf |
 | **State** | Tested end to end in the real application. |
 
+```{figure} /images/dcc/maya-menu.webp
+:alt: The Tik Manager menu and shelf in Maya
+
+The Tik Manager menu and shelf in Maya
+```
+
+```{figure} /images/dcc/maya-hub.webp
+:alt: The hub attached to Maya
+
+The hub attached to Maya
+```
+
 ## Hotkeys
 
 | Keys | |
@@ -25,6 +37,26 @@ They work once you use a hotkey set of your own, because Maya locks its default 
 - **Tools** in the hub has **Set FPS**, **Set Frame Range** and **Apply Project Settings**.
 - **Create Preview** makes a playblast of each camera, with the look you chose in the
   [preview settings](../studio/settings.md#preview).
+
+## In pictures
+
+```{figure} /images/dcc/maya-save-new-work.webp
+:alt: Save New Work in Maya
+
+**Save New Work**: a scene that is not in the project yet.
+```
+
+```{figure} /images/dcc/maya-increment.webp
+:alt: New Version in Maya
+
+**New Version**: straight from the menu, without the hub.
+```
+
+```{figure} /images/dcc/maya-inventory.webp
+:alt: The Scene Inventory in Maya
+
+What the scene uses, and whether there is something newer.
+```
 
 ## What it can check, write and bring in
 

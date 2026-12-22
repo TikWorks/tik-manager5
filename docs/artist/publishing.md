@@ -8,8 +8,10 @@ Scene**.
 
 ## The Publish window
 
-```{image} /images/dcc/blender-publish.webp
-:alt: The Publish window over Blender
+```{figure} /images/dcc/maya-publish.webp
+:alt: The Publish window over Maya, with two failed checks
+
+Two checks failed. **Select** shows where, and **Fix** repairs what it can.
 ```
 
 ### Validations
@@ -43,6 +45,12 @@ animation. Your lead or TD [decides that](../studio/categories.md).
 Write what others need to know: what changed, what is still missing. Then click **Publish**.
 
 ## After it
+
+```{figure} /images/dcc/maya-publish-done.webp
+:alt: The Publish window after a successful publish
+
+The same scene, fixed and published.
+```
 
 ```{image} /images/hub/details-publish.webp
 :alt: The details of a published version: live and promoted, with its four files

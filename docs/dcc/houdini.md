@@ -6,6 +6,18 @@
 | **Where to find it** | The **Tik Manager** menu and shelf |
 | **State** | Tested end to end in the real application. |
 
+```{figure} /images/dcc/houdini-menu.webp
+:alt: The Tik Manager menu in Houdini
+
+The Tik Manager menu in Houdini
+```
+
+```{figure} /images/dcc/houdini-hub.webp
+:alt: The hub attached to Houdini
+
+The hub attached to Houdini
+```
+
 ## Tik Import nodes
 
 Houdini gets two nodes that load a publish: **Tik Import** for SOPs, and one for LOPs.

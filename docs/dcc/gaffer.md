@@ -6,6 +6,12 @@
 | **Where to find it** | The **Tik Manager** menu in every script window |
 | **State** | Built and tested, but it has had less time in the real application. [Tell us](https://github.com/TikWorks/tik-manager5/issues) what breaks. |
 
+```{figure} /images/dcc/gaffer-menu.webp
+:alt: The Tik Manager menu in Gaffer
+
+The Tik Manager menu in Gaffer
+```
+
 ## Good to know
 
 - Each window's menu acts on the script of that window.

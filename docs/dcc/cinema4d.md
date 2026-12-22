@@ -10,6 +10,12 @@
 Start Cinema 4D once before you install Tik Manager. The folder it installs into appears on the first start.
 :::
 
+```{figure} /images/dcc/cinema4d-menu.webp
+:alt: The Tik Manager menu in Cinema 4D
+
+The Tik Manager menu in Cinema 4D
+```
+
 ## Good to know
 
 - The published `.c4d` is a copy. Your open document keeps its name and its unsaved changes.

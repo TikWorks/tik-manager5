@@ -6,6 +6,18 @@
 | **Where to find it** | The **Tik Manager** menu in the main menu bar |
 | **State** | Tested end to end in the real application. |
 
+```{figure} /images/dcc/3dsmax-menu.webp
+:alt: The Tik Manager menu in 3ds Max
+
+The Tik Manager menu in 3ds Max
+```
+
+```{figure} /images/dcc/3dsmax-hub.webp
+:alt: The hub attached to 3ds Max
+
+The hub attached to 3ds Max
+```
+
 ## Good to know
 
 - Each tool is also a macro in the **Tik Manager** category of **Customize User Interface**, so you can put it on a

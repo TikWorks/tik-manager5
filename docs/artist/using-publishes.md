@@ -22,6 +22,12 @@ Beside the buttons you can choose **which version** the link follows:
 - **Follow LIVE** always reads the newest live version.
 - **Follow PROMOTED** always reads the version a supervisor has promoted.
 
+```{figure} /images/dcc/maya-reference.webp
+:alt: A published model referenced into a Maya scene
+
+The same in Maya.
+```
+
 ## Keep up to date
 
 When something your scene uses has a newer live version, the hub says so on the version:

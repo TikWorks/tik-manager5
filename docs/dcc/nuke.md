@@ -6,6 +6,18 @@
 | **Where to find it** | The **Tik Manager** menu and toolbar |
 | **State** | Tested end to end in the real application. |
 
+```{figure} /images/dcc/nuke-menu.webp
+:alt: The Tik Manager menu in Nuke
+
+The Tik Manager menu in Nuke
+```
+
+```{figure} /images/dcc/nuke-hub.webp
+:alt: The hub attached to Nuke
+
+The hub attached to Nuke
+```
+
 ## Good to know
 
 - Publishing renders every enabled Write node through the frame range set for the category, and records
