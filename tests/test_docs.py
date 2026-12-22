@@ -79,7 +79,8 @@ def test_every_page_is_in_a_menu():
         for block in re.findall(r"```\{toctree\}(.*?)```", text, re.S):
             for line in block.splitlines():
                 entry = re.sub(r".*<(.*)>", r"\1", line.strip())
-                if entry and not entry.startswith(":"):
+                # Windows cannot resolve a wildcard; ``glob`` below covers those folders.
+                if entry and not entry.startswith(":") and "*" not in entry:
                     listed.add((page.parent / entry).resolve().with_suffix(".md"))
     glob = {"decisions", "design"}  # their index pages list what is in the folder
     lost = [p for p in _pages() if p not in listed and p.relative_to(DOCS).parts[0] not in glob]
