@@ -1287,9 +1287,14 @@ def test_the_dcc_bar_does_not_hold_the_window_wide(maya_window):
     window.reveal(info["anim_category_id"], info["anim_work_id"])
     window.settle()
     assert window.dcc_bar.detail.text().startswith("Not a work yet")
-    window.resize(1100, 700)
-    window.settle()
-    assert window.width() == 1100
+    # Compared, not a number of pixels: the fonts of the test machines differ a lot.
+    detail = window.dcc_bar.detail
+    hint, least = detail.text(), window.minimumSizeHint().width()
+    for text in ("", hint * 5):
+        detail.setText(text)
+        window.settle()
+        assert window.minimumSizeHint().width() == least
+    detail.setText(hint)
     # The header's buttons show their whole text at the narrowest.
     window.resize(window.minimumSizeHint())
     window.settle()
