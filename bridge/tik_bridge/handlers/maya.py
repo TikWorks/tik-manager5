@@ -59,6 +59,16 @@ def _mel():
     return mel
 
 
+def nodes_of_type(kind: str, **flags) -> List[str]:
+    """``cmds.ls(type=kind)``; none for a type Maya does not know. Asked for a type whose
+    plug-in is not loaded, ``ls`` raises nothing but prints "Unknown object type", and the
+    checks that run after every save would show it to the artist each time."""
+    cmds = _cmds()
+    # An abstract type (shape, dagNode) is listed as "shape (abstract)".
+    known = {entry.split(" ")[0] for entry in cmds.allNodeTypes(includeAbstract=True) or []}
+    return list(cmds.ls(type=kind, **flags) or []) if kind in known else []
+
+
 def file_type_for(path: str) -> str:
     ext = os.path.splitext(str(path))[1].lower()
     try:
@@ -287,11 +297,7 @@ class MayaHandler(DccHandler):
         for path in cmds.file(query=True, reference=True) or []:
             paths.append(path.split("{")[0])  # "rig.ma{2}": the second copy of rig.ma
         for node_type, attr in (("gpuCache", "cacheFileName"), ("AlembicNode", "abc_File")):
-            try:
-                nodes = cmds.ls(type=node_type) or []
-            except RuntimeError:  # the type is unknown while its plug-in is not loaded
-                continue
-            for node in nodes:
+            for node in nodes_of_type(node_type):
                 if cmds.referenceQuery(node, isNodeReferenced=True):
                     continue
                 paths.append(cmds.getAttr("%s.%s" % (node, attr)) or "")

@@ -42,6 +42,9 @@ class FakeCmds(types.ModuleType):
         self.selected = []
         self.deleted = []
 
+    def allNodeTypes(self, includeAbstract=False):  # noqa: N802, N803 - Maya's names
+        return ["shape (abstract)", "unknown", *self.types.values()]
+
     def add(self, path, kind="transform"):
         self.types[path] = kind
 
@@ -437,13 +440,15 @@ def test_unique_names_renames_deepest_first(registry, maya):
 def test_forbidden_nodes_skip_a_type_whose_plugin_is_not_loaded(registry, maya):
     ls = maya.ls
 
-    def strict_ls(*args, **kwargs):  # as Maya: an unregistered type raises
+    def strict_ls(*args, **kwargs):  # Maya prints a warning after every save
         kinds = kwargs.get("type") or []
-        if "tikVendorNode" in (kinds if isinstance(kinds, list) else [kinds]):
-            raise RuntimeError("Unknown object type: tikVendorNode")
+        asked = kinds if isinstance(kinds, list) else [kinds]
+        assert not {"tikVendorNode", "ilrUIOptionsNode"} & set(asked), "Unknown object type"
         return ls(*args, **kwargs)
 
     maya.ls = strict_ls
+    turtle = registry.get("validator", "turtle", "maya").plugin()
+    assert turtle.run(PluginContext()).message == "No Turtle nodes."
     plugin = registry.get("validator", "forbidden_nodes", "maya").plugin()
     ctx = PluginContext().with_settings({"node_types": ["unknown", "tikVendorNode"]})
     assert plugin.run(ctx).message == "No forbidden nodes."

@@ -248,7 +248,8 @@ class MaxHandler(DccHandler):
     def _capture_thumbnail(self, abs_path: str, width: int, height: int) -> bool:
         if _rt().isNetServer():
             return False  # rendering on the farm: no viewport
-        fit_viewport(abs_path, width, height, letterbox=True)
+        with clean_viewport():
+            fit_viewport(abs_path, width, height, fill=True)
         return True
 
     # -- timeline --------------------------------------------------------------------------
@@ -324,12 +325,13 @@ class MaxHandler(DccHandler):
         rt.clearSelection()  # TM4: no selection highlight in previews
         try:
             view.setCamera(node)
-            for frame in range(int(frames[0]), int(frames[1]) + 1):
-                rt.sliderTime = frame
-                rt.completeRedraw()
-                path = os.path.join(folder, "%s.%04d.%s" % (stem, frame, ext))
-                # The viewport rarely has the preview's aspect: fit it, never stretch it.
-                fit_viewport(path, int(size[0]), int(size[1]), letterbox=True)
+            with clean_viewport():
+                for frame in range(int(frames[0]), int(frames[1]) + 1):
+                    rt.sliderTime = frame
+                    rt.completeRedraw()
+                    path = os.path.join(folder, "%s.%04d.%s" % (stem, frame, ext))
+                    # The viewport rarely has the preview's aspect: never stretch or cut it.
+                    fit_viewport(path, int(size[0]), int(size[1]), fill=False)
         finally:
             if before_camera is not None:
                 view.setCamera(before_camera)
@@ -712,29 +714,64 @@ def _source_of(base) -> str:
     return ""
 
 
-def fit_viewport(path: str, width: int, height: int, letterbox: bool) -> None:
-    """Save the active viewport as an image of ``width`` x ``height`` at ``path``:
-    letterboxed into black at its own aspect (thumbnails and preview frames, TM4's way),
-    or stretched to it (only for a viewport already at that aspect)."""
+@contextlib.contextmanager
+def clean_viewport() -> Iterator[None]:
+    """The viewports without their label ("[+] [Perspective]...") and ViewCube, which a
+    grab would show; the artist's own settings are put back afterwards."""
     rt = _rt()
+    before = []
+    for owner, name in ((rt.ViewportButtonMgr, "EnableButtons"), (rt.ViewCubeOps, "Visibility")):
+        before.append((owner, name, getattr(owner, name)))
+    try:
+        for owner, name, _shown in before:
+            setattr(owner, name, False)
+        # Without this redraw the label stays in the grab when the cube was off already.
+        rt.completeRedraw()
+        yield
+    finally:
+        for owner, name, shown in before:
+            setattr(owner, name, shown)
+        rt.completeRedraw()
+
+
+def fit_viewport(path: str, width: int, height: int, fill: bool) -> None:
+    """Save the active viewport as an image of ``width`` x ``height`` at ``path``, at its
+    own aspect: ``fill`` covers the image and cuts what is over (thumbnails), else the
+    whole view shows on black (preview frames, whose framing must not change)."""
+    rt = _rt()
+    raw = "%s.grab.png" % os.path.splitext(str(path))[0]
     grab = rt.gw.getViewportDib()
     try:
-        frame = rt.bitmap(width, height, color=rt.color(0, 0, 0))
-        if letterbox:
-            ratio = float(grab.width) / float(grab.height or 1)
-            if ratio <= float(width) / float(height):
-                fit_w, fit_h = int(height * ratio), height
-            else:
-                fit_w, fit_h = width, int(width / ratio)
-            resized = rt.bitmap(fit_w, fit_h, color=rt.color(0, 0, 0))
-            rt.copy(grab, resized)
-            offset = rt.point2((width - fit_w) * 0.5, (height - fit_h) * 0.5)
-            rt.pasteBitmap(resized, frame, rt.point2(0, 0), offset)
-            rt.close(resized)
-        else:
-            rt.copy(grab, frame)
-        frame.filename = str(path)
-        rt.save(frame)
-        rt.close(frame)
+        grab.filename = raw
+        rt.save(grab)
     finally:
         rt.close(grab)
+    try:
+        fit_image(raw, str(path), width, height, fill)
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(raw)
+
+
+def fit_image(source: str, path: str, width: int, height: int, fill: bool) -> None:
+    """``source`` scaled into ``path`` (see ``fit_viewport``). With Qt: 3ds Max's own bitmap
+    copy neither smooths nor keeps the colours (the result is too bright)."""
+    from tik_bridge.qt import QtCore, QtGui, qt_enum
+
+    image = QtGui.QImage(source)
+    if image.isNull():
+        raise RuntimeError("the viewport could not be captured")
+    aspect = "KeepAspectRatioByExpanding" if fill else "KeepAspectRatio"
+    image = image.scaled(
+        QtCore.QSize(width, height),
+        qt_enum("AspectRatioMode", aspect),
+        qt_enum("TransformationMode", "SmoothTransformation"),
+    )
+    left, top = (width - image.width()) // 2, (height - image.height()) // 2
+    frame = QtGui.QImage(width, height, QtGui.QImage.Format_RGB32)
+    frame.fill(QtGui.QColor(0, 0, 0))
+    painter = QtGui.QPainter(frame)
+    painter.drawImage(left, top, image)
+    painter.end()
+    if not frame.save(path, None, 92):
+        raise RuntimeError("could not write %s" % path)
