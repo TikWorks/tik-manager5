@@ -30,9 +30,15 @@ __all__ = [
 _AUTHOR_NAMES: dict[str, str] = {}
 
 
-def set_author_names(names: dict[str, str] | None) -> None:
+def set_author_names(names: dict[str, str] | None) -> bool:
+    """Keep the studio people's names by id; True when they are not the ones kept before,
+    so what already shows an author needs drawing again."""
+    names = dict(names or {})
+    if names == _AUTHOR_NAMES:
+        return False
     _AUTHOR_NAMES.clear()
-    _AUTHOR_NAMES.update(names or {})
+    _AUTHOR_NAMES.update(names)
+    return True
 
 
 def author_name(author: str) -> str:

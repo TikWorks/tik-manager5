@@ -50,6 +50,7 @@ from tik_manager5_hub.views.display import (
     resized,
     version_meta,
 )
+from tik_manager5_hub.views.elided_label import ElidedLabel
 from tik_manager5_hub.views.filter_bar import FilterBar, FilterMenu
 from tik_manager5_hub.views.task_bar import TaskBar
 from tik_manager5_hub.views.thumbnail_tools import ANIMATED, is_animated
@@ -71,10 +72,11 @@ def _rounded(painter: QPainter, rect: QRect, radius: float, color: QColor) -> No
 RADIUS = 2
 
 
-def _badge(painter: QPainter, x: int, y: int, text: str, fg: str, font: QFont) -> int:
-    """Draw ``text`` in its colour at (x, y) (its vertical centre), a word and not a pill;
-    return its right edge."""
+def _badge(painter: QPainter, x: int, y: int, text: str, fg: str, font: QFont, room: int) -> int:
+    """Draw ``text`` in its colour at (x, y) (its vertical centre), a word and not a pill,
+    cut to ``room``; return its right edge."""
     painter.setFont(resized(font, 1))
+    text = painter.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, max(room, 0))
     width = painter.fontMetrics().horizontalAdvance(text)
     painter.setPen(QColor(fg))
     painter.drawText(QRect(x, y - 9, width, 18), Qt.AlignmentFlag.AlignVCenter, text)
@@ -112,8 +114,9 @@ class _RowDelegate(QStyledItemDelegate):
 
 class _WorkDelegate(_RowDelegate):
     """One line per work: its DCC tile, its name and, on the right, who has it open and
-    how many versions it has. The rest (DCC name, creator, publish state in words) is in
-    the row's tooltip and the details panel, so the list stays quiet.
+    how many versions it has (publish versions on the Publish tab). The rest (DCC name,
+    creator, publish state in words) is in the row's tooltip and the details panel, so the
+    list stays quiet.
 
     The tile is the DCC's own logo, as in TM4. Never published shows in it: a published
     work's logo is in colour, an unpublished one's in faded greys. A DCC without a logo
@@ -310,15 +313,18 @@ class _VersionDelegate(_RowDelegate):
         bx = x + painter.fontMetrics().horizontalAdvance(title) + 8
         small = self._font(option, -2, bold=True)
         cy = rect.top() + line1 + 10
+        right, end = Qt.TextElideMode.ElideRight, rect.right() - 10
         for text, fg, _bg in version.get("badges", []):
-            bx = _badge(painter, bx, cy, text, palette[fg], small) + 8
+            bx = _badge(painter, bx, cy, text, palette[fg], small, end - bx) + 8
         for who in version.get("open_by_names", []):
+            if end - bx < 40:
+                break  # no room to say it; the details panel does
             painter.setBrush(QColor(palette.live))
             painter.setPen(Qt.PenStyle.NoPen)
             painter.drawEllipse(bx, cy - 3, 6, 6)
             painter.setPen(QColor(palette.live))
             painter.setFont(self._font(option, -1))
-            text = f"open by {who}"
+            text = painter.fontMetrics().elidedText(f"open by {who}", right, end - bx - 10)
             painter.drawText(QRect(bx + 10, cy - 9, 300, 18), Qt.AlignmentFlag.AlignVCenter, text)
             bx += 10 + painter.fontMetrics().horizontalAdvance(text) + 10
         painter.setFont(self._font(option, -1))
@@ -330,6 +336,7 @@ class _VersionDelegate(_RowDelegate):
             meta = painter.fontMetrics().elidedText(meta, Qt.TextElideMode.ElideRight, room)
             painter.drawText(QRect(bx, rect.top() + line1 + 1, room, 18), 0, meta)
         else:
+            meta = painter.fontMetrics().elidedText(meta, right, end - x)
             painter.drawText(QRect(x, rect.top() + line2, rect.right() - x, 18), 0, meta)
         painter.setFont(self._font(option, 0))
         painter.setPen(QColor(palette.text))
@@ -362,7 +369,8 @@ def work_tip(work: dict[str, Any]) -> str:
     count = int(work.get("version_count") or 0)
     facts = [display_name(work.get("dcc")) if work.get("dcc") else ""]
     if count:
-        facts.append(f"{count} version{'s' if count != 1 else ''}")
+        word = work.get("version_word") or "version"
+        facts.append(f"{count} {word}{'s' if count != 1 else ''}")
     creator = creator_text(work)
     if creator:
         facts.append(f"created by {creator}")
@@ -432,6 +440,7 @@ class WorksPanel(QFrame):
     NO_ASSIGNMENTS = "No one is assigned to tasks in this project yet"
 
     WORKS, PUBLISH = 0, 1
+    LEAST_WIDTH = 420
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -444,9 +453,10 @@ class WorksPanel(QFrame):
         header = QHBoxLayout()
         titles = QVBoxLayout()
         titles.setSpacing(0)
-        self.breadcrumb = QLabel("")
+        # Cut from the left: where it ends says most.
+        self.breadcrumb = ElidedLabel(Qt.TextElideMode.ElideLeft)
         set_role(self.breadcrumb, "muted")
-        self.title = QLabel("")
+        self.title = ElidedLabel(least=70)
         set_role(self.title, "title")
         titles.addWidget(self.breadcrumb)
         titles.addWidget(self.title)
@@ -455,6 +465,7 @@ class WorksPanel(QFrame):
         self.actions.setSpacing(6)
         header.addLayout(self.actions)
         layout.addLayout(header)
+        self._header = header
         # The task's status and people (TM5-176), when one task is picked.
         self.task_bar = TaskBar()
         layout.addWidget(self.task_bar)
@@ -600,6 +611,12 @@ class WorksPanel(QFrame):
             return
         event.acceptProposedAction()
         self.paths_dropped.emit(paths)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt's name
+        """Wide enough for the header's buttons in full (a DCC adds two)."""
+        margins = self.layout().contentsMargins()
+        header = self._header.minimumSize().width() + margins.left() + margins.right()
+        return QSize(max(self.LEAST_WIDTH, header), super().minimumSizeHint().height())
 
     # -- state ---------------------------------------------------------------------------
 
@@ -942,13 +959,20 @@ class WorksPanel(QFrame):
     def update_rows(self, view: QListWidget, change) -> None:
         """Replace each row's item with ``change(item)`` in place: no selection change,
         no signals, just a repaint."""
+        tip = work_tip if view is self.works else _row_tip
         for i in range(view.count()):
             item = view.item(i)
             old = item.data(ITEM_ROLE)
             new = change(old)
             if new is not old and new != old:
                 item.setData(ITEM_ROLE, new)
-                item.setToolTip(_row_tip(new))
+                item.setToolTip(tip(new))
+
+    def show_author_names(self) -> None:
+        """The works' tooltips name their creator: write them again."""
+        for i in range(self.works.count()):
+            item = self.works.item(i)
+            item.setToolTip(work_tip(item.data(ITEM_ROLE) or {}))
 
     def selected_work(self) -> dict[str, Any] | None:
         item = self.works.currentItem()

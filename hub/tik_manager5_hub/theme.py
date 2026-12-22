@@ -344,6 +344,13 @@ QHeaderView::section {{ background: {surface_alt}; color: {muted}; border: none;
                        font-size: 11px; font-weight: 600; }}
 QTableCornerButton::section {{ background: {surface_alt}; border: none; }}
 
+QTabWidget::pane {{ background: {background}; border: none; border-top: 1px solid {border}; }}
+QTabBar {{ background: transparent; qproperty-drawBase: 0; }}
+QTabBar::tab {{ background: transparent; border: none; border-bottom: 2px solid transparent;
+               padding: 6px 4px; margin-right: 14px; color: {muted}; }}
+QTabBar::tab:hover {{ color: {text}; }}
+QTabBar::tab:selected {{ color: {text}; border-bottom: 2px solid {accent}; }}
+
 QMenu {{ background: {surface}; border: 1px solid {border}; padding: 4px; }}
 QMenu::item {{ padding: 5px 22px 5px 14px; }}
 QMenuBar {{ background: {background}; border: none; padding: 0 4px; }}

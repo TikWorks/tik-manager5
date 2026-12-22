@@ -33,7 +33,7 @@ def load_tools(window: MainWindow) -> list[dict[str, Any]]:
     problem = ""
     if window.api.dcc and window.api.is_open:
         try:
-            found = window.api.call("dcc.extensions")
+            found = window.ask_dcc("dcc.extensions")
             tools = list(found.get("extensions") or [])
         except HubError as exc:
             problem = f"Could not list the tools: {exc.message}"
@@ -52,14 +52,14 @@ def run_tool(window: MainWindow, name: str) -> bool:
     label = str(tool.get("label") or name)
 
     def run() -> dict[str, Any]:
-        result = window.api.call("dcc.run_extension", name=name)
+        result = window.ask_dcc("dcc.run_extension", name=name)
         if result.get("ok") is False:
             raise HubError(str(result.get("message") or f"{label} failed."), "DccRefused", result)
         return result
 
     try:
         if tool.get("previews"):
-            dry = window.api.call("dcc.run_extension", name=name, dry_run=True)
+            dry = window.ask_dcc("dcc.run_extension", name=name, dry_run=True)
             if not dry.get("ok"):
                 window.set_status(str(dry.get("message") or f"{label} cannot run."), error=True)
                 return False
@@ -87,9 +87,9 @@ def run_tool(window: MainWindow, name: str) -> bool:
             result = run()
     except HubError as exc:
         window.set_status(f"{label}: {exc.message}", error=True)
-        window.refresh_dcc_state()
+        window.refresh_dcc_state_later()
         return False
-    window.refresh_dcc_state()
+    window.refresh_dcc_state_later()
     window.set_status(str(result.get("message") or f"{label} done."))
     window.status_text.setToolTip("\n".join(str(d) for d in result.get("details") or []))
     return True

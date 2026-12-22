@@ -7,6 +7,7 @@ referenced forbidden node is reported but never deleted from here (fix it upstre
 
 from __future__ import annotations
 
+from tik_bridge.handlers.maya import nodes_of_type
 from tik_bridge.plugins.maya import _checks
 from tik_bridge.plugins.maya._maya import cmds
 from tik_manager5.plugins import Setting, ValidationResult, Validator
@@ -26,14 +27,9 @@ class ForbiddenNodes(Validator):
     }
 
     def _found(self, context):
-        c = cmds()
         found = {}  # an ordered set: first-seen order, no list scan per node
         for kind in context.settings.get("node_types") or []:
-            try:
-                nodes = c.ls(type=kind, long=True) or []
-            except RuntimeError:  # the type is unknown without its plug-in
-                continue
-            found.update(dict.fromkeys(nodes))
+            found.update(dict.fromkeys(nodes_of_type(kind, long=True)))
         return list(found)
 
     def check(self, context):

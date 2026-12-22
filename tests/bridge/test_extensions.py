@@ -300,6 +300,7 @@ def test_mayas_reload_all_references_skips_unloaded_ones(monkeypatch):
             False if isNodeReferenced else node != "camRN"
         ),
         file=lambda loadReference=None: calls.append(("load", loadReference)),
+        allNodeTypes=lambda includeAbstract=False: ["reference", "gpuCache"],
         gpuCache=lambda nodes, edit=True, refresh=True: calls.append(("gpu", tuple(nodes))),
     )
     maya = types.ModuleType("maya")
@@ -321,15 +322,15 @@ def test_mayas_reload_all_references_without_the_gpucache_plugin(monkeypatch):
     calls = []
     references = []
 
-    def ls(type=None):  # as Maya: gpuCache is unknown while its plug-in is not loaded
-        if type == "gpuCache":
-            raise RuntimeError("Unknown object type: gpuCache")
+    def ls(type=None):  # as Maya: a warning while the plug-in is not loaded
+        assert type != "gpuCache", "Warning: Unknown object type: gpuCache"
         return list(references) if type == "reference" else []
 
     cmds = types.SimpleNamespace(
         ls=ls,
         referenceQuery=lambda node, isLoaded=False, isNodeReferenced=False: not isNodeReferenced,
         file=lambda loadReference=None: calls.append(("load", loadReference)),
+        allNodeTypes=lambda includeAbstract=False: ["reference"],
     )
     maya = types.ModuleType("maya")
     maya.cmds = cmds
@@ -361,6 +362,7 @@ def test_mayas_reload_all_references_leaves_nested_ones_to_their_parent(monkeypa
         }.get(type, []),
         referenceQuery=reference_query,
         file=lambda loadReference=None: calls.append(("load", loadReference)),
+        allNodeTypes=lambda includeAbstract=False: ["reference", "gpuCache"],
         gpuCache=lambda nodes, edit=True, refresh=True: calls.append(("gpu", tuple(nodes))),
     )
     maya = types.ModuleType("maya")

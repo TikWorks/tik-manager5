@@ -67,6 +67,7 @@ def test_project_tree(api, opened):
     assert by_id[opened["work"]["id"]]["type"] == "maya"
     assert by_id[publish_id]["parent_id"] == opened["work"]["id"]
     assert by_id[publish_id]["name"] == "anim_Animation_main"
+    assert by_id[publish_id]["version_count"] == 1
 
     c("annotations.set", target_id=opened["shot"]["id"], field="label", value="Shot 10")
     c("annotations.set", target_id=publish_id, field="deleted", value=True)

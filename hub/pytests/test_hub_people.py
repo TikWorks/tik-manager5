@@ -268,6 +268,61 @@ def test_import_a_tm4_commons(qtbot, window, tmp_path, login, monkeypatch):
         set_author_names({})
 
 
+def test_names_read_after_the_first_view_replace_the_ids(window, project, monkeypatch):
+    """The studio's names come after the lists are drawn: what shows a person's id until
+    then (the details, a work's tooltip) shows the name, and a failed read keeps it."""
+    from PySide6.QtWidgets import QLabel
+
+    from tik_manager5_hub.api import HubError
+    from tik_manager5_hub.views.display import set_author_names
+
+    def shown():
+        labels = " | ".join(label.text() for label in window.details.findChildren(QLabel))
+        return labels, window.works_panel.works.currentItem().toolTip()
+
+    root, info = project
+    window.open_project(str(root))
+    window.settle()
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    author = window.works_panel.selected_version()["record"]["created_by"]
+    assert all(author in text for text in shown())
+
+    whoami = window.api.raw("access.whoami", handle=window.api.handle)
+    try:
+        chip = window.person_chip
+        real = window.api.raw
+
+        def named(method, **params):
+            if method == "access.whoami":
+                return {**whoami, "names": {author: "Jane Doe"}}
+            return real(method, **params)
+
+        monkeypatch.setattr(window.api, "raw", named)
+        window.refresh_status_chips()
+        window.settle()
+        assert all("Jane Doe" in text and author not in text for text in shown())
+
+        redrawn = []
+        chip.names_changed.connect(lambda: redrawn.append(1))
+        window.refresh_status_chips()  # every half minute: the same names draw nothing
+        window.settle()
+
+        def failing(method, **params):
+            if method == "access.whoami":
+                raise HubError("busy", "The studio folder is not answering.")
+            return real(method, **params)
+
+        monkeypatch.setattr(window.api, "raw", failing)
+        window.refresh_status_chips()
+        window.settle()
+        window.on_version_selected(window.works_panel.selected_version())
+        assert not redrawn
+        assert all("Jane Doe" in text for text in shown())
+    finally:
+        set_author_names({})
+
+
 def test_people_page_works_on_the_studio_it_shows(qtbot, window, studio_world, tmp_path):
     """The open project's studio (X) is not the user's default (Y): the People page lists
     and changes X, the studio it shows."""

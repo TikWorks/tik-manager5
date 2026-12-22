@@ -507,3 +507,22 @@ def test_the_versions_hover_filter_survives_the_hub_closing(window):
     )
     for event in (leave, move, QEvent(QEvent.Type.Hide)):
         assert panel.eventFilter(viewport, event) is False
+
+
+def test_max_thumbnails_fill_the_frame_and_previews_keep_the_whole_view(qtbot, tmp_path):
+    """3ds Max's grabs are fitted with Qt (tik_bridge.handlers.max): black bars only where
+    a preview must keep its framing, and the colours stay what the viewport shows."""
+    from PySide6.QtGui import QColor, QImage
+
+    from tik_bridge.handlers.max import fit_image
+
+    grab = QImage(1400, 900, QImage.Format.Format_RGB32)
+    grab.fill(QColor(90, 90, 90))
+    source, out = str(tmp_path / "grab.png"), str(tmp_path / "out.jpg")
+    assert grab.save(source)
+    for fill, corner in ((True, 90), (False, 0)):
+        fit_image(source, out, 220, 124, fill)
+        image = QImage(out)
+        assert (image.width(), image.height()) == (220, 124)
+        assert abs(image.pixelColor(2, 60).red() - corner) <= 3
+        assert abs(image.pixelColor(110, 62).red() - 90) <= 3

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from tik_manager5_hub.views.works_panel import WorksPanel
+from tik_manager5_hub.views.works_panel import WorksPanel, work_tip
 
 
 def _node(window, kind, label):
@@ -139,7 +139,13 @@ def test_publish_mode_says_so_and_counts_hidden_works(window, project):
     assert not panel.publish_bar.isHidden()
     assert panel.works_title.text() == "Published works"
     assert panel.publish_text.text() == "1 work without a publish is hidden."
-    assert [w["label"] for w in _items(panel.works)] == ["model_Model_main"]
+    (work,) = _items(panel.works)
+    assert work["label"] == "model_Model_main"
+    # The row counts what the tab lists: publish versions, not work versions.
+    panel.works.setCurrentRow(0)
+    window.settle()
+    assert work["version_count"] == panel.versions.count() == 2
+    assert "2 publish versions" in work_tip(work)
     panel.show_works_button.click()
     window.settle()
     assert panel.tab == WorksPanel.WORKS and panel.publish_bar.isHidden()

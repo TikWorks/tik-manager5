@@ -6,6 +6,7 @@ finds the nodes by type as well as by TM4's fixed names.
 
 from __future__ import annotations
 
+from tik_bridge.handlers.maya import nodes_of_type
 from tik_bridge.plugins.maya import _checks
 from tik_bridge.plugins.maya._maya import cmds
 from tik_manager5.plugins import ValidationResult, Validator
@@ -16,16 +17,14 @@ TURTLE_NODES = (
     "TurtleRenderOptions",
     "TurtleUIOptions",
 )
+TURTLE_TYPES = ("ilrBakeLayer", "ilrBakeLayerManager", "ilrOptionsNode", "ilrUIOptionsNode")
 
 
 def turtle_nodes():
     c = cmds()
     found = dict.fromkeys(c.ls(list(TURTLE_NODES), long=True) or [])  # an ordered set
-    for kind in ("ilrBakeLayer", "ilrBakeLayerManager", "ilrOptionsNode", "ilrUIOptionsNode"):
-        try:
-            found.update(dict.fromkeys(c.ls(type=kind, long=True) or []))
-        except RuntimeError:  # the type is unknown without the plugin
-            pass
+    for kind in TURTLE_TYPES:  # unknown without the plug-in
+        found.update(dict.fromkeys(nodes_of_type(kind, long=True)))
     return list(found)
 
 

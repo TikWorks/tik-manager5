@@ -104,6 +104,9 @@ class PersonChip(QPushButton):
     """The header's one person chip: ``access.whoami`` for the open project (or the user's
     studio), with the person's role rather than the principal's type."""
 
+    #: The studio people's names changed: authors already on screen need drawing again.
+    names_changed = Signal()
+
     def __init__(self, parent=None):
         super().__init__("", parent)
         self.setObjectName("chip:person")
@@ -126,5 +129,7 @@ class PersonChip(QPushButton):
     def show_whoami(self, whoami: dict[str, Any] | None) -> None:
         self.whoami = whoami
         self.loaded = whoami is not None
-        set_author_names((whoami or {}).get("names"))
         _show(self, *whoami_chip(whoami))
+        # A failed read says nothing about the names: the known ones stay.
+        if whoami is not None and set_author_names(whoami.get("names")):
+            self.names_changed.emit()

@@ -12,7 +12,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from PySide6.QtCore import QObject, Signal, Slot
+from PySide6.QtCore import QEventLoop, QObject, Signal, Slot
 
 __all__ = ["POLL_MS", "Background", "Poller"]
 
@@ -49,6 +49,10 @@ class Background:
     def busy(self) -> bool:
         """True while a job runs or its result has not reached the UI thread yet."""
         return self._pending > 0
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
 
     def _finish(self, callback: Callable[[], None] | None) -> Callable[[], None]:
         def finish():
@@ -89,6 +93,23 @@ class Background:
                 return
             self._pending += 1
         self._pool.submit(work)
+
+    def wait(self, fn: Callable[[], Any]) -> Any:
+        """``fn()`` on a worker thread, its result here: for the few answers the UI thread
+        cannot go on without. Meanwhile the window keeps answering the system (not the
+        artist's clicks), so a DCC that owns the window and waits on it is never hung by
+        the hub waiting on that DCC. Raises what ``fn`` raised; RuntimeError once closed."""
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("the window is closing")
+            future = self._pool.submit(fn)
+        loop = QEventLoop()
+        # Also called when a shutdown cancels it, so the loop always ends.
+        future.add_done_callback(lambda _f: self.on_ui(loop.quit))
+        loop.exec(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+        if future.cancelled() or not future.done():
+            raise RuntimeError("the window is closing")
+        return future.result()
 
     def shutdown(self) -> None:
         with self._lock:

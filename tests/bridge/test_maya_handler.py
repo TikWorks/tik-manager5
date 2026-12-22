@@ -170,6 +170,9 @@ class FakeCmds:
     def nodeType(self, node):  # noqa: N802
         return self.nodes[node]["type"]
 
+    def allNodeTypes(self, includeAbstract=False):  # noqa: N802, N803 - Maya's names
+        return ["shape (abstract)", *(node["type"] for node in self.nodes.values())]
+
     def ls(self, *args, **kwargs):
         if kwargs.get("dag"):
             return list(self.dag)
@@ -386,17 +389,18 @@ def test_read_input_paths(maya):
     ]
 
 
-def test_read_input_paths_skips_a_type_whose_plugin_is_not_loaded(maya):
+def test_read_input_paths_never_asks_for_a_type_whose_plugin_is_not_loaded(maya):
     cmds, _ = maya
     cmds.references = ["/pub/rig.ma"]
     cmds.add_node("|hero|heroShape", "gpuCache")
     cmds.nodes["|hero|heroShape"]["attrs"]["cacheFileName"] = ["/pub/hero.abc", True]
     ls = cmds.ls
 
-    def strict_ls(*args, **kwargs):  # as Maya: AlembicNode is unknown without AbcImport
-        if kwargs.get("type") == "AlembicNode":
-            raise RuntimeError("Unknown object type: AlembicNode")
+    def strict_ls(*args, **kwargs):  # Maya prints a warning the artist sees, raising nothing
+        assert kwargs.get("type") != "AlembicNode", "Warning: Unknown object type: AlembicNode"
         return ls(*args, **kwargs)
+
+    cmds.allNodeTypes = lambda includeAbstract=False: ["shape (abstract)", "gpuCache"]
 
     cmds.ls = strict_ls
     assert MayaHandler().read_input_paths() == ["/pub/rig.ma", "/pub/hero.abc"]

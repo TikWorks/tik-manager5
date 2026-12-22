@@ -28,7 +28,7 @@ class PluginActions:
 
         def done(result: dict[str, Any]) -> None:
             self.unsetCursor()
-            self.refresh_dcc_state()
+            self.refresh_dcc_state_later()
             self.set_status(result.get("message") or "Done")
 
         def failed(exc: BaseException) -> None:

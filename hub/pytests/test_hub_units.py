@@ -792,3 +792,28 @@ def test_import_publish_takes_the_element_the_dcc_can_when_the_entry_is_not():
     scene = dict(source, path="hero.mb")
     DccActions.import_publish(window, dict(version, elements=[rig, scene]), reference=False)
     assert asked[-1] == ("source", None, "import")
+
+
+def test_tabs_are_the_themes_background_not_black(qtbot):
+    """On the Qt the installers ship (6.8) an unstyled tab pane drew pure black."""
+    from PySide6.QtWidgets import QApplication, QDialog, QTabWidget, QTreeWidget, QVBoxLayout
+
+    from tik_manager5_hub import theme
+
+    app = QApplication.instance()
+    before = app.styleSheet(), app.palette()
+    try:
+        for name, palette in (("light", theme.LIGHT), ("dark", theme.DARK)):
+            theme.apply_theme(app, name)
+            dialog = QDialog()
+            qtbot.addWidget(dialog)
+            tabs = QTabWidget()
+            tabs.addTab(QTreeWidget(), "Uses")
+            QVBoxLayout(dialog).addWidget(tabs)
+            dialog.resize(300, 200)
+            dialog.show()
+            shown = dialog.grab().toImage().pixelColor(150, 150).name()
+            assert shown.upper() == palette.background
+    finally:
+        app.setStyleSheet(before[0])
+        app.setPalette(before[1])

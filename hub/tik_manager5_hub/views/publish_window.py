@@ -65,6 +65,18 @@ STATES = {
 POLL_MS = 250
 
 
+def _unsaved_text(plan: dict[str, Any]) -> str:
+    """Where a publish keeps the scene's unsaved changes (decisions 0017 and 0018)."""
+    if plan.get("saves_over", True):
+        return (
+            f"The scene has unsaved changes: they are saved over v{plan['work_version']:03d} first."
+        )
+    return (
+        f"The scene has unsaved changes, and v{plan['work_version']:03d} cannot be saved over: "
+        "they are saved as a new work version first."
+    )
+
+
 class PublishWindow(QDialog):
     """``api`` is attached to the DCC's sidecar; ``background`` runs the calls. On success
     ``result`` holds the publish's DccResult and the dialog is accepted."""
@@ -247,7 +259,7 @@ class PublishWindow(QDialog):
         sub = f"From work version v{plan['work_version']:03d}. "
         sub += "The number is claimed when the files are written."
         if plan.get("modified"):
-            sub += " The scene has unsaved changes: they are saved as a work version first."
+            sub += " " + _unsaved_text(plan)
         if plan.get("details"):
             sub += "\n" + "\n".join(plan["details"])
         folder = self._folder_text()

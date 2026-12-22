@@ -45,7 +45,15 @@ def use(monkeypatch, year=2025):
     module = make_pymxs(year)
     monkeypatch.setitem(sys.modules, "pymxs", module)
     monkeypatch.delenv("TIK_PROJECT_ROOT", raising=False)
-    return module.runtime
+    rt = module.runtime
+    rt.fits = []
+
+    def fit(source, path, width, height, fill):  # the real one needs Qt, as 3ds Max has
+        rt.fits.append((Path(path).name, (width, height), fill))
+        Path(path).write_bytes(Path(source).read_bytes())
+
+    monkeypatch.setattr("tik_bridge.handlers.max.fit_image", fit)
+    return rt
 
 
 @pytest.fixture
@@ -113,11 +121,20 @@ def test_handler_basics(rt, tmp_path):
     assert handler.get_resolution() == (2048, 858)
 
 
-def test_thumbnail_letterboxes_the_viewport(rt, tmp_path):
+def test_thumbnail_fills_the_frame_without_the_viewports_label(rt, tmp_path):
     path = tmp_path / "thumb.jpg"
     assert MaxHandler().capture_thumbnail(str(path), 220, 124)
     assert path.read_bytes() == b"image"
-    assert rt.captures[-1][3] == (220, 124)
+    assert rt.fits == [("thumb.jpg", (220, 124), True)]
+    assert [p.name for p in tmp_path.iterdir()] == ["thumb.jpg"]  # the raw grab is gone
+    assert rt.overlays == [(False, False)]
+    assert rt.ViewportButtonMgr.EnableButtons and rt.ViewCubeOps.Visibility  # put back
+    # Put back after a failure too, and a cube the artist hides stays hidden.
+    rt.ViewCubeOps.Visibility = False
+    good, rt.save = rt.save, None
+    assert MaxHandler().capture_thumbnail(str(path), 220, 124) is False
+    rt.save = good
+    assert rt.ViewportButtonMgr.EnableButtons and not rt.ViewCubeOps.Visibility
     rt.net_server = True
     assert MaxHandler().capture_thumbnail(str(path), 220, 124) is False
 
@@ -346,16 +363,14 @@ def test_preview_captures_each_camera_and_puts_the_view_back(registry, rt, tmp_p
         "side_cam": {"extension": ".jpg", "path": "side_cam.1-2#.jpg", "sequential": True},
     }
     assert [c[:3] for c in rt.captures] == [
-        ("shotCam.0001.jpg", "shotCam", 1),
-        ("shotCam.0002.jpg", "shotCam", 2),
-        ("side_cam.0001.jpg", "side cam", 1),
-        ("side_cam.0002.jpg", "side cam", 2),
+        ("shotCam.0001.grab.png", "shotCam", 1),
+        ("shotCam.0002.grab.png", "shotCam", 2),
+        ("side_cam.0001.grab.png", "side cam", 1),
+        ("side_cam.0002.grab.png", "side cam", 2),
     ]
-    assert rt.captures[0][3] == (1920, 1080)
+    assert set(rt.overlays) == {(False, False)} and rt.ViewportButtonMgr.EnableButtons
     # The 1400x900 viewport is fitted into the frame at its own aspect, never stretched.
-    assert rt.copies and all(
-        abs(src[0] / src[1] - dst[0] / dst[1]) < 0.01 for src, dst in rt.copies
-    )
+    assert rt.fits[0] == ("shotCam.0001.jpg", (1920, 1080), False) and len(rt.fits) == 4
     assert rt.view.camera is None and rt.view.type == "view_persp_user"
     assert rt.view.tm == "user tm" and rt.sliderTime.frame == 12
     assert [n.name for n in rt.selection] == ["hero_body"]

@@ -151,6 +151,7 @@ def test_save_over_the_only_copy_of_a_publish_becomes_increment_version(session,
     engine.publish(session.context().work_version_id, extract, "model")
     assert session.context().frozen
     assert session.context().label.endswith("v001, yours, published")
+    assert session.publish_plan()["saves_over"] is False
 
     handler.modified = True
     result = session.save("tweak")
@@ -209,6 +210,8 @@ def test_publish_saves_unsaved_changes_over_the_work_version_it_publishes(
 
     first = start(session, project).work_version
     handler.modified = True
+    plan = session.publish_plan()  # what the publish window says beforehand
+    assert plan["modified"] and plan["saves_over"] is True
     result = session.publish("lighting fixes")
     assert result.ok
     assert result.details == [

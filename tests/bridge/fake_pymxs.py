@@ -386,15 +386,13 @@ def make_pymxs(year=2025):
     )
     rt.completeRedraw = lambda: None
     rt.gw = types.SimpleNamespace(getViewportDib=lambda: Bitmap(1600, 900))
-    rt.bitmap = lambda w, h, color=None: Bitmap(w, h)
-    rt.copies = []  # (source size, target size) of each bitmap copy
-    rt.copy = lambda source, target: rt.copies.append(
-        ((source.width, source.height), (target.width, target.height))
-    )
-    rt.pasteBitmap = lambda *a: None
+    rt.ViewportButtonMgr = types.SimpleNamespace(EnableButtons=True)
+    rt.ViewCubeOps = types.SimpleNamespace(Visibility=True)
+    rt.overlays = []  # (label shown, cube shown) at each grab
     rt.close = lambda bitmap: None
 
     def save(bitmap):
+        rt.overlays.append((rt.ViewportButtonMgr.EnableButtons, rt.ViewCubeOps.Visibility))
         rt.captures.append(
             (
                 Path(bitmap.filename).name,
