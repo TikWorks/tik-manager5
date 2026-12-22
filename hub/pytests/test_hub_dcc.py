@@ -1301,8 +1301,20 @@ def test_the_dcc_bar_does_not_hold_the_window_wide(maya_window):
     for button in (window.save_new_work_button, window.ingest_button, window.launch_button):
         assert button.width() >= button.sizeHint().width(), button.text()
     assert window.works_panel.title.width() >= 70
-    window.dcc_bar.detail.grab()
-    assert window.dcc_bar.detail.toolTip() == window.dcc_bar.detail.text()  # cut: whole here
+
+
+def test_a_cut_label_says_the_whole_text_in_its_tooltip(qtbot):
+    from tik_manager5_hub.views.elided_label import ElidedLabel
+
+    label = ElidedLabel()
+    qtbot.addWidget(label)
+    label.setText("Sequences / SEQ010 / SH0010 / anim")
+    label.resize(label.fontMetrics().horizontalAdvance(label.text()) + 20, 20)
+    label.grab()
+    assert label.toolTip() == ""
+    label.resize(label.width() // 2, 20)
+    label.grab()
+    assert label.toolTip() == label.text() == "Sequences / SEQ010 / SH0010 / anim"
 
 
 def test_the_publish_window_says_where_unsaved_changes_go():
