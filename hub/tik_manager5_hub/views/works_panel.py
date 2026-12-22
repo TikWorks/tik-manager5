@@ -959,13 +959,20 @@ class WorksPanel(QFrame):
     def update_rows(self, view: QListWidget, change) -> None:
         """Replace each row's item with ``change(item)`` in place: no selection change,
         no signals, just a repaint."""
+        tip = work_tip if view is self.works else _row_tip
         for i in range(view.count()):
             item = view.item(i)
             old = item.data(ITEM_ROLE)
             new = change(old)
             if new is not old and new != old:
                 item.setData(ITEM_ROLE, new)
-                item.setToolTip(_row_tip(new))
+                item.setToolTip(tip(new))
+
+    def show_author_names(self) -> None:
+        """The works' tooltips name their creator: write them again."""
+        for i in range(self.works.count()):
+            item = self.works.item(i)
+            item.setToolTip(work_tip(item.data(ITEM_ROLE) or {}))
 
     def selected_work(self) -> dict[str, Any] | None:
         item = self.works.currentItem()

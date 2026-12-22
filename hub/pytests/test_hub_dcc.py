@@ -1249,6 +1249,34 @@ def test_a_reload_never_waits_for_a_busy_dcc(maya_window, monkeypatch):
     assert all(t is not threading.main_thread() for _m, t in asked)
 
 
+def test_what_follows_a_save_never_waits_for_a_busy_dcc(maya_window, dialogs, monkeypatch):
+    """Seen in Nuke 15: right after a new work was saved, Nuke still showed its Progress
+    window while the hub read the scene's state on the window's thread, and both hung."""
+    import threading
+    import time
+
+    window, info, _runtime = maya_window
+    window.reveal(info["anim_category_id"])
+    window.settle()
+    after, seen = window._after_scene_action, {}
+
+    def still_busy(result, status):
+        release, asked = _busy_dcc(window, monkeypatch)
+        began = time.monotonic()
+        after(result, status)
+        window.reload()
+        seen.update(took=time.monotonic() - began, asked=asked)
+        release.set()
+
+    monkeypatch.setattr(window, "_after_scene_action", still_busy)
+    dialogs.answers = [{"name": "busy"}]
+    window.save_new_work()
+    window.settle()
+    assert seen["took"] < 5.0
+    assert seen["asked"] and all(t is not threading.main_thread() for _m, t in seen["asked"])
+    assert window.dcc_bar.scene.text() == "anim_Animation_busy v001"
+
+
 def test_the_window_answers_while_it_waits_for_the_dcc(maya_window, monkeypatch):
     """Some answers are needed before going on (are there unsaved changes?): the window
     still processes events meanwhile, so a DCC waiting on it goes on and then answers."""

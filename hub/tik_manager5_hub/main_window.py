@@ -1204,26 +1204,36 @@ class MainWindow(
             self.works_panel.update_rows(
                 self.works_panel.works, lambda w: {**w, "open_by": found.get(w["id"], [])}
             )
-            work = self.works_panel.selected_work()
-            if work is not None:
-                rows = [
-                    {**v, "open_by_names": self._open_by_names(work, v)}
-                    for v in self.works_panel._all_versions
-                    if v.get("kind") == "work_version"
-                ]
-                marked = {v["id"]: v for v in mark_not_latest(rows, self._dcc_open_version())}
-                panel = self.works_panel
-                panel._all_versions = [marked.get(v.get("id"), v) for v in panel._all_versions]
-                self.works_panel.update_rows(
-                    self.works_panel.versions, lambda v: marked.get(v.get("id"), v)
-                )
-                self.on_version_selected(self.works_panel.selected_version())
+            self._show_open_by()
 
         self.background.run(fetch, show, lambda _exc: None)
 
     def _dcc_open_version(self) -> str | None:
         """The work version the attached DCC has open, if any."""
         return ((self.dcc_state or {}).get("context") or {}).get("work_version_id")
+
+    def _show_open_by(self) -> None:
+        """Write who has each shown version open on its row, and draw the details again."""
+        panel, work = self.works_panel, self.works_panel.selected_work()
+        if work is None:
+            return
+        rows = [
+            {**v, "open_by_names": self._open_by_names(work, v)}
+            for v in panel._all_versions
+            if v.get("kind") == "work_version"
+        ]
+        marked = {v["id"]: v for v in mark_not_latest(rows, self._dcc_open_version())}
+        panel._all_versions = [marked.get(v.get("id"), v) for v in panel._all_versions]
+        panel.update_rows(panel.versions, lambda v: marked.get(v.get("id"), v))
+        self.on_version_selected(panel.selected_version())
+
+    def show_author_names(self) -> None:
+        """The studio people's names are read after the first view (a slow share must not
+        hold the window back): put them where a raw id shows until then."""
+        self.works_panel.show_author_names()
+        self._show_open_by()
+        for view in (self.works_panel.works, self.works_panel.versions):
+            view.viewport().update()
 
     def _open_by_names(self, work: dict[str, Any], version: dict[str, Any]) -> list[str]:
         return [

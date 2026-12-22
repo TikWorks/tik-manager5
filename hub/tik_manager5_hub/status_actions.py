@@ -42,6 +42,7 @@ class StatusActions:
         # One studio chip and one person chip: the studio binding and lock state, and the
         # person's role (TM5-121..124), not the principal's type.
         self.person_chip = PersonChip()
+        self.person_chip.names_changed.connect(self.show_author_names)
         self.studio_chip = StudioChip()
         self.studio_chip.changed.connect(self._studio_chip_changed)
         self._chip_whoami_fresh = False
