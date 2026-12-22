@@ -66,9 +66,9 @@ def test_documentation_and_report_go_to_the_studio_or_tik(window, opened_urls):
     window.open_documentation()
     window.report_problem()
     assert opened_urls[0] == DOCS_URL
-    # The documentation index of this repository (TM5-163), read on GitHub.
-    page = DOCS_URL.split("/blob/main/", 1)[1]
-    assert page == "docs/source/index.md" and (Path(__file__).parents[2] / page).is_file()
+    # The site Read the Docs builds from docs/source (TM5-163): conf.py names the same address.
+    conf = Path(__file__).parents[2] / "docs" / "source" / "conf.py"
+    assert f'ogp_site_url = "{DOCS_URL}"' in conf.read_text(encoding="utf-8")
     assert opened_urls[1].startswith(ISSUES_URL + "?body=")
     body = urllib.parse.parse_qs(urllib.parse.urlparse(opened_urls[1]).query)["body"][0]
     assert "Hub 0.1.0" in body and "PySide6" in body

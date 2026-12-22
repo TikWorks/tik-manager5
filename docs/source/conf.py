@@ -88,7 +88,7 @@ html_theme_options = {
         "color-background-border": "#333333",
     },
 }
-ogp_site_url = "https://tik-manager5.readthedocs.io/"
+ogp_site_url = "https://tikmanager.readthedocs.io/"
 ogp_image = "_static/social.png"
 copybutton_prompt_text = r"\$ |> "
 copybutton_prompt_is_regexp = True
