@@ -60,8 +60,11 @@ STAMP_INGEST_PROP = "tik_ingest"
 
 USD_EXTENSIONS = (".usd", ".usda", ".usdc", ".usdz")
 
-#: TM4 rendered the thumbnail 10x larger and scaled it down; 4x is enough for 220px.
+#: TM4 rendered the thumbnail 10x larger and scaled it down, for smooth edges; 4x is enough,
+#: and less for a big thumbnail: its longer side never renders above ``THUMBNAIL_RENDER_MAX``
+#: (or its own size), so a save stays quick (TM5-195).
 THUMBNAIL_SUPERSAMPLE = 4
+THUMBNAIL_RENDER_MAX = 1920
 
 _IMAGE_FORMATS = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG"}
 #: Preview format -> Blender's image file format.
@@ -333,8 +336,10 @@ class BlenderHandler(DccHandler):
             image_settings.color_mode = "RGB"
             render.filepath = _native(abs_path)
             render.use_file_extension = True
-            render.resolution_x = width * THUMBNAIL_SUPERSAMPLE
-            render.resolution_y = height * THUMBNAIL_SUPERSAMPLE
+            fits = THUMBNAIL_RENDER_MAX // max(width, height, 1)
+            scale = max(1, min(THUMBNAIL_SUPERSAMPLE, fits))
+            render.resolution_x = width * scale
+            render.resolution_y = height * scale
             render.resolution_percentage = 100
             try:
                 with _viewport_context():

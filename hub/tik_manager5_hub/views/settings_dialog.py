@@ -64,7 +64,7 @@ from tik_manager5_hub.dccs import (
     split_executable_key,
     version_in_path,
 )
-from tik_manager5_hub.settings import THEMES, THUMBNAIL_SIZES, HubSettings
+from tik_manager5_hub.settings import THEMES, HubSettings
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.category_publish import (
     CategoryPublishDialog,
@@ -1073,35 +1073,19 @@ class _GeneralPage(_KeysPage):
         )
         self.projects_root.set_value(dialog.hub.projects_root)
         self.projects_root.changed.connect(dialog.hub_changed)
-        # How big the versions list shows its thumbnails (TM5-195): this person's taste. The
-        # size they are saved at is the project's and the studio's (Preview).
-        self.thumbnails = QComboBox()
-        for name, (label, _height) in THUMBNAIL_SIZES.items():
-            self.thumbnails.addItem(label, name)
-        self.thumbnails.setCurrentIndex(max(self.thumbnails.findData(dialog.hub.thumbnails), 0))
-        self.thumbnails.currentIndexChanged.connect(lambda _i: dialog.hub_changed())
         grid.addWidget(QLabel("Theme"), 0, 0)
         grid.addWidget(self.theme, 0, 1)
-        grid.addWidget(QLabel("Thumbnail size"), 1, 0)
-        grid.addWidget(self.thumbnails, 1, 1)
-        thumbnails_hint = QLabel(
-            "How big the versions list shows them. The size they are saved at is Thumbnail "
-            "resolution, in the project's or the studio's Preview settings."
-        )
-        thumbnails_hint.setWordWrap(True)
-        set_role(thumbnails_hint, "muted")
-        grid.addWidget(thumbnails_hint, 2, 1)
-        grid.addWidget(QLabel("Projects root"), 3, 0)
-        grid.addWidget(self.projects_root, 3, 1)
+        grid.addWidget(QLabel("Projects root"), 1, 0)
+        grid.addWidget(self.projects_root, 1, 1)
         hint = QLabel("Set Project lists the projects in this folder.")
         set_role(hint, "muted")
-        grid.addWidget(hint, 4, 1)
+        grid.addWidget(hint, 2, 1)
         self.plugin_dirs = QPlainTextEdit("\n".join(dialog.hub.plugin_dirs))
         self.plugin_dirs.setPlaceholderText("One folder per line")
         self.plugin_dirs.setFixedHeight(76)
         self.plugin_dirs.textChanged.connect(dialog.hub_changed)
-        grid.addWidget(QLabel("Plugin folders"), 5, 0, Qt.AlignmentFlag.AlignTop)
-        grid.addWidget(self.plugin_dirs, 5, 1)
+        grid.addWidget(QLabel("Plugin folders"), 3, 0, Qt.AlignmentFlag.AlignTop)
+        grid.addWidget(self.plugin_dirs, 3, 1)
         plugins_hint = QLabel(
             "Validators, extracts and ingests a DCC started from the hub loads, after the "
             "studio's (<studio folder>/plugins), the project's (.tik/plugins) and your own. "
@@ -1109,28 +1093,21 @@ class _GeneralPage(_KeysPage):
         )
         plugins_hint.setWordWrap(True)
         set_role(plugins_hint, "muted")
-        grid.addWidget(plugins_hint, 6, 1)
+        grid.addWidget(plugins_hint, 4, 1)
         self.layout_.insertWidget(self.layout_.count() - 2, grid_holder)
-        labels = [grid.itemAtPosition(row, 0).widget() for row in (0, 1, 3, 5)]
+        labels = [grid.itemAtPosition(row, 0).widget() for row in (0, 1, 3)]
         self.add_search_row("hub_theme", "Theme light dark colours colors", labels[0], self.theme)
-        self.add_search_row(
-            "hub_thumbnails",
-            f"Thumbnail size {thumbnails_hint.text()}",
-            labels[1],
-            self.thumbnails,
-            thumbnails_hint,
-        )
         self.add_search_row(
             "hub_projects_root",
             f"Projects root {hint.text()}",
-            labels[2],
+            labels[1],
             self.projects_root,
             hint,
         )
         self.add_search_row(
             "hub_plugin_dirs",
             f"Plugin folders {plugins_hint.text()}",
-            labels[3],
+            labels[2],
             self.plugin_dirs,
             plugins_hint,
         )
@@ -1396,7 +1373,6 @@ class SettingsDialog(QDialog):
         general = self.pages.get("user/general")
         if isinstance(general, _GeneralPage):
             draft["theme"] = general.theme.currentData()
-            draft["thumbnails"] = general.thumbnails.currentData()
             draft["projects_root"] = general.projects_root.value()
             draft["plugin_dirs"] = general.plugin_dirs_value()
         return draft
@@ -1406,9 +1382,6 @@ class SettingsDialog(QDialog):
         general = self.pages.get("user/general")
         if isinstance(general, _GeneralPage) and "theme" in draft:
             general.theme.setCurrentIndex(max(general.theme.findData(draft["theme"]), 0))
-            general.thumbnails.setCurrentIndex(
-                max(general.thumbnails.findData(draft["thumbnails"]), 0)
-            )
             general.projects_root.set_value(draft["projects_root"])
             general.plugin_dirs.setPlainText("\n".join(draft["plugin_dirs"]))
         self.dcc_page.table.setRowCount(0)
@@ -1700,7 +1673,6 @@ class SettingsDialog(QDialog):
             general = self.pages.get("user/general")
             if isinstance(general, _GeneralPage):
                 self.hub.theme = general.theme.currentData()
-                self.hub.thumbnails = general.thumbnails.currentData()
                 self.hub.projects_root = general.projects_root.value()
                 self.hub.plugin_dirs = general.plugin_dirs_value()
             self.hub.dcc_executables = self.dcc_page.executables()

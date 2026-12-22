@@ -48,6 +48,9 @@ from tik_manager5_hub.views.thumbs import thumbnails
 __all__ = ["DetailsPanel", "ThumbPreview", "issue_badge", "parse_ratio"]
 
 PREVIEW_W, PREVIEW_H = 366, 206
+#: The biggest the thumbnail shows, whatever the panel's width: this high, and as wide as the
+#: widest display ratio (2.39:1) makes it.
+PREVIEW_MAX_W, PREVIEW_MAX_H = 1004, 420
 
 
 def parse_ratio(text: Any) -> float | None:
@@ -90,7 +93,7 @@ class ThumbPreview(QLabel):
             policy.setHeightForWidth(True)
             self.setSizePolicy(policy)
             self.setMinimumHeight(90)
-            self.setMaximumHeight(420)
+            self.setMaximumHeight(PREVIEW_MAX_H)
         else:
             self.setFixedHeight(PREVIEW_H)
             self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -157,7 +160,7 @@ class ThumbPreview(QLabel):
     def heightForWidth(self, width: int) -> int:  # noqa: N802
         if not self.ratio:
             return PREVIEW_H
-        return max(90, min(420, round(width / self.ratio)))
+        return max(90, min(PREVIEW_MAX_H, round(width / self.ratio)))
 
     def sizeHint(self) -> QSize:  # noqa: N802
         width = max(PREVIEW_W, 1)
@@ -412,7 +415,7 @@ class DetailsPanel(QFrame):
             lambda source, path: self.thumbnail_replace_requested.emit(version, source, path)
         )
         self._preview_label, self._preview_path = preview, path
-        self._set_preview(thumbnails().get(path, PREVIEW_W * 2, PREVIEW_H * 2, fit=True))
+        self._set_preview(self._thumbnail(path))
         self.body.addWidget(preview)
         self.body.addSpacing(8)
 
@@ -427,13 +430,20 @@ class DetailsPanel(QFrame):
         tools.append(("file", "File", "Use an image, GIF or WebP file (or drop one here)"))
         return tools
 
+    def _thumbnail(self, path: str | None):
+        """The thumbnail with every pixel this screen can show of it (TM5-195)."""
+        scale = self.devicePixelRatioF()
+        return thumbnails().get(
+            path, round(PREVIEW_MAX_W * scale), round(PREVIEW_MAX_H * scale), fit=True
+        )
+
     def _set_preview(self, pixmap) -> None:
         if pixmap is not None and self._preview_label is not None:
             self._preview_label.set_image(pixmap)
 
     def _thumbnail_loaded(self, path: str) -> None:
         if path and path == self._preview_path:
-            self._set_preview(thumbnails().get(path, PREVIEW_W * 2, PREVIEW_H * 2, fit=True))
+            self._set_preview(self._thumbnail(path))
 
     def _ingest_row(
         self, version: dict[str, Any], element: dict[str, Any], into: QVBoxLayout

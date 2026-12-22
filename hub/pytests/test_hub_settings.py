@@ -8,7 +8,6 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QCheckBox, QComboBox, QLabel
 
 from tik_manager5.engine.settings import UserSettings
-from tik_manager5_hub.settings import HubSettings
 from tik_manager5_hub.views.settings_dialog import SettingsDialog
 
 
@@ -196,34 +195,6 @@ def test_settings_say_which_categories_new_task_ticks(qtbot, opened, dialogs):
     box("Assembly", 2).setChecked(True)
     assert dialog.apply()
     assert "ticked" not in _item(opened, "categories", "Assembly")["value"]
-
-
-def test_thumbnail_size_is_set_in_settings_and_kept(qtbot, opened):
-    """TM5-195: the versions list's thumbnails, sized by the person."""
-    delegate = opened.works_panel.versions.itemDelegate()
-    assert (delegate.thumb_w, delegate.thumb_h) == (114, 64)  # 16:9
-    dialog = _dialog(qtbot, opened, "user/general")
-    dialog.on_hub_applied = opened.show_thumbnail_size
-    combo = dialog.pages["user/general"].thumbnails
-    assert combo.currentText() == "Automatic"
-
-    def pick(name):
-        combo.setCurrentIndex(combo.findData(name))
-        assert dialog.apply()
-
-    pick("large")
-    assert (delegate.thumb_w, delegate.thumb_h) == (171, 96) and not delegate.compact
-    opened.set_density("compact", save=False)
-    assert delegate.thumb_h == 96  # the person's size, whatever the density
-    opened.set_density("comfortable", save=False)
-    pick("small")
-    assert delegate.thumb_h == 40 and delegate.compact  # two lines of text fit beside it
-    assert not opened.works_panel.works.itemDelegate().compact
-    assert HubSettings.load(opened.settings.path).thumbnails == "small"
-    pick("auto")
-    assert delegate.thumb_h == 64 and not delegate.compact
-    opened.set_density("compact", save=False)
-    assert delegate.thumb_h == 40
 
 
 def test_metadata_definitions_type_values(qtbot, opened):

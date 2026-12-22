@@ -193,6 +193,8 @@ def read_commons(folder: str | os.PathLike[str]) -> CommonsPlan:
                 notes.append(f"preview {tm4_key}: TM5 has no such preview setting; kept out")
                 continue
             checked = _checked("preview", key, raw, notes, f"preview {tm4_key}")
+            if key == "thumbnail_resolution" and checked == st.TM4_THUMBNAIL_RESOLUTION:
+                continue  # TM4's default, never chosen: TM5's bigger one applies (TM5-195)
             if checked is not None and checked != definition.default:
                 plan.settings.append(("preview", key, checked))
 

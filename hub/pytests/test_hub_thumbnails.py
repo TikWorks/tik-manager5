@@ -58,7 +58,7 @@ def test_replace_from_a_file_and_a_screen_region(window, project, monkeypatch, t
     # No DCC here: re-take shows, greyed, so the artist knows it exists.
     assert not replace["Re-take from the DCC View"].isEnabled()
 
-    picked = _png(tmp_path / "board.bmp")
+    picked = _png(tmp_path / "board.bmp", 1200, 400)
     started = []
 
     def pick(_parent, _title, folder, _filter):
@@ -73,7 +73,7 @@ def test_replace_from_a_file_and_a_screen_region(window, project, monkeypatch, t
     version = window.works_panel.selected_version()
     assert version["thumb"].endswith(".jpg") and "_thumbnail_" in version["thumb"]
     # A real JPEG, converted from the BMP and fitted in the thumbnail resolution (TM5-165).
-    assert QImage(version["thumb"]).width() == 220
+    assert QImage(version["thumb"]).width() == 960
 
     region = QImage(40, 30, QImage.Format.Format_RGB32)
     region.fill(QColor("blue"))
@@ -312,6 +312,27 @@ def test_grab_region_offers_every_screen_and_returns_the_hub(qtbot, monkeypatch)
     assert image is region
     assert len(shown) == len(thumbnail_tools.QGuiApplication.screens())
     assert hub.isVisible()
+
+
+def test_the_details_panel_shows_every_pixel_of_a_big_capture(window, project, qtbot, tmp_path):
+    """TM5-195: a 960 x 540 capture reaches the details panel whole, however wide the panel,
+    and the memory the big pictures take stays bounded."""
+    from tik_manager5_hub.views.thumbs import Thumbnails, thumbnails
+
+    big = _png(tmp_path / "capture.png", 960, 540)
+    details = window.details
+    thumbnails().clear()
+    details._thumbnail(big)
+    qtbot.waitUntil(lambda: details._thumbnail(big) is not None)
+    scale = min(1.0, 420 * details.devicePixelRatioF() / 540)  # it shows 420 high at most
+    assert details._thumbnail(big).height() == round(540 * scale)
+
+    cache = Thumbnails(workers=1, limit_mb=1)
+    for n in range(4):
+        path = _png(tmp_path / f"{n}.png", 400, 400)  # 0.6 MB each
+        cache.get(path, 400, 400, True)
+        qtbot.waitUntil(lambda p=path: cache.get(p, 400, 400, True) is not None)
+    assert len(cache._cache) == 1
 
 
 def test_the_details_thumbnail_reads_its_file_once_for_every_hover(qtbot, monkeypatch, tmp_path):

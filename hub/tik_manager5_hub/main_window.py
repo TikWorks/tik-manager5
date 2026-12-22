@@ -44,7 +44,7 @@ from tik_manager5_hub.layout import LayoutActions
 from tik_manager5_hub.local_work import LocalWorkActions
 from tik_manager5_hub.locate import LocateActions
 from tik_manager5_hub.plugin_actions import PluginActions
-from tik_manager5_hub.settings import THUMBNAIL_SIZES, HubSettings
+from tik_manager5_hub.settings import HubSettings
 from tik_manager5_hub.shortcuts import ShortcutActions
 from tik_manager5_hub.status import badge, badges_tooltip
 from tik_manager5_hub.status_actions import StatusActions
@@ -254,7 +254,6 @@ class MainWindow(
         # TM5-161: the remembered layout, the command registry, the first-run card.
         self.project_id: str | None = None
         self.install_commands()
-        self.show_thumbnail_size()
         self.restore_window_layout()
         QTimer.singleShot(0, self.maybe_show_first_run)
         QTimer.singleShot(1500, self._check_updates_later)  # TM5-162: only when opted in
@@ -469,10 +468,6 @@ class MainWindow(
             theme.apply_theme(app, name)
         self.reload_views_only()
 
-    def show_thumbnail_size(self) -> None:
-        """Settings > General > Thumbnail size (TM5-195), on the versions list."""
-        self.works_panel.set_thumbnail_height(THUMBNAIL_SIZES[self.settings.thumbnails][1])
-
     def open_settings(self, page: str = "") -> None:
         """TM4's Settings: user, project and studio pages (decision 0011)."""
         from tik_manager5_hub.views.settings_dialog import SettingsDialog
@@ -481,7 +476,6 @@ class MainWindow(
             app = QApplication.instance()
             if app is not None:
                 theme.apply_theme(app, self.settings.theme)
-            self.show_thumbnail_size()
             self.reload_views_only()
 
         dialog = SettingsDialog(

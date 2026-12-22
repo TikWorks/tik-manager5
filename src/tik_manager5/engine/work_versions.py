@@ -53,7 +53,7 @@ __all__ = [
 
 LOG = logging.getLogger(__name__)
 
-DEFAULT_THUMBNAIL_SIZE = (220, 124)
+DEFAULT_THUMBNAIL_SIZE = (960, 540)
 
 
 def holds_scene(published: Record) -> bool:

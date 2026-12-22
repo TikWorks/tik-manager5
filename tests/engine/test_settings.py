@@ -184,7 +184,7 @@ def test_concurrent_project_settings_are_flagged(make_engine, engine, shot):
 
 
 def test_thumbnails_follow_the_preview_setting(engine, shot):
-    assert engine.work_versions.thumbnail_resolution() == (220, 124)
+    assert engine.work_versions.thumbnail_resolution() == (960, 540)
     engine.set_setting("preview", "thumbnail_resolution", [480, 270])
     assert engine.work_versions.thumbnail_resolution() == (480, 270)
 

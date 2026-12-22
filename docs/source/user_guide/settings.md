@@ -30,10 +30,6 @@ complete. The name under each label is its key in the settings files.
 ```{tik-settings} general
 ```
 
-**Thumbnail size** is how big the versions list shows its pictures, for you only. *Automatic* follows
-**View > Comfortable** or **Compact**. The size the pictures are saved at is **Thumbnail resolution**, under
-[Preview](#preview).
-
 ### DCC applications
 
 **Settings > User > DCC Applications** says which program **Launch** and **Open** start. **Detect
@@ -55,6 +51,10 @@ What it does for you is in [Work on your own disk](local_work.md).
 ### Preview
 
 Pictures and playblasts.
+
+**Thumbnail resolution** is the size a thumbnail is captured at when you save, and the most a screen region or an
+image file you put in its place keeps. Make it bigger for more detail in the details panel and the full view, or
+smaller to save space. Thumbnails you already have keep their size; re-take one from its right-click menu.
 
 ```{image} /images/hub/settings-preview.webp
 :alt: The Preview page

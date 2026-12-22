@@ -112,6 +112,17 @@ def test_thumbnail_renders_viewport_and_restores_settings(bpy, tmp_path):
     assert render.image_settings.media_type == "VIDEO"
 
 
+@pytest.mark.parametrize(
+    ("size", "rendered"),
+    [((220, 124), (880, 496)), ((960, 540), (1920, 1080)), ((2048, 1152), (2048, 1152))],
+)
+def test_a_big_thumbnail_is_not_rendered_four_times_its_size(bpy, tmp_path, size, rendered):
+    assert BlenderHandler().capture_thumbnail(str(tmp_path / "t.jpg"), *size)
+    (render,) = [c for c in bpy.calls if c[0] == "opengl"]
+    assert render[3] == (*rendered, 100)
+    assert ("image.scale", *size) in bpy.calls
+
+
 def test_thumbnail_skipped_in_background(bpy, tmp_path):
     bpy.app.background = True
     assert BlenderHandler().capture_thumbnail(str(tmp_path / "t.jpg"), 10, 10) is False
