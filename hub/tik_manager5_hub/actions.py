@@ -3,7 +3,7 @@
 ``StructureActions``: create, rename, retype, delete and restore subprojects, tasks and
 categories, and edit their metadata. ``VersionActions``: open, reveal, notes, live publish,
 works from files, delete and restore. ``DccActions``: the DCC bar and every action that
-runs inside the DCC that opened the hub (Save New Work, Increment Version, Ingest Version,
+runs inside the DCC that opened the hub (Save New Work, New Version, Ingest Version,
 Publish Scene, Load, Import, Reference).
 """
 
@@ -2288,11 +2288,11 @@ class DccActions:
             return
         if ctx.get("is_latest") is False and not confirm(
             self,
-            "Increment from an older version?",
+            "New version from an older one?",
             f"The open scene is v{int(ctx.get('number') or 0):03d}; "
-            f"{ctx.get('latest_text', 'a newer version exists')}. Increment Version saves "
+            f"{ctx.get('latest_text', 'a newer version exists')}. New Version saves "
             "it as the next version on top, and records which version it came from.",
-            action="Increment anyway",
+            action="Save anyway",
         ):
             return
         if not run_preflight(self, "increment"):
@@ -2504,7 +2504,7 @@ class DccActions:
     def _settle_unsaved(self: MainWindow, question: str, verb: str = "Load") -> bool | None:
         """Before opening another scene (TM5-155): None to stop; else whether to drop the
         open scene's changes (``force``). With unsaved changes in a work version the artist
-        picks Increment, then ``verb`` (the changes become the next version, never saved
+        picks New Version, then ``verb`` (the changes become the next version, never saved
         over one), Discard and ``verb``, or Cancel. An untitled scene, or one that is no
         work version, can only be discarded here: Save New Work keeps it."""
         self.refresh_dcc_state()
@@ -2512,12 +2512,12 @@ class DccActions:
         if not state.get("modified"):
             return False
         ctx = state.get("context")
-        dialog = FormDialog(self, "Unsaved Changes", question, action=f"Increment, then {verb}")
+        dialog = FormDialog(self, "Unsaved Changes", question, action=f"New Version, then {verb}")
         if ctx:
             dialog.add_hint(
                 "about",
                 f"{ctx.get('work_name', 'The open scene')} v{int(ctx.get('number') or 0):03d} "
-                "has unsaved changes. Increment "
+                "has unsaved changes. New "
                 "Version saves them as the next version first; Discard drops them.",
             )
             dialog.add_choice_button("discard", f"Discard and {verb}", danger=True)

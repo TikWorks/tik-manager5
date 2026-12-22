@@ -37,7 +37,7 @@ Opened from an application's **Tik Manager** menu, the same window gets one more
 ```
 
 It names the open scene and has the buttons that act on it: **Scene Inventory**, **Tools**,
-**Check Scene**, **Increment Version**, **Create Preview** and **Publish Scene**. **Save New
+**Check Scene**, **New Version**, **Create Preview** and **Publish Scene**. **Save New
 Work** appears above the works.
 
 The hub stays in front of the application it belongs to. Closing it never closes your scene.

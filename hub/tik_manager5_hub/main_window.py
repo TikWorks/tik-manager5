@@ -1,7 +1,7 @@
 """The hub's one window: projects, the structure tree, works and versions, details.
 
 Opened from a DCC's shelf it is also that DCC's Tik Manager window: the DCC bar shows the
-open scene, and Save New Work, Increment Version, Ingest Version, Publish Scene, Load,
+open scene, and Save New Work, New Version, Ingest Version, Publish Scene, Load,
 Import and Reference run inside the DCC. Opened on its own none of that shows, and Open
 starts the right DCC on the scene instead.
 """

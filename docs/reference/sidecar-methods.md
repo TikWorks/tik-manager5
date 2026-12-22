@@ -453,7 +453,7 @@ Result: `{jobs: Job[], summary: UnsentSummary, running: boolean, progress: objec
 
 ### `local.latest_reachable`
 
-The newest work version of a work this machine can open, and the newer ones it cannot (on another machine and not sent, lost...), newest first, each with its Location. Open and Increment start from it.
+The newest work version of a work this machine can open, and the newer ones it cannot (on another machine and not sent, lost...), newest first, each with its Location. Open and New Version start from it.
 
 Params:
 
@@ -2202,7 +2202,7 @@ Result: `{ok, problem, work_name, folder, file_name, path, abs_folder, abs_path,
 
 ### `work_versions.plan_next`
 
-Increment Version's and Ingest Version's dry run: the folder, file name and number the next work version of a work would get. Claims nothing.
+New Version's and Ingest Version's dry run: the folder, file name and number the next work version of a work would get. Claims nothing.
 
 Params:
 

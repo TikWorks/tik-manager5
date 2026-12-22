@@ -375,7 +375,7 @@ def test_new_version_from_the_menu(krita, project, monkeypatch, hubs):
     monkeypatch.setattr(launch.ATTACH, "ask_notes", lambda title, button: "more")
     flashed = []
     monkeypatch.setattr(launch.ATTACH, "flash", flashed.append)
-    assert launch.menu_action("new_version").ok  # the hub's Increment Version dialog
+    assert launch.menu_action("new_version").ok  # the hub's New Version dialog
     assert hubs.dialogs() == ["increment"]
     no_hub = types.SimpleNamespace(ok=False, message="no hub")
     monkeypatch.setattr(launch.ATTACH, "show_dialog", lambda action: no_hub)

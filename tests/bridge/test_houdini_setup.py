@@ -252,7 +252,7 @@ def test_new_version_from_the_shelf(hou, monkeypatch, project, hubs):
     hou.ui.setStatusMessage = lambda message: None
     monkeypatch.setattr(launch.ATTACH, "started", None)
     monkeypatch.setattr(launch.ATTACH, "host", lambda: types.SimpleNamespace(runtime_dir="run"))
-    assert launch.run_action("increment_version").ok  # the hub's Increment Version dialog
+    assert launch.run_action("increment_version").ok  # the hub's New Version dialog
     assert hubs.dialogs() == ["increment"] and "run" in hubs.started[0][0]
     no_hub = types.SimpleNamespace(ok=False, message="no hub")
     monkeypatch.setattr(launch.ATTACH, "show_dialog", lambda action: no_hub)

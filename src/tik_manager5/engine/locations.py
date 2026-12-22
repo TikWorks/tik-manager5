@@ -7,7 +7,7 @@ folder; ``link_for`` is its ``tik://`` link. Hub, CLI (``tik path``) and sidecar
 
 ``plan_new_work``, ``plan_work_version`` and ``plan_publish`` are the dry runs
 behind the hub's live path preview (TM5-158): the folder, the file name and the next number
-a Save New Work, Increment Version, Ingest Version or Publish would get, never claiming it,
+a Save New Work, New Version, Ingest Version or Publish would get, never claiming it,
 plus the sentence saying why it cannot happen when it cannot.
 """
 
@@ -272,7 +272,7 @@ def plan_new_work(
 
 
 def plan_work_version(ctx: EngineContext, work_id: str, file_format: str | None) -> dict[str, Any]:
-    """What the next work version of a work (Increment Version, Ingest Version) would be."""
+    """What the next work version of a work (New Version, Ingest Version) would be."""
     work = ctx.get(work_id, "work")
     full = str(work.body.get("name", ""))
     if ctx.index.is_deleted(work_id):

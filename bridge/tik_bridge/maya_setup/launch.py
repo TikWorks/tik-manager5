@@ -2,12 +2,12 @@
 
 The hub is Tik Manager's one window, in Maya as everywhere else. "Tik Manager" starts the
 sidecar inside Maya (``tik_bridge.dcc_host``) and opens the hub attached to it, so the hub's
-Save New Work, Increment Version, Publish and Load / Import / Reference act on this Maya. A
+Save New Work, New Version, Publish and Load / Import / Reference act on this Maya. A
 second click brings the open hub to the front. Nothing needs a scene or
 ``TIK_PROJECT_ROOT``: the hub opens its last project, or its project picker.
 
 "New Version" and "Publish Scene" are TM4's shelf shortcuts: they open only the hub's
-Increment Version dialog or Publish window for the open work version, in front of Maya
+New Version dialog or Publish window for the open work version, in front of Maya
 (``tik-hub --dialog``), as TM4's shelf opened its publish window. Batch Maya, or a Maya
 without the hub, asks for the notes here and runs them without it.
 

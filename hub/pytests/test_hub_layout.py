@@ -140,7 +140,7 @@ def test_commands_have_their_shortcuts_and_rules(window, project, dialogs):
     assert any(t.startswith("Refresh") for t in texts)
     palette.filter.setText("increment")
     item = palette.list.item(0)
-    assert item.text().startswith("Increment Version")
+    assert item.text().startswith("New Version")
     assert not item.flags() & Qt.ItemFlag.ItemIsEnabled  # no DCC here
     shortcuts = ShortcutsDialog(window)
     assert shortcuts.tree.topLevelItemCount() > len(COMMANDS)

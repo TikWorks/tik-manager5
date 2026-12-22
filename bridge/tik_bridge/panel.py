@@ -22,7 +22,7 @@ BUTTONS = (
         "Save",
         "Save over the open work version (increments the version if the engine says it must).",
     ),
-    ("increment_version", "Increment Version", "Save the next work version of this work."),
+    ("increment_version", "New Version", "Save the next work version of this work."),
     ("new_work", "Save New Work", "Start a new work in a category from this scene."),
     ("publish", "Publish Scene", "Validate, extract and publish the open work version."),
     (
@@ -188,7 +188,7 @@ class TikPanel(_Base):  # type: ignore[misc, valid-type]
         if not result.ok:
             style = _ERROR_STYLE
         elif result.fell_back:
-            style = _WARN_STYLE  # Save became Increment Version: the artist must notice
+            style = _WARN_STYLE  # Save became New Version: the artist must notice
         else:
             style = _OK_STYLE
         text = result.message

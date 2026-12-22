@@ -291,7 +291,7 @@ def test_menu_and_signals(app, script, monkeypatch):
     assert [path for path, _item in items] == [
         "/Tik Manager/Tik Manager",
         "/Tik Manager/New Version",
-        "/Tik Manager/Publish",
+        "/Tik Manager/Publish Scene",
     ]
     second = fake_gaffer.ScriptNode("second")
     app.container.add(second)
@@ -321,7 +321,7 @@ def test_new_version_from_the_menu(app, project, monkeypatch, hubs):
     assert session.new_work(project["category"].id, "look", "start").ok
     monkeypatch.setattr(launch.ATTACH, "ask_notes", lambda title, button: "more")
     monkeypatch.setattr(launch.ATTACH, "flash", lambda message: None)
-    assert launch.menu_action("new_version").ok  # the hub's Increment Version dialog
+    assert launch.menu_action("new_version").ok  # the hub's New Version dialog
     assert hubs.dialogs() == ["increment"]
     no_hub = types.SimpleNamespace(ok=False, message="no hub")
     monkeypatch.setattr(launch.ATTACH, "show_dialog", lambda action: no_hub)

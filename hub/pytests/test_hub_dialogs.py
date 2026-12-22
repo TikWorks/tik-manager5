@@ -72,7 +72,7 @@ def test_new_subproject_draws_the_tree_once_and_selects_it(window, project, dial
 
 
 def test_closing_a_dialog_with_typed_notes_asks_first(qtbot, monkeypatch):
-    dialog = FormDialog(None, "Increment Version")
+    dialog = FormDialog(None, "New Version")
     qtbot.addWidget(dialog)
     dialog.add_notes("notes", "Notes")
     dialog.show()
@@ -94,7 +94,7 @@ def test_choice_buttons_wait_while_apply_runs_in_the_background(qtbot):
         def run(self, fetch, done, failed):
             self.done, self.failed = done, failed
 
-    dialog = FormDialog(None, "Unsaved Changes", action="Increment, then Load")
+    dialog = FormDialog(None, "Unsaved Changes", action="New Version, then Load")
     qtbot.addWidget(dialog)
     dialog.add_choice_button("discard", "Discard and Load", danger=True)
     dialog.background = Background()

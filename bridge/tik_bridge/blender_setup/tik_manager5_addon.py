@@ -1,7 +1,7 @@
 """Tik Manager 5 for Blender: a top-bar menu and a sidebar panel, from TM4's ``tik_4_init.py``.
 
 TM4's three tools: **Tik Manager** opens the hub attached to this Blender, **New
-Version** and **Publish Scene** open only the hub's Increment Version dialog or Publish
+Version** and **Publish Scene** open only the hub's New Version dialog or Publish
 window for the open file (a script can pass ``notes`` to run them without it). The
 panel (3D View sidebar, "Tik" tab) also shows where the open file sits in the project.
 

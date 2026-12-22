@@ -287,7 +287,7 @@ def test_ingest_an_element_with_a_chosen_ingestor(maya_window, dialogs, qtbot):
     dialogs.answers = [{}, {"notes": "With the model"}]
     window.increment_version()
     window.settle()
-    assert dialogs.seen[-2].windowTitle() == "Increment from an older version?"
+    assert dialogs.seen[-2].windowTitle() == "New version from an older one?"
     newest = window.works_panel.selected_version()
     assert newest["record"]["body"]["inputs"], newest
     _drop_deleted()
@@ -557,7 +557,7 @@ def test_a_refused_scene_action_shows_why():
 
 
 def test_scene_checks_before_increment_fix_and_block(maya_window, dialogs, monkeypatch):
-    """TM5-153: Increment Version first lists what the scene gets wrong; Fix sets it from
+    """TM5-153: New Version first lists what the scene gets wrong; Fix sets it from
     the project; a blocking check keeps Continue off until it is fixed."""
     from PySide6.QtWidgets import QDialog
 
@@ -613,7 +613,7 @@ def test_scene_checks_before_increment_fix_and_block(maya_window, dialogs, monke
 
 
 def test_unsaved_changes_increment_then_load(maya_window, dialogs, monkeypatch):
-    """TM5-155: loading over unsaved changes offers Increment, then Load (the changes
+    """TM5-155: loading over unsaved changes offers New Version, then Load (the changes
     become the next version), Discard and Load, or Cancel."""
     window, info, _runtime = maya_window
     window.reveal(info["anim_category_id"], info["anim_work_id"])
@@ -643,11 +643,11 @@ def test_unsaved_changes_increment_then_load(maya_window, dialogs, monkeypatch):
     window.settle()
     asked = dialogs.seen[-1]
     assert asked.windowTitle() == "Unsaved Changes"
-    assert asked.ok_button.text() == "Increment, then Load"
+    assert asked.ok_button.text() == "New Version, then Load"
     assert asked.findChild(QPushButton, "choice_discard").text() == "Discard and Load"
     assert loads == []
 
-    dialogs.answers = [{}]  # Increment, then Load
+    dialogs.answers = [{}]  # New Version, then Load
     window.load_in_dcc(window.works_panel.selected_work(), oldest)
     window.settle()
     assert dialogs.seen[-1].problem.text() == "", dialogs.seen[-1].problem.text()

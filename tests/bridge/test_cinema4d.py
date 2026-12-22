@@ -491,7 +491,7 @@ def test_new_version_from_the_menu(c4d, project, monkeypatch, hubs):
     assert session.new_work(project["category"].id, "shot", "start").ok
     monkeypatch.setattr(launch.ATTACH, "ask_notes", lambda title, button: "more")
     monkeypatch.setattr(launch.ATTACH, "flash", lambda message: None)
-    assert launch.menu_action("new_version").ok  # the hub's Increment Version dialog
+    assert launch.menu_action("new_version").ok  # the hub's New Version dialog
     assert hubs.dialogs() == ["increment"]
     no_hub = SimpleNamespace(ok=False, message="no hub")
     monkeypatch.setattr(launch.ATTACH, "show_dialog", lambda action: no_hub)

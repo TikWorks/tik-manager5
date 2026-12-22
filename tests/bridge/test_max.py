@@ -537,7 +537,7 @@ def test_scene_events_and_menu_actions(rt, monkeypatch, project, hubs):
     monkeypatch.setattr(launch, "_ask_notes", lambda title, button: "from the menu")
     monkeypatch.setattr(launch.ATTACH, "ask_notes", launch._ask_notes)
     monkeypatch.setattr(launch.ATTACH, "host", lambda: types.SimpleNamespace(runtime_dir="run"))
-    assert launch.menu_action("new_version").ok  # the hub's Increment Version dialog
+    assert launch.menu_action("new_version").ok  # the hub's New Version dialog
     assert hubs.dialogs() == ["increment"]
     no_hub = types.SimpleNamespace(ok=False, message="no hub")
     monkeypatch.setattr(launch.ATTACH, "show_dialog", lambda action: no_hub)

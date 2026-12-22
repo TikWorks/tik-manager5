@@ -346,7 +346,7 @@ def test_menu_and_signals(mari, monkeypatch):
     assert mari.menus == [
         ("MainWindow/Tik Manager", "Tik Manager"),
         ("MainWindow/Tik Manager", "New Version"),
-        ("MainWindow/Tik Manager", "Publish"),
+        ("MainWindow/Tik Manager", "Publish Scene"),
     ]
     assert [s for s, _slot in mari.connections] == ["opened", "saved", "closed"]
     ran = []
@@ -372,7 +372,7 @@ def test_new_version_from_the_menu(mari, project, tmp_path, monkeypatch, hubs):
     assert session.new_work(project["category"].id, "body", "start").ok
     monkeypatch.setattr(launch.ATTACH, "ask_notes", lambda title, button: "more")
     monkeypatch.setattr(launch.ATTACH, "flash", lambda message: None)
-    assert launch.menu_action("new_version").ok  # the hub's Increment Version dialog
+    assert launch.menu_action("new_version").ok  # the hub's New Version dialog
     assert hubs.dialogs() == ["increment"]
     no_hub = SimpleNamespace(ok=False, message="no hub")
     monkeypatch.setattr(launch.ATTACH, "show_dialog", lambda action: no_hub)

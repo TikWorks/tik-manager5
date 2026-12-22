@@ -140,7 +140,7 @@ class FormDialog(QDialog):
 
     def add_choice_button(self, key: str, label: str, *, danger: bool = False) -> QPushButton:
         """Another way to close the dialog, left of Cancel: it accepts without ``apply``
-        and sets ``choice`` to ``key`` (Discard and Load beside Increment, then Load)."""
+        and sets ``choice`` to ``key`` (Discard and Load beside New Version, then Load)."""
         button = QPushButton(label)
         button.setObjectName(f"choice_{key}")
         set_role(button, "danger" if danger else "ghost")

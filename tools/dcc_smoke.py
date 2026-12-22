@@ -1,7 +1,7 @@
 """Smoke-test a DCC integration inside the real DCC, with no hub and no window.
 
 Runs the artist's whole loop through ``tik_bridge.session.Session`` and the DCC's real
-handler: Save New Work, Increment Version, Publish (every validator and extract the DCC
+handler: Save New Work, New Version, Publish (every validator and extract the DCC
 ships), then a new work that imports and references every published element, the scene
 inventory, a save that records the inputs, and reopening the first work version.
 

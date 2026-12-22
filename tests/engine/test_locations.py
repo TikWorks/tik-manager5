@@ -1,4 +1,4 @@
-"""Save and publish dry runs (TM5-158): what Save New Work, Increment Version and a publish
+"""Save and publish dry runs (TM5-158): what Save New Work, New Version and a publish
 would write, never claiming a number; and mandatory notes."""
 
 from __future__ import annotations
