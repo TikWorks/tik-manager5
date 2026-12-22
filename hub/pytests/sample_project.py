@@ -2,7 +2,7 @@
 
     python sample_project.py build ROOT      # project, work versions, publishes, presence
     python sample_project.py heartbeat ROOT  # other users' DCCs beat once (presence turns live)
-    python sample_project.py dcc ROOT WORK_ID  # Adam's DCC: Increment Version, two publishes
+    python sample_project.py dcc ROOT WORK_ID  # Adam's DCC: New Version, two publishes
     python sample_project.py conflict ROOT RECORD_ID FIELD ARDA_JSON ADAM_JSON
         # Arda and Adam change one field at the same time, on machines not synced yet
     python sample_project.py workflows ROOT  # publish workflow files, a selection, and a
@@ -261,7 +261,7 @@ def heartbeat(root: Path) -> None:
 
 
 def dcc_session(root: Path, work_id: str) -> dict:
-    """What an artist's DCC panel does with a work the hub made: Increment Version (a new
+    """What an artist's DCC panel does with a work the hub made: New Version (a new
     work version derived from the latest), then publish the latest two work versions."""
     engine = Engine.open(root, ADAM, host="ws-adam")
     work = engine.get(work_id)

@@ -273,7 +273,7 @@ TM4's metadata lives on the project, subprojects and tasks: `fps`, `resolution`,
   `start_frame - pre_handle` to `end_frame + post_handle`; the animation range widens it
   by `pre_roll` and `post_roll`; a DCC with one range (Nuke, Blender, 3ds Max) takes the
   range with handles. Publish plugins get the resolved values as `context.metadata`.
-- **Pre-flight (TM5-153).** Before Save, Increment Version, Ingest Version, Save New Work
+- **Pre-flight (TM5-153).** Before Save, New Version, Ingest Version, Save New Work
   and Export Selection as Work, the DCC compares its scene with the metadata
   (`tik_manager5.engine.preflight`): `fps` (with a tolerance), all four frame range
   values, and the running DCC against the version the project pins: `dcc_versions[dcc]`,
@@ -873,7 +873,7 @@ recorded). An abandoned number is never reused.
 
 ## Presence
 
-"Who has this open." Opening a work (the panel's open, New Work, Increment Version)
+"Who has this open." Opening a work (the panel's open, New Work, New Version)
 writes a note; the panel heartbeats it every 60 s and clears it on close. The
 hub and panel show "Adam has had this open since 10:02". Presence is advisory:
 it never blocks a save, an open or a publish, and a presence failure never

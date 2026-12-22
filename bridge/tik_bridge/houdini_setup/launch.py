@@ -1,7 +1,7 @@
 """What Houdini's Tik Manager menu and shelf run (``tik_bridge.hub_attach``).
 
 "Tik Manager" opens the hub attached to this Houdini, owned by its main window; TM4's
-"New Version" and "Publish Scene" open only the hub's Increment Version dialog or
+"New Version" and "Publish Scene" open only the hub's New Version dialog or
 Publish window for the open scene, in front of it (``tik-hub --dialog``).
 
 Python 3.9 syntax.

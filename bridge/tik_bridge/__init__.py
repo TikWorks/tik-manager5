@@ -8,7 +8,7 @@ Layout:
 
 - ``qt``: PySide6 / PySide2 shim.
 - ``handlers``: ``DccHandler`` base and the Maya and standalone handlers.
-- ``session``: the panel's brain (Save, Increment Version, Save New Work, Publish Scene,
+- ``session``: the panel's brain (Save, New Version, Save New Work, Publish Scene,
   hub), no Qt.
 - ``panel``: the small Qt panel over ``session``.
 - ``maya_setup``: Maya module file, userSetup and menu/shelf installer.

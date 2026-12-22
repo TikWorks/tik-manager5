@@ -110,7 +110,7 @@ def test_save_overwrites_own_work_version(session, project, handler):
 
 def test_increment_version_with_notes_keeps_format(session, project, handler):
     start(session, project)
-    # Pretend the artist saved the scene as .mb by hand; Increment Version keeps .mb.
+    # Pretend the artist saved the scene as .mb by hand; New Version keeps .mb.
     mb = Path(handler.scene).with_suffix(".mb")
     mb.write_text("binary")
     handler.scene = str(mb)
@@ -158,7 +158,7 @@ def test_save_over_the_only_copy_of_a_publish_becomes_increment_version(session,
     assert result.ok
     assert result.fell_back
     assert "published" in result.increment_reason
-    assert result.message.startswith("Save became Increment Version:")
+    assert result.message.startswith("Save became New Version:")
     assert result.message.endswith("Saved v002.")
     assert result.work_version.body["notes"] == "tweak"
     assert session.context().number == 2

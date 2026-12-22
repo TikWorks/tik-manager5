@@ -2,7 +2,7 @@
 
 "Tik Manager" opens the hub attached to this 3ds Max, owned by its main window (it stays
 in front of 3ds Max); TM4's "New Version" and "Publish Scene" open only the hub's
-Increment Version dialog or Publish window for the open scene, in front of it
+New Version dialog or Publish window for the open scene, in front of it
 (``tik-hub --dialog``).
 
 ``pymxs`` may only be used on 3ds Max's main thread, and the hub's requests arrive on

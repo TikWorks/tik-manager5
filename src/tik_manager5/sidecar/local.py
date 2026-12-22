@@ -249,7 +249,7 @@ def _local_hub_heartbeat(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     "local.latest_reachable",
     "The newest work version of a work this machine can open, and the newer ones it "
     "cannot (on another machine and not sent, lost...), newest first, each with its "
-    "Location. Open and Increment start from it.",
+    "Location. Open and New Version start from it.",
     (HANDLE, Param("work_id", "id")),
     result="{record: Record | null, newer: Location[]}",
 )

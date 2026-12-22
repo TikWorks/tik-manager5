@@ -1,7 +1,7 @@
 """What Krita's Tik Manager menu runs (``tik_bridge.hub_attach``).
 
 "Tik Manager" opens the hub attached to this Krita, owned by its main window; TM4's "New
-Version" and "Publish Scene" open only the hub's Increment Version dialog or Publish
+Version" and "Publish Scene" open only the hub's New Version dialog or Publish
 window for the open document, in front of it (``tik-hub --dialog``). No Tik Manager Qt
 is loaded inside Krita (it runs PyQt, TM4 needed a PyQt6 compatibility layer): the hub
 is its own program.

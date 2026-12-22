@@ -76,7 +76,7 @@ def _plan_new(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 
 @method(
     "work_versions.plan_next",
-    "Increment Version's and Ingest Version's dry run: the folder, file name and number "
+    "New Version's and Ingest Version's dry run: the folder, file name and number "
     "the next work version of a work would get. Claims nothing.",
     (
         HANDLE,

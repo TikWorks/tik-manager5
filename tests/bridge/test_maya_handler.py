@@ -461,7 +461,7 @@ def test_an_ma_work_keeps_saving_as_ma(maya, project):
 
 def test_new_work_takes_the_project_metadata_and_saves_check_it(maya, project):
     """TM4's metadata on a Maya scene: Save New Work applies the fps, frame range and
-    resolution the task inherits; Increment Version only reports what differs."""
+    resolution the task inherits; New Version only reports what differs."""
     cmds, mel = maya
     engine = project["engine"]
     proj = engine.index.records("project")[0]

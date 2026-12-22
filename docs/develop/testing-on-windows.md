@@ -381,7 +381,7 @@ still open, run this in the first window, using that id:
 python hub\pytests\sample_project.py dcc C:\TikTest\Demo ANIM_WORK_ID
 ```
 
-That is what Maya's **Increment Version** and two **Publish Scene** clicks would do. The
+That is what Maya's **New Version** and two **Publish Scene** clicks would do. The
 open hub shows the new version and the two publish versions within a second or two.
 
 ### Publish versions: Set Live and Promote
@@ -486,7 +486,7 @@ Needs **Maya 2025 or newer**. Maya 2024 and older use a Python that is too old f
    - **Save New Work**: pick `Assets / Hero / model / Model`, keep the name `main`, then
      confirm. This saves version 1 (`v001`). The scene first takes the fps, frame range
      and resolution from Step 7; the panel lists what it set.
-   - Move the cube, then click **Increment Version**. This saves `v002`.
+   - Move the cube, then click **New Version**. This saves `v002`.
    - Click **Publish Scene**. This makes the first publish version.
 5. Go back to the hub, click **Refresh**, and open **Assets > Hero > model > Model**. You
    should see the work `model_Model_main` with `v001` and `v002` (with thumbnails), and a

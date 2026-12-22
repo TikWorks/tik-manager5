@@ -1,7 +1,7 @@
 """What Katana's Tik Manager shelf runs (``tik_bridge.hub_attach``).
 
 "Tik Manager" opens the hub attached to this Katana, owned by its main window; TM4's
-"New Version" and "Publish" open only the hub's Increment Version dialog or Publish
+"New Version" and "Publish Scene" open only the hub's New Version dialog or Publish
 window for the open project, in front of it (``tik-hub --dialog``). TM4 loaded its Qt UI
 into Katana (through a PyQt5 compatibility setting); here the hub is its own program.
 
@@ -60,7 +60,7 @@ ATTACH = _Attach(
 MENU_ACTIONS = (
     ("show_hub", "Tik Manager", "open_hub"),
     ("new_version", "New Version", "increment_version"),
-    ("publish", "Publish", "publish"),
+    ("publish", "Publish Scene", "publish"),
 )
 
 

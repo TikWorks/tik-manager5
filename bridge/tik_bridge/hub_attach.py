@@ -3,9 +3,9 @@ the DCCs after them; Maya's ``maya_setup/launch.py`` came first and keeps its ow
 
 "Tik Manager" starts the sidecar inside the DCC (``tik_bridge.dcc_host``) and opens the
 hub attached to it, owned by the DCC's main window, so the hub's Save New Work,
-Increment Version, Publish and Load / Import / Reference act on this DCC. A second click
+New Version, Publish and Load / Import / Reference act on this DCC. A second click
 brings the open hub to the front. TM4's "New Version" and "Publish Scene" open only the
-hub's Increment Version dialog or Publish window for the open work version, in front of
+hub's New Version dialog or Publish window for the open work version, in front of
 the DCC (``tik-hub --dialog``), as TM4's shelf opened its publish window. Without a UI
 (a batch DCC), or when the hub cannot start, they ask for notes in the DCC and run here.
 

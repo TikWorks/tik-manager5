@@ -1,5 +1,5 @@
 """The bar that shows when the hub was opened from a DCC: the DCC, its open scene, and
-TM4's scene buttons that run inside it (Increment Version, Create Preview, Publish Scene),
+TM4's scene buttons that run inside it (New Version, Create Preview, Publish Scene),
 with the Tools menu of the DCC's extensions (TM5-154)."""
 
 from __future__ import annotations
@@ -134,7 +134,7 @@ class DccBar(QFrame):
         set_role(self.check, "ghost")
         self.check.clicked.connect(self.check_requested.emit)
         layout.addWidget(self.check)
-        self.increment = QPushButton("Increment Version")
+        self.increment = QPushButton("New Version")
         self.increment.clicked.connect(self.increment_requested.emit)
         self.preview = QPushButton("Create Preview")
         self.preview.clicked.connect(self.preview_requested.emit)

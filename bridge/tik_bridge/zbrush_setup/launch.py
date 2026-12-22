@@ -1,7 +1,7 @@
 """What ZBrush's Tik Manager subpalette runs (``tik_bridge.hub_attach``).
 
 "Tik Manager" opens the hub attached to this ZBrush; "New Version" and "Publish Scene"
-open only the hub's Increment Version dialog or Publish window for the open project, in
+open only the hub's New Version dialog or Publish window for the open project, in
 front of it (``tik-hub --dialog``).
 
 ZBrush has no Qt, no main-thread queue and no timer, and it gives Python no time at all

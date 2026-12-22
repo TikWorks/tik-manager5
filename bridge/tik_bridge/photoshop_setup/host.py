@@ -4,7 +4,7 @@ It runs in Tik Manager's own Python (Photoshop has none): it serves the panel's 
 (``tik_bridge.photoshop_link``), and through it the hub attachment every DCC has
 (``tik_bridge.hub_attach``): **Tik Manager** opens the hub attached to Photoshop (owned
 by its window on Windows), **New Version** and **Publish Scene** open only the hub's
-Increment Version dialog or Publish window for the open document. It stops on its own
+New Version dialog or Publish window for the open document. It stops on its own
 when no panel has been connected and no hub has been open for a while.
 
 Run ``python -m tik_bridge.photoshop_setup.host`` (the installed launcher does).

@@ -111,7 +111,7 @@ def test_panel_smoke(session, project, handler):
     assert panel.last_result.ok and not panel.last_result.fell_back
     assert panel.context_label.text() == "anim / Animation / v001, yours"
 
-    # Published with no copy of the scene: the panel says Save became Increment Version.
+    # Published with no copy of the scene: the panel says Save became New Version.
     def extract(folder):
         (folder / "mesh.abc").write_bytes(b"mesh")
         return [("model", folder / "mesh.abc")]
@@ -120,7 +120,7 @@ def test_panel_smoke(session, project, handler):
     handler.modified = True
     panel.buttons["save"].click()
     assert panel.last_result.fell_back
-    assert panel.status.text().startswith("Save became Increment Version:")
+    assert panel.status.text().startswith("Save became New Version:")
     assert "bold" in panel.status.styleSheet()
     assert panel.context_label.text() == "anim / Animation / v002, yours"
 

@@ -94,11 +94,9 @@ COMMANDS: tuple[Command, ...] = (
         "Versions",
         bound=False,
     ),
-    Command(
-        "increment", "Increment Version", "increment_version", "Ctrl+S", "can_increment", "DCC"
-    ),
+    Command("increment", "New Version", "increment_version", "Ctrl+S", "can_increment", "DCC"),
     Command("save_new", "Save New Work...", "save_new_work", "Ctrl+Shift+S", "has_dcc", "DCC"),
-    Command("publish", "Publish...", "publish_scene", "Ctrl+P", "can_increment", "DCC"),
+    Command("publish", "Publish Scene...", "publish_scene", "Ctrl+P", "can_increment", "DCC"),
     Command("launch", "Launch a DCC...", "show_launch_menu", "", "has_project", "DCC"),
     Command("send_all", "Send All to Studio", "send_all", "", "has_project", "Local Work"),
     Command("plugins", "Plugins...", "show_plugins", "", "has_project", "General"),
@@ -314,7 +312,9 @@ class CommandPalette(QDialog):
         for command in COMMANDS:
             if command.id == "palette":
                 continue
-            if needle and needle not in f"{command.group} {command.text}".casefold():
+            # The id too: "increment", TM4's word, still finds New Version.
+            words = f"{command.group} {command.text} {command.id}".casefold()
+            if needle and needle not in words:
                 continue
             keys = _key_text(command.shortcut)
             item = QListWidgetItem(f"{command.text}" + (f"    {keys}" if keys else ""))

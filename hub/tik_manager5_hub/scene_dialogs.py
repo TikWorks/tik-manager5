@@ -3,7 +3,7 @@
 TM4's shelf buttons opened the publish window straight from the DCC; TM5's do the same
 with the hub's dialogs (``tik-hub --dialog publish|increment``). The DCC starts a hub
 process that attaches to it, shows only the Publish window (validators, extracts, notes)
-or the Increment Version dialog (notes, file format, the "older version" warning) in front
+or the New Version dialog (notes, file format, the "older version" warning) in front
 of the DCC, and exits when the dialog closes. Nothing else of the hub is built: no tree,
 no live updates.
 

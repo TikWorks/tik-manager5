@@ -2,7 +2,7 @@
 
 "Tik Manager" opens the hub attached to this Blender (on Windows owned by Blender's main
 window, so it stays in front of it); TM4's "New Version" and "Publish Scene" open only the
-hub's Increment Version dialog or Publish window when the open file is a work version.
+hub's New Version dialog or Publish window when the open file is a work version.
 
 The hub's requests arrive on the sidecar's server thread, and ``bpy`` may only be used on
 Blender's main thread. Blender has no "run this on the main thread" call, so a timer

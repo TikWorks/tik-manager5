@@ -1391,7 +1391,7 @@ null `file_format` is a folder work version (no extension).
 
 #### `work_versions.plan_next`
 `{handle, work_id, file_format?: string | null}` → `Plan & {work_name}`: the next work
-version of a work (Increment Version, Ingest Version).
+version of a work (New Version, Ingest Version).
 
 #### `publish_versions.plan`
 `{handle, work_version_id}` → `Plan & {work_name}`: the publish version folder and number
@@ -2594,7 +2594,7 @@ tracks for the scene but finds no stamp of are listed too, with no `nodes` and
 `DccResult`. TM4's Load on a non-source element (TM5-166): opens a copy of the element
 (default: the one the DCC opens as a scene) from a temporary folder, read-only on disk,
 without making a work version. While it is open `dcc.state.read_only` names it, Save and
-Increment Version are refused, and Save New Work or Ingest Version from it record the
+New Version are refused, and Save New Work or Ingest Version from it record the
 publish version as `from_publish_version`. A bundle folder cannot be opened.
 
 #### `dcc.ingest_work_version`

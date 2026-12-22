@@ -383,7 +383,7 @@ def test_menu_and_events(painter, monkeypatch):
     plugin.start_plugin()
     (menu,) = menus
     assert menu.title == "Tik Manager"
-    assert [a.label for a in menu.actions] == ["Tik Manager", "New Version", "Publish"]
+    assert [a.label for a in menu.actions] == ["Tik Manager", "New Version", "Publish Scene"]
 
     ran = []
     monkeypatch.setattr(launch.ATTACH, "run_action", lambda action, notes=None: ran.append(action))
@@ -419,7 +419,7 @@ def test_new_version_from_the_menu(painter, project, tmp_path, monkeypatch, hubs
     monkeypatch.setattr(launch.ATTACH, "ask_notes", lambda title, button: "more")
     flashed = []
     monkeypatch.setattr(launch.ATTACH, "flash", flashed.append)
-    assert launch.menu_action("new_version").ok  # the hub's Increment Version dialog
+    assert launch.menu_action("new_version").ok  # the hub's New Version dialog
     assert hubs.dialogs() == ["increment"]
     no_hub = types.SimpleNamespace(ok=False, message="no hub")
     monkeypatch.setattr(launch.ATTACH, "show_dialog", lambda action: no_hub)

@@ -4,7 +4,7 @@ The DCC runs the same sidecar the hub otherwise launches for itself (``tik_manag
 background thread, with ``dcc.*`` methods added. The hub that the DCC's shelf starts
 attaches to it through a discovery file in this host's own runtime folder
 (``run_hub.py --runtime-dir <folder>``), finds ``dcc`` in ``engine.hello`` and shows the work
-buttons: Save New Work, Export Selection as Work, Increment Version, Ingest Version,
+buttons: Save New Work, Export Selection as Work, New Version, Ingest Version,
 Publish, and Load / Import / Reference in this DCC.
 
 Scene calls run on the DCC's main thread through ``call_in_main`` (Maya:
@@ -928,7 +928,7 @@ class DccHost:
         add(
             "dcc.open_read_only",
             "TM4's Load on a non-source element: open a publish element read-only (a "
-            "read-only temporary copy), with no work version. Save and Increment Version "
+            "read-only temporary copy), with no work version. Save and New Version "
             "are refused while it is open.",
             lambda api, p: host.run(
                 p["handle"],

@@ -557,7 +557,7 @@ class ActionResult:
     work_version: Any = None
     #: The publish version record, for ``publish``.
     publish_version: Any = None
-    #: Set when ``save`` had to become Increment Version: the engine's reason.
+    #: Set when ``save`` had to become New Version: the engine's reason.
     increment_reason: Optional[str] = None
     details: List[str] = dataclasses.field(default_factory=list)
     error: Optional[BaseException] = None
@@ -894,7 +894,7 @@ class Session:
             if result.ok:
                 result.details = project + result.details
                 result.increment_reason = reason
-                result.message = "Save became Increment Version: %s. %s" % (
+                result.message = "Save became New Version: %s. %s" % (
                     reason,
                     _saved_text(result.work_version),
                 )
@@ -2588,7 +2588,7 @@ class Session:
         """TM4's Load on a non-source element: open a publish element the DCC reads
         without making a work version (TM5-166). A copy in a temporary folder is opened,
         made read-only on disk, so the published file can never be written; the scene
-        reads "read-only <work> publish v003", Save and Increment Version are refused, and
+        reads "read-only <work> publish v003", Save and New Version are refused, and
         Save New Work or Ingest Version from it record the publish version it came from."""
         action = "open_read_only"
         try:

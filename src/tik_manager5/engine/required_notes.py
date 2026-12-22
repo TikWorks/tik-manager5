@@ -3,7 +3,7 @@ publishes and every saved work version, with a minimum length.
 
 ``publish.notes_required`` is ``off`` (the default, as TM4: notes are optional),
 ``publish`` (publishes need them) or ``always`` (work versions too: Save New Work,
-Increment Version, Ingest Version, files copied in); ``publish.notes_min_length`` is the
+New Version, Ingest Version, files copied in); ``publish.notes_min_length`` is the
 shortest note accepted when they are required. The engine checks every publish and save
 path here, so the hub, the DCC prompts, the CLI and an ingest are held to the same rule.
 """
