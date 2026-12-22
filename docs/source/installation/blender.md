@@ -21,6 +21,8 @@ The hub attached to Blender.
   chosen, every visible object goes in.
 - What you bring in lands in a collection named after the file. **Reference** links a `.blend`; **Import**
   appends it. Linked files and Alembic caches update in place from the Scene Inventory.
+- Blender from the Microsoft Store works too. It updates itself: after it moves to a new version (5.3 to
+  5.4), run `tik dcc install blender` again.
 - The hub is a separate program, so Blender stays usable while it works.
 
 ## What it can check, write and bring in

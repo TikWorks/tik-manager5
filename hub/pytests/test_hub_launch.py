@@ -378,3 +378,26 @@ def test_the_launch_profiles_settings_page(qtbot, opened):
         "args": ["-n"],
     }
     assert [p.name for p in window.launch_profiles()] == ["houdini_20"]
+
+
+def test_a_launcher_that_exits_at_once_is_not_a_closed_dcc(opened, monkeypatch, tmp_path):
+    """blender-launcher.exe (all a Microsoft Store Blender starts with) exits as soon as
+    Blender opens: the hub goes on waiting for Blender to attach."""
+
+    class Exited:
+        def poll(self):
+            return 0
+
+    window, info = opened
+    followed = []
+    window.popen = lambda *args, **kwargs: Exited()
+    monkeypatch.setattr(
+        window, "watch_launch", lambda folder, process, dcc: followed.append(process)
+    )
+    for name in ("blender-launcher.exe", "blender.exe"):
+        exe = tmp_path / name
+        exe.write_text("")
+        window.settings.dcc_executables = {"blender": str(exe)}
+        window.launch(info["anim_task_id"], dcc="blender")
+    assert followed[0] is None
+    assert isinstance(followed[1], Exited)

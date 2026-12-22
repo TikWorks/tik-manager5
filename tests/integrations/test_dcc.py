@@ -233,6 +233,61 @@ def test_detect_reads_the_uninstall_tree_once(tmp_path, monkeypatch):
     assert fake.opened.count(("HKCU", base)) == 1
 
 
+STORE_PACKAGE = "BlenderFoundation.Blender_5.3.1.0_x64__ppwjx1n5r4v9t"
+
+
+def store_blender(tmp_path: Path) -> tuple[Path, Path]:
+    """Blender from the Microsoft Store: the package folder and its launcher alias."""
+    package = tmp_path / "C/Program Files/WindowsApps" / STORE_PACKAGE
+    touch(package / "Blender/blender.exe")
+    touch(package / "Blender/5.3/python/bin/python313.dll")
+    alias = tmp_path / "Local/Microsoft/WindowsApps/BlenderFoundation.Blender_ppwjx1n5r4v9t"
+    return package, touch(alias / "blender-launcher.exe")
+
+
+def test_blender_from_the_microsoft_store(tmp_path):
+    """Found through its package, started through its alias (Windows refuses to run the
+    blender.exe inside the package), and installed into the version it really is."""
+    package, alias = store_blender(tmp_path)
+    host = windows_host(tmp_path)
+    host = Host(**{**host.__dict__, "store": lambda dcc: [(alias, package / "Blender")]})
+    found = detect(host, ["blender"])
+    assert [(item.version, item.python, item.source) for item in found] == [
+        ("5.3", "3.13", "Microsoft Store"),
+        ("4.2", "3.11", "install folder"),
+    ]
+    assert found[0].executable == alias
+    assert found[0].install_dir == package / "Blender"
+    actions = install(host, ["blender"], found, BRIDGE, "")
+    assert [(action.label, action.status) for action in actions] == [
+        ("Blender 4.2", "installed"),
+        ("Blender 5.3", "installed"),
+    ]
+    assert is_installed(host, found[0])
+    # Made by the install, not by Blender: Windows hides a folder a Store app makes in
+    # AppData from every other program, so the hub would never find Blender's sidecar.
+    assert (host.home / "AppData/Local/Tik/run").is_dir()
+
+
+def test_store_packages_are_read_from_the_registry(tmp_path, monkeypatch):
+    import importlib
+    import sys
+
+    detect_module = importlib.import_module("tik_manager5.integrations.detect")
+    package, alias = store_blender(tmp_path)
+    base = detect_module._PACKAGES_KEY
+    fake = FakeWinreg(
+        {
+            ("HKCU", rf"{base}\{STORE_PACKAGE}"): {"PackageRootFolder": str(package)},
+            ("HKCU", rf"{base}\Other.App_1.0_x64__abc"): {"PackageRootFolder": str(tmp_path)},
+        }
+    )
+    monkeypatch.setitem(sys.modules, "winreg", fake)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
+    assert detect_module._windows_store("blender") == [(alias, package / "Blender")]
+    assert detect_module._windows_store("maya") == []
+
+
 def test_detect_macos(tmp_path):
     host = macos_host(tmp_path)
     assert summary(host) == [

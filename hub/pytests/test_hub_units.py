@@ -817,3 +817,44 @@ def test_tabs_are_the_themes_background_not_black(qtbot):
     finally:
         app.setStyleSheet(before[0])
         app.setPalette(before[1])
+
+
+STORE_ALIAS = (
+    r"C:\Users\artist\AppData\Local\Microsoft\WindowsApps"
+    r"\BlenderFoundation.Blender_ppwjx1n5r4v9t\blender-launcher.exe"
+)
+
+
+def test_blender_from_the_microsoft_store_is_found_with_its_version():
+    """Its path names no version (and holds digits that are none): the package does."""
+    import fnmatch
+
+    from tik_manager5_hub.dccs import version_in_path
+
+    usual = r"C:\Program Files\Blender Foundation\Blender 4.2\blender.exe"
+
+    def resolver(present, configured=None):
+        return DccResolver(
+            configured,
+            platform="win32",
+            env=lambda name: r"C:\Program Files" if name == "ProgramFiles" else None,
+            drives=[],
+            exists=lambda path: path in present or path == STORE_ALIAS,
+            globber=lambda pattern: [path for path in present if fnmatch.fnmatch(path, pattern)],
+            store=lambda dcc: [(STORE_ALIAS, "5.3")] if dcc == "blender" else [],
+        )
+
+    both = resolver([usual])
+    assert both.installed("blender") == [usual, STORE_ALIAS]
+    assert both.version_of(STORE_ALIAS, "blender") == "5.3"
+    assert both.version_of(usual, "blender") == "4.2"
+    assert version_in_path(STORE_ALIAS) == ""
+    assert both.resolve("blender").path == STORE_ALIAS  # the newest
+    assert both.resolve("blender", "5.3.1").path == STORE_ALIAS
+    assert both.resolve("blender", "4.2.0").path == usual
+    assert both.resolve("blender", pinned="<5").path == usual
+    assert both.resolve("blender", pinned=">=5.3").path == STORE_ALIAS
+    assert resolver([]).resolve("blender", "4.2.0") is None  # another major version
+    set_by_hand = resolver([], {"blender": STORE_ALIAS})
+    assert set_by_hand.resolve("blender", pinned=">=5").source == "settings"
+    assert set_by_hand.resolve("blender", pinned="<5") is None

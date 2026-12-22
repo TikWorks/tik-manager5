@@ -150,6 +150,10 @@ def batch_python(
     else:
         system = "windows" if sys.platform == "win32" else "posix"
     installs = list(detect(key))
+    # A Microsoft Store app starts through a launcher that passes on no output, and the
+    # outcome of a run is read from its output (RESULT_PREFIX).
+    from_store = [found for found in installs if getattr(found, "source", "") == "Microsoft Store"]
+    installs = [found for found in installs if found not in from_store]
     if dcc_version:
         matching = [i for i in installs if str(i.version).startswith(str(dcc_version))]
         installs = matching + [i for i in installs if i not in matching]
@@ -160,6 +164,11 @@ def batch_python(
             candidate = folder / _executable(name, system)
             if candidate.is_file():
                 return str(candidate)
+    if from_store:
+        raise HeadlessError(
+            f"{from_store[0].label} from the Microsoft Store cannot run headless; install "
+            f"{dcc} from its own website, or set TIK_{key.upper()}_BATCH to its executable"
+        )
     raise HeadlessError(
         f"no {name or dcc} found for {dcc}{' ' + dcc_version if dcc_version else ''}; "
         f"install it, or set TIK_{key.upper()}_BATCH (or --python) to its batch interpreter"

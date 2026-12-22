@@ -3,9 +3,9 @@
 ``DccResolver.resolve("maya", "2027")`` looks, in order, at the paths set in the hub's
 Settings (one per version, ``"maya@2027"``, then one for any version, ``"maya"``), then
 ``TIK_<DCC>_EXE``, then the usual install folders on every fixed drive (the version that
-saved the scene when given, else the newest), then PATH. A scene saved by a version that is
-not installed resolves to nothing rather than to another major version, which may not read
-it (Maya 2026 hangs on a Maya 2027 scene).
+saved the scene when given, else the newest) and the Microsoft Store, then PATH. A scene
+saved by a version that is not installed resolves to nothing rather than to another major
+version, which may not read it (Maya 2026 hangs on a Maya 2027 scene).
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ __all__ = [
     "open_with_viewer",
     "reveal",
     "split_executable_key",
+    "starts_through_launcher",
     "version_in_path",
     "viewer_for",
 ]
@@ -78,6 +79,13 @@ def _fixed_drives() -> list[str]:
     return [f"{letter}:" for letter in windows_fixed_drives()]
 
 
+def _store_paths(dcc: str) -> list[tuple[str, str]]:
+    """``dcc``'s Microsoft Store installs here: (executable to start, version)."""
+    from tik_manager5.integrations.detect import store_installs
+
+    return [(str(install.executable), install.version) for install in store_installs(dcc)]
+
+
 class DccResolver:
     def __init__(
         self,
@@ -88,6 +96,7 @@ class DccResolver:
         drives: Iterable[str] | None = None,
         exists: Callable[[str], bool] | None = None,
         globber: Callable[[str], list[str]] | None = None,
+        store: Callable[[str], list[tuple[str, str]]] | None = None,
     ):
         self.configured = {k.lower(): v for k, v in (configured or {}).items()}
         self.platform = platform or sys.platform
@@ -95,6 +104,9 @@ class DccResolver:
         self._drives = list(drives) if drives is not None else _fixed_drives()
         self._exists = exists or os.path.isfile
         self._glob = globber or glob.glob
+        # This computer's own packages, never for a ``platform`` that is only described.
+        self._store = store or (_store_paths if platform is None else lambda dcc: [])
+        self._store_found: dict[str, list[tuple[str, str]]] = {}
 
     @property
     def windows(self) -> bool:
@@ -130,8 +142,10 @@ class DccResolver:
                     return DccExecutable(dcc, versioned[newest], "settings")
 
         def fits(path: str) -> bool:
-            version = version_in_path(path)
-            return allowed is None or not version or allowed(version)
+            if allowed is None:
+                return True
+            version = self.version_of(path, dcc)
+            return not version or allowed(version)
 
         configured = self.configured.get(dcc)
         if configured and self._exists(configured) and fits(configured):
@@ -143,8 +157,11 @@ class DccResolver:
         if allowed is not None:
             installed = [p for p in installed if fits(p)]
         if installed:
-            picked = pick_version(installed, preferred_version)
-            return DccExecutable(dcc, picked, "install folder") if picked else None
+            # A Store path names no version, so its version stands for it.
+            store = {path: version for path, version in self.store_packages(dcc) if version}
+            candidates = {store.get(path, path): path for path in installed}
+            picked = pick_version(list(candidates), preferred_version)
+            return DccExecutable(dcc, candidates[picked], "install folder") if picked else None
         for name in _path_names(dcc):
             found = self._on_path(name)
             # A DCC on PATH fits the pin like any other (TM5-174: a Maya 2026 on PATH must not
@@ -246,7 +263,22 @@ class DccResolver:
                 if folder not in folders:
                     folders.add(folder)
                     found.append(path)
+        found.extend(path for path, _version in self.store_packages(dcc.lower()))
         return found
+
+    def store_packages(self, dcc: str) -> list[tuple[str, str]]:
+        """``dcc``'s Microsoft Store installs, (executable, version), looked up once."""
+        if dcc not in self._store_found:
+            self._store_found[dcc] = self._store(dcc)
+        return self._store_found[dcc]
+
+    def version_of(self, path: str, dcc: str) -> str:
+        """The version of the ``dcc`` executable ``path``: what its Microsoft Store package
+        says, else what its folder names."""
+        for store_path, version in self.store_packages(dcc):
+            if os.path.normcase(store_path) == os.path.normcase(path):
+                return version
+        return version_in_path(path)
 
     def _on_path(self, name: str) -> str | None:
         sep = ";" if self.windows else ":"
@@ -274,6 +306,16 @@ def split_executable_key(key: str) -> tuple[str, str]:
     return name.strip().lower(), version.strip()
 
 
+#: A Microsoft Store package's folder, ``<name>_<publisher>``: its digits are no version.
+_STORE_FAMILY = re.compile(r"^[A-Za-z0-9.-]+_[a-z0-9]{13}$")
+
+
+def starts_through_launcher(path: str) -> bool:
+    """Whether ``path`` only starts the DCC and exits at once (``blender-launcher.exe``):
+    its process ending does not mean that the DCC closed."""
+    return re.split(r"[\\/]", path)[-1].lower() == "blender-launcher.exe"
+
+
 def version_in_path(path: str) -> str:
     """The version an install folder names: ``Maya2027`` -> 2027, ``Houdini 20.5.332`` ->
     20.5.332, ``Nuke15.1v3`` -> 15.1v3, ``Blender 4.2`` -> 4.2, ``3ds Max 2025`` -> 2025,
@@ -281,6 +323,8 @@ def version_in_path(path: str) -> str:
     7.0v1. "" when it names none."""
     parts = re.split(r"[\\/]", path)
     for part in [*reversed(parts[:-1]), parts[-1]]:  # folders first, the file name last
+        if _STORE_FAMILY.match(part):
+            continue
         year = re.match(
             r"(?:3ds\s?max|adobe photoshop|maxon cinema 4d|maxon zbrush)\s?(\d{4})",
             part,

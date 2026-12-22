@@ -280,3 +280,18 @@ def test_a_newcomer_publishes_as_the_batch_resolves_them(tmp_path, capsys, monke
     assert resolve(args)[0].principal.id == newcomer_id("newbie")
     assert main([*argv, "--user", "arda"]) == 1
     assert "guardrails mode" in capsys.readouterr().err
+
+
+def test_blender_from_the_microsoft_store_does_not_run_headless(tmp_path):
+    """Its launcher passes on no output, and the outcome is read from the output."""
+    from tik_manager5.integrations.detect import DccInstall
+
+    store = DccInstall(
+        "blender", "5.3", tmp_path / "blender-launcher.exe", tmp_path, source="Microsoft Store"
+    )
+    usual = DccInstall("blender", "4.2", tmp_path / "blender.exe", tmp_path, source="registry")
+    with pytest.raises(HeadlessError, match="Microsoft Store"):
+        batch_python("blender", detect=lambda dcc: [store], env={})
+    assert batch_python("blender", detect=lambda dcc: [store, usual], env={}) == str(
+        usual.executable
+    )

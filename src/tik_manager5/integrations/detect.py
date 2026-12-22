@@ -12,8 +12,8 @@ Where it looks, in order (duplicates of one executable are reported once):
      ``Adobe\\Adobe Photoshop *``, ``Krita*``, ``Adobe\\Adobe Substance 3D Painter*``,
      ``Mari*``, ``Katana*``, ``gaffer-*``, ``Maxon Cinema 4D *``, ``Maxon ZBrush *``
      (``Pixologic\\ZBrush *``), ``Affinity\\*``, plus the install folders the registry
-     lists (Autodesk, SideFX and Adobe keys, and the uninstall entries); 3ds Max runs on
-     Windows only;
+     lists (Autodesk, SideFX and Adobe keys, and the uninstall entries), and Blender from
+     the Microsoft Store; 3ds Max runs on Windows only;
    - macOS: ``/Applications/Autodesk/maya*``, ``/Applications/Houdini/Houdini*``,
      ``/Applications/Nuke*``, ``/Applications/Blender*.app``,
      ``/Applications/Adobe Photoshop *``, ``/Applications/krita.app``,
@@ -58,6 +58,7 @@ __all__ = [
     "Host",
     "detect",
     "detect_dcc",
+    "store_installs",
     "windows_fixed_drives",
 ]
 
@@ -138,7 +139,8 @@ class Host:
 
     ``root`` stands for ``/`` in macOS and Linux paths; ``program_files`` and ``documents``
     are the Windows folders; ``registry(dcc)`` lists install folders the Windows registry
-    names for a DCC.
+    names for a DCC; ``store(dcc)`` lists its Microsoft Store packages as ``(executable to
+    start, folder the DCC is in)``.
     """
 
     system: str  # "windows" | "macos" | "linux"
@@ -149,6 +151,7 @@ class Host:
     documents: Path | None = None
     path_dirs: tuple[Path, ...] = ()
     registry: Callable[[str], list[Path]] | None = None
+    store: Callable[[str], list[tuple[Path, Path]]] | None = None
 
     def at(self, posix_path: str) -> Path:
         """``/opt/hfs*`` under this host's root."""
@@ -182,6 +185,7 @@ class Host:
                 documents=_windows_documents(),
                 path_dirs=path_dirs,
                 registry=_windows_registry,
+                store=_windows_store,
             )
         system = "macos" if sys.platform == "darwin" else "linux"
         return cls(system=system, home=home, env=env, path_dirs=path_dirs)
@@ -198,7 +202,7 @@ class DccInstall:
     python: str | None = None
     #: "files" (read from the install) or "release" (what that release ships)
     python_from: str = ""
-    #: "environment", "install folder", "registry" or "PATH"
+    #: "environment", "install folder", "registry", "Microsoft Store" or "PATH"
     source: str = ""
 
     @property
@@ -266,7 +270,8 @@ def detect_dcc(host: Host, dcc: str) -> list[DccInstall]:
     seen: set[str] = set()
     out: list[DccInstall] = []
 
-    def add(exe: Path, source: str) -> None:
+    def add(exe: Path, source: str, start: Path | None = None) -> None:
+        """``start``: what to run instead of ``exe`` (a Store app's alias)."""
         if not exe.is_file():
             return
         key = _key(exe)
@@ -275,6 +280,8 @@ def detect_dcc(host: Host, dcc: str) -> list[DccInstall]:
         install = _describe(host, dcc, exe, source)
         if install is None:
             return
+        if start is not None:
+            install = replace(install, executable=start)
         seen.add(key)
         # One entry per install folder (Houdini ships houdini and houdinifx side by side).
         if any(_key(o.install_dir) == _key(install.install_dir) for o in out):
@@ -290,10 +297,22 @@ def detect_dcc(host: Host, dcc: str) -> list[DccInstall]:
         for folder in host.registry(dcc):
             for exe in _executables_in(host, dcc, Path(folder)):
                 add(exe, "registry")
+    if host.system == "windows" and host.store is not None:
+        for alias, folder in host.store(dcc):
+            for exe in _executables_in(host, dcc, folder):
+                add(exe, "Microsoft Store", start=alias)
     for exe in _on_path(host, dcc):
         add(exe, "PATH")
     out.sort(key=lambda i: _natural(i.version), reverse=True)
     return out
+
+
+def store_installs(dcc: str) -> list[DccInstall]:
+    """``dcc`` from the Microsoft Store on this computer, newest first; [] elsewhere than
+    on Windows. ``executable`` is the alias that starts it."""
+    if sys.platform != "win32":
+        return []
+    return detect_dcc(Host(system="windows", home=Path.home(), store=_windows_store), dcc)
 
 
 def _key(path: Path) -> str:
@@ -704,6 +723,48 @@ def _windows_registry(
             if location:
                 folders.append(Path(location))
     return folders
+
+
+#: The Microsoft Store packages of a DCC: the package name, the folder the DCC is in inside
+#: the package, and the alias that starts it.
+_STORE_PACKAGES = {
+    "blender": (
+        re.compile(r"^BlenderFoundation\.Blender", re.IGNORECASE),
+        "Blender",
+        "blender-launcher.exe",
+    ),
+}
+_PACKAGES_KEY = (
+    r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion"
+    r"\AppModel\Repository\Packages"
+)
+
+
+def _windows_store(dcc: str) -> list[tuple[Path, Path]]:
+    """``dcc``'s Microsoft Store packages, as ``(alias, folder)``. The registry names them:
+    ``Program Files\\WindowsApps`` itself cannot be listed. Windows refuses to run the
+    executable inside a package, so the DCC is started through its alias."""
+    if dcc not in _STORE_PACKAGES:
+        return []
+    try:
+        import winreg
+    except ImportError:
+        return []
+    package_name, subfolder, alias = _STORE_PACKAGES[dcc]
+    local = os.environ.get("LOCALAPPDATA")
+    aliases = (Path(local) if local else Path.home() / "AppData" / "Local") / "Microsoft"
+    out: list[tuple[Path, Path]] = []
+    user = winreg.HKEY_CURRENT_USER
+    for full_name in _reg_subkeys(winreg, user, _PACKAGES_KEY):
+        if not package_name.match(full_name):
+            continue
+        root = _reg_value(winreg, user, rf"{_PACKAGES_KEY}\{full_name}", "PackageRootFolder")
+        if root:
+            # <name>_<version>_<arch>_<resource>_<publisher>; its aliases: <name>_<publisher>
+            parts = full_name.split("_")
+            family = f"{parts[0]}_{parts[-1]}"
+            out.append((aliases / "WindowsApps" / family / alias, Path(root) / subfolder))
+    return out
 
 
 def drive_program_files(drives: Iterable[Path]) -> list[Path]:

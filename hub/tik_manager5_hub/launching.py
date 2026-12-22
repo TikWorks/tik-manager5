@@ -36,6 +36,7 @@ from tik_manager5_hub.dccs import (
     display_name,
     launch_dcc,
     normalise_dcc,
+    starts_through_launcher,
 )
 from tik_manager5_hub.views.dcc_icons import dcc_icon
 
@@ -261,7 +262,10 @@ class LaunchActions:
         what = os.path.basename(scene) if scene else (target or task or {}).get("label", "")
         self.set_status(f"Starting {name} ({exe.path})" + (f" for {what}" if what else ""))
         if runtime_dir:
-            self.watch_launch(runtime_dir, process, dcc)
+            # A launcher is gone long before its DCC attaches: nothing to follow. The hub
+            # still sees that DCC close, through its sidecar (``dcc_gone``).
+            follow = None if starts_through_launcher(exe.path) else process
+            self.watch_launch(runtime_dir, follow, dcc)
         return process
 
     # -- attaching -----------------------------------------------------------------------

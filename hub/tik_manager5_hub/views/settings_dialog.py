@@ -62,7 +62,6 @@ from tik_manager5_hub.dccs import (
     executable_key,
     normalise_dcc,
     split_executable_key,
-    version_in_path,
 )
 from tik_manager5_hub.settings import THEMES, HubSettings
 from tik_manager5_hub.theme import set_role
@@ -1021,7 +1020,7 @@ class _DccPage(_Page):
             for path in resolver.installed(dcc):
                 if os.path.normcase(path) in have:
                     continue
-                self._add_row(dcc, version_in_path(path), path)
+                self._add_row(dcc, resolver.version_of(path, dcc), path)
                 added += 1
         self.note.setText(
             f"Found {added} new install{'s' if added != 1 else ''}."

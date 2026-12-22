@@ -553,6 +553,11 @@ def _install_one(host: Host, target: Target, bridge: Path, engine_path: str) -> 
                 note = setup.register(paths[1])
                 return Action(target.dcc, target.label, "installed", paths, note=note)
         else:
+            if host.system == "windows":
+                # A folder that Blender from the Microsoft Store makes in AppData is hidden
+                # from other programs; one already there is shared. The hub finds Blender's
+                # sidecar in this one (tik_manager5.sidecar.discovery).
+                tik_app_dir(host, "run").mkdir(parents=True, exist_ok=True)
             paths = [
                 setup.install_addon(str(target.folder / "addons"), str(bridge), engine_path),
                 setup.install_enabler(str(target.folder / "startup")),
