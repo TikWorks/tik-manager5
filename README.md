@@ -45,7 +45,8 @@ assigned to them, and their publishes wait in the studio's inbox until accepted
 
 ## Documentation
 
-The documentation is the Sphinx site in `docs/source/`: overview, installation, getting started, user
+The documentation is at [tikmanager.readthedocs.io](https://tikmanager.readthedocs.io). It is the Sphinx
+site in `docs/source/`: overview, installation, getting started, user
 guide, studio guide, FAQ and developers guide, with the Python API written from the source on every
 build. `make docs` builds it here, the same way as Read the Docs (`.readthedocs.yaml`)
 ([This documentation](docs/maintaining/documentation.md)).

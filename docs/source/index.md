@@ -1,5 +1,5 @@
 % Reading this on GitHub? These pages are made to be read as a site, with pictures and search:
-% run `make docs` in the repository, or see https://tik-manager5.readthedocs.io
+% run `make docs` in the repository, or see https://tikmanager.readthedocs.io
 
 # Tik Manager 5
 
