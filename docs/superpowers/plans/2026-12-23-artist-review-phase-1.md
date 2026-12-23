@@ -80,14 +80,17 @@ def test_new_kinds_round_trip():
         record = Record.new(kind, "parent", "arda", {"text": "x"})
         assert Record.from_dict(record.to_dict()).kind == kind
 
+
 def test_review_is_reserved_and_resolved_is_a_field():
     assert "review" in RESERVED_ANNOTATION_FIELDS
     assert is_annotation_field("resolved") and is_annotation_field("review")
+
 
 def test_review_cannot_be_written_as_a_plain_annotation(engine, shot, handler):
     version = engine.new_work_version(shot["work"].id, handler)
     with pytest.raises(ValueError, match="written by its own commands"):
         engine.annotate(version.id, "review", {"state": "approved"})
+
 
 def test_review_settings_default_off(engine, shot):
     assert engine.setting(shot["project"].id, "review", "self_approve") is False
@@ -97,7 +100,8 @@ def test_review_settings_default_off(engine, shot):
 In `tests/engine/test_tasks.py`:
 
 ```python
-def test_retake_is_a_status_an_assignee_may_set_and_leave(make_engine, shot): ...
+def test_retake_is_a_status_an_assignee_may_set_and_leave(make_engine, shot):
+    ...
     # assignee sets "retake", then "in_progress"; neither raises; "done" still needs the lead
 ```
 
