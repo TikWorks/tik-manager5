@@ -301,7 +301,9 @@ def keep_huds(options: Mapping[str, Any]) -> Iterator[None]:
 
 
 def add_fps_hud() -> None:
-    """Stamp the scene's frame rate at the bottom right."""
+    """Stamp the scene's frame rate at the bottom right, sized and aligned like Maya's own
+    HUDs. It sits a line above the frame number: Maya keeps the lowest block for its own
+    frame rate even while that is hidden."""
     cmds = _maya.cmds()
     remove_fps_hud()
     try:
@@ -310,8 +312,9 @@ def add_fps_hud() -> None:
             section=FPS_HUD_SECTION,
             block=cmds.headsUpDisplay(nextFreeBlock=FPS_HUD_SECTION),
             blockSize="small",
+            blockAlignment="right",
             label="%g fps" % round(_maya.get_scene_fps(), 3),
-            labelFontSize="small",
+            labelFontSize="large",
             allowOverlap=True,
         )
     except RuntimeError as exc:

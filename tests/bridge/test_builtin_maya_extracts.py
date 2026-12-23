@@ -848,7 +848,10 @@ def test_preview_stamps_the_scenes_fps_not_the_drawing_speed(
     assert extract_with(plugin, out, context).state == "ok"
     # Maya's own frame rate HUD is the viewport's speed: 0 during a playblast.
     assert seen == [{"HUDCurrentFrame": False, "HUDFrameRate": False, "tikPreviewFps": True}]
-    assert cmds.named("newHud")[0][2]["label"] == text
+    stamp = cmds.named("newHud")[0][2]
+    assert stamp["label"] == text
+    # As Maya draws its own frame rate; the defaults are small and to the left.
+    assert (stamp["blockAlignment"], stamp["labelFontSize"]) == ("right", "large")
     assert cmds.huds == {"HUDCurrentFrame": False, "HUDFrameRate": True}  # as the artist had them
 
 
