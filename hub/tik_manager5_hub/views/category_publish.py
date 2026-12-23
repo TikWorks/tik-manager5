@@ -214,6 +214,8 @@ class _Library(QListWidget):
     button, a double-click or Enter adds one; it can also be dragged into its list."""
 
     chosen = Signal(str, str)  # kind, name
+    #: The headings, in order; a plugin of another kind is not listed.
+    titles = KIND_TITLES
 
     def __init__(self, catalog: dict[str, Any], parent=None):
         super().__init__(parent)
@@ -248,7 +250,7 @@ class _Library(QListWidget):
         """List what is not ``taken``, matches every word of ``text`` and is in ``dcc``."""
         words = text.casefold().split()
         self.clear()
-        for kind, title in KIND_TITLES.items():
+        for kind, title in self.titles.items():
             rows = [
                 p
                 for p in self.plugins
@@ -953,3 +955,10 @@ class CategoryPublishDialog(QDialog):
             if settings:
                 out["settings"] = settings
         return out
+
+
+#: The parts the publish graph's editor shares (``graph_editor``).
+PluginLibrary = _Library
+DccStrip = _DccStrip
+SettingsForm = _SettingsForm
+plugin_sentence = _sentence
