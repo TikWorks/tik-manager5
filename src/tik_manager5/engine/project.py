@@ -490,7 +490,7 @@ class Projects:
             published = target is not None and target.kind in publish_kinds
             action = "annotate.tracker_publish" if published else "annotate.tracker"
         elif action is None:
-            action = self._owner_action(principal, target_id, field, value) or f"annotate.{field}"
+            action = self.plain_action(principal, target_id, field, value)
         self.ctx.authorize(principal, action, target_id)
         target = self.ctx.get(target_id)
         if target.kind == "annotation":
@@ -746,14 +746,18 @@ class Projects:
             )
         return target
 
+    def plain_action(self, principal: Principal, target_id: str, field: str, value: Any) -> str:
+        """The action a plain annotation of ``field`` needs: the owner's, else the field's."""
+        return self._owner_action(principal, target_id, field, value) or f"annotate.{field}"
+
     def _owner_action(
         self, principal: Principal, target_id: str, field: str, value: Any
     ) -> str | None:
         """TM4's owner rules for a plain annotation: deleting, restoring and renaming
         your own work, editing your own notes (``tik_manager5.engine.deletion``); moving
         a task you are assigned to along, short of done (TM5-176); resolving the review
-        notes on your own version and deleting one you wrote, both also open to whoever
-        holds ``review`` (TM5-200)."""
+        notes where you save versions, whoever made the version, and deleting one you
+        wrote, both also open to whoever holds ``review`` (TM5-200)."""
         if field not in ("deleted", "label", "note", "task_status", "resolved"):
             return None
         target = self.ctx.index.find(target_id)
@@ -779,9 +783,11 @@ class Projects:
         if field == "label":
             return rename_action(principal, target)
         if field == "resolved":
-            if self._reviews(principal, target_id):
+            # Not only the version's author: a work can be taken over, and whoever makes
+            # its next version answers its notes.
+            if target.kind != "review_note" or self._reviews(principal, target_id):
                 return None
-            return "resolved_own" if self._on_my_version(principal, target) else None
+            return "resolved_own"
         author = target.body.get("author") or target.created_by
         if target.kind in VERSION_KINDS and principal.is_me(author):
             return "note_own"
@@ -789,16 +795,6 @@ class Projects:
 
     def _reviews(self, principal: Principal, target_id: str) -> bool:
         return self.ctx.policy.allows(principal, "review", target_id)
-
-    def _on_my_version(self, principal: Principal, note: Record) -> bool:
-        """``note`` is a review note on a version ``principal`` made (TM5-200)."""
-        if note.kind != "review_note":
-            return False
-        review = self.ctx.index.find(note.parent_id or "")
-        version = self.ctx.index.find(review.parent_id or "") if review is not None else None
-        return version is not None and principal.is_me(
-            version.body.get("author") or version.created_by
-        )
 
     def rename(self, principal: Principal, target_id: str, label: str) -> Record:
         """Change the display label. Files on disk keep the name the record was created with."""

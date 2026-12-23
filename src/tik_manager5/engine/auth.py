@@ -179,9 +179,10 @@ ACTIONS: dict[str, str] = {
     "annotate.thumbnail": "review",
     "preview_own": "write_work_versions",
     "annotate.preview": "review",
-    # Artist review (TM5-200): sending or withdrawing your own version, answering the notes
-    # on it and deleting a note you wrote; everything else about a review needs ``review``,
-    # which also covers the last two (``Projects._owner_action`` picks by what you hold).
+    # Artist review (TM5-200): sending or withdrawing your own version, replying to the
+    # notes on it, ticking notes where you save versions and deleting a note you wrote;
+    # everything else about a review needs ``review``, which also covers the last two
+    # (``Projects._owner_action`` picks by what you hold).
     "review_own": "write_work_versions",
     "create_review": "review",
     "create_review_note": "review",

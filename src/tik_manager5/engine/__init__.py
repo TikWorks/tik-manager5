@@ -942,6 +942,15 @@ class Engine:
 
         return reviews.withdraw(self, version_id)
 
+    def decide_review(
+        self, version_id: str, state: str, note: str = "", *, task_done: bool = False
+    ) -> Record:
+        """Decide on a version sent for review, ``approved`` or ``retake``
+        (``engine.reviews.decide``). Returns the annotation."""
+        from tik_manager5.engine import reviews
+
+        return reviews.decide(self, version_id, state, note, task_done=task_done)
+
     def add_review_note(
         self,
         review_id: str,

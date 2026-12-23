@@ -13,9 +13,10 @@ from tik_manager5.core.annotations import RESERVED_ANNOTATION_FIELDS, is_annotat
 from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.core.ids import new_id
 from tik_manager5.core.records import Record
-from tik_manager5.engine import GrantPolicy
+from tik_manager5.engine import GrantPolicy, Principal
 from tik_manager5.engine.auth import capability_for
 from tik_manager5.engine.errors import ReadOnlyProject, WrongKind
+from tik_manager5.engine.publishing import promoted_pointer
 from tik_manager5.engine.reviews import frame_label, reviews_folder
 from tik_manager5.engine.tasks import task_status
 
@@ -29,11 +30,19 @@ def _note(engine, version, author):
     return engine.ctx.write(Record.new("review_note", review.id, author, {"text": "x"}))
 
 
-def _artist(make_engine, engine, project):
-    """Adam on a granted project: he saves work versions and does not review."""
+def _artist(make_engine, engine, project, scope=None):
+    """Adam on a granted project: he saves work versions (under ``scope``, else anywhere)
+    and does not review."""
     engine.create_principal(project.id, ADAM.id, "user", "adam@studio.test")
-    grant(engine, project.id, ADAM.id, project.id, ["write_work_versions"])
+    grant(engine, project.id, ADAM.id, (scope or project).id, ["write_work_versions"])
     return make_engine(ADAM, policy=GrantPolicy(engine.store))
+
+
+def _elsewhere(engine, shot):
+    """A work of another task of the same shot."""
+    task = engine.create_task(shot["shot"].id, "light", ["Animation"])
+    (category,) = engine.children(task.id, "category")
+    return engine.create_work(category.id, "main", "maya")
 
 
 def _reviewer(make_engine, engine, project):
@@ -87,21 +96,23 @@ def test_what_each_review_action_needs(action, capability):
     assert capability_for(action) == capability
 
 
-def test_an_artist_resolves_and_reopens_notes_on_their_own_version_only(
+def test_an_artist_resolves_and_reopens_notes_where_they_save_versions_only(
     make_engine, engine, shot, handler
 ):
-    adam = _artist(make_engine, engine, shot["project"])
+    adam = _artist(make_engine, engine, shot["project"], shot["work"])
     his = adam.new_work_version(shot["work"].id, handler)
     engine.refresh()
     hers = engine.new_work_version(shot["work"].id, handler)
-    on_his, on_hers = _note(engine, his, "arda"), _note(engine, hers, "arda")
+    other = engine.new_work_version(_elsewhere(engine, shot).id, handler)
+    on_his, on_hers, on_other = (_note(engine, v, "arda") for v in (his, hers, other))
     adam.refresh()
-    adam.annotate(on_his.id, "resolved", {"by": his.id})
-    assert adam.index.value(on_his.id, "resolved") == {"by": his.id}
-    adam.annotate(on_his.id, "resolved", False)
-    assert adam.index.value(on_his.id, "resolved") is False
-    with pytest.raises(PermissionDenied, match="review"):
-        adam.annotate(on_hers.id, "resolved", {"by": None})
+    for note in (on_his, on_hers):  # whoever made the version
+        adam.annotate(note.id, "resolved", {"by": his.id})
+        assert adam.index.value(note.id, "resolved") == {"by": his.id}
+        adam.annotate(note.id, "resolved", False)
+        assert adam.index.value(note.id, "resolved") is False
+    with pytest.raises(PermissionDenied, match="write_work_versions"):
+        adam.annotate(on_other.id, "resolved", {"by": None})
     engine.refresh()
     engine.annotate(on_his.id, "resolved", {"by": None})  # a reviewer ticks anyone's
 
@@ -524,8 +535,9 @@ def sent(engine, shot, handler, probed):
 
 @pytest.fixture
 def his_sent(make_engine, engine, shot, handler, probed):
-    """``(adam, review)``: an artist without ``review`` and the review of his version."""
-    adam = _artist(make_engine, engine, shot["project"])
+    """``(adam, review)``: an artist who only saves versions of the work ``main``, and the
+    review of his version."""
+    adam = _artist(make_engine, engine, shot["project"], shot["work"])
     version = adam.new_work_version(shot["work"].id, handler)
     _preview(adam, version.id)
     review = adam.send_to_review(version.id)
@@ -769,17 +781,38 @@ def test_tick_and_reopen(engine, sent, shot, handler):
     assert len(engine.resolve_review_notes([a.id], v2.id)) == 1
 
 
-def test_an_artist_ticks_notes_on_their_own_work_only(engine, his_sent, shot, handler):
+def test_an_artist_ticks_notes_where_they_save_versions_and_not_elsewhere(
+    engine, his_sent, shot, handler
+):
     adam, review = his_sent
     on_his = engine.add_review_note(review.id, "x")
     hers = engine.send_to_review(engine.new_work_version(shot["work"].id, handler).id)
     on_hers = engine.add_review_note(hers.id, "x")
+    other = engine.new_work_version(_elsewhere(engine, shot).id, handler)
+    on_other = engine.add_review_note(engine.send_to_review(other.id).id, "x")
     adam.refresh()
-    with pytest.raises(PermissionDenied, match="review"):
-        adam.resolve_review_notes([on_his.id, on_hers.id])
+    with pytest.raises(PermissionDenied, match="write_work_versions"):
+        adam.resolve_review_notes([on_his.id, on_other.id])
     assert adam.index.value(on_his.id, "resolved") is None
-    (tick,) = adam.resolve_review_notes([on_his.id])
-    assert tick.body["value"] == {"by": None}
+    ticks = adam.resolve_review_notes([on_his.id, on_hers.id])
+    assert [t.body["value"] for t in ticks] == [{"by": None}, {"by": None}]
+
+
+def test_whoever_takes_over_a_work_answers_its_notes(make_engine, engine, shot, handler):
+    project = shot["project"]
+    people = [Principal("john", "John Smith", "user"), Principal("jane", "Jane Doe", "user")]
+    for person in people:
+        engine.create_principal(project.id, person.id, "user", f"{person.id}@studio.test")
+        grant(engine, project.id, person.id, project.id, ["write_work_versions"])
+    john, jane = (make_engine(p, policy=GrantPolicy(engine.store)) for p in people)
+    v1 = john.new_work_version(shot["work"].id, handler)
+    review = john.send_to_review(v1.id)
+    note = engine.add_review_note(review.id, "fix the hand")
+    jane.refresh()
+    v2 = jane.new_work_version(shot["work"].id, handler)
+    sent = jane.send_to_review(v2.id, answered=[note.id])
+    assert sent.body["open_notes"] == [note.id]
+    assert jane.index.value(note.id, "resolved") == {"by": v2.id}
 
 
 def test_send_ticks_the_notes_it_answers(engine, sent, shot, handler):
@@ -795,12 +828,13 @@ def test_send_writes_nothing_when_a_note_it_answers_cannot_be_ticked(
     engine, his_sent, shot, handler
 ):
     adam, _ = his_sent
-    hers = engine.send_to_review(engine.new_work_version(shot["work"].id, handler).id)
+    other = engine.new_work_version(_elsewhere(engine, shot).id, handler)
+    hers = engine.send_to_review(other.id)
     note = engine.add_review_note(hers.id, "x")
     adam.refresh()
     v2 = adam.new_work_version(shot["work"].id, handler)
     before = len(_reviews(adam))
-    with pytest.raises(PermissionDenied, match="review"):
+    with pytest.raises(PermissionDenied, match="write_work_versions"):
         adam.send_to_review(v2.id, answered=[note.id])
     with pytest.raises(WrongKind, match="expected a review_note"):
         adam.send_to_review(v2.id, answered=[hers.id])
@@ -829,3 +863,255 @@ def test_unicode_and_long_text(engine, sent):
         assert engine.index.get(note.id).body["text"] == text
     with pytest.raises(ValueError, match="4,000"):
         engine.add_review_note(sent.id, "ü" * 4001)
+
+
+# Deciding ---------------------------------------------------------------------------------
+
+
+def _resolved(engine, note):
+    return engine.index.value(note.id, "resolved")
+
+
+@pytest.fixture
+def adam_reviews(make_engine, engine, shot):
+    """Adam as a reviewer beside Arda (an open project)."""
+    return make_engine(ADAM)
+
+
+def test_approve_needs_nothing_and_closes_open_notes(engine, adam_reviews, shot, handler):
+    adam, work = adam_reviews, shot["work"].id
+    first = engine.send_to_review(engine.new_work_version(work, handler).id)
+    note = adam.add_review_note(first.id, "fix the hand")
+    by_hand = adam.add_review_note(first.id, "done already")
+    gone = adam.add_review_note(first.id, "never mind")
+    reply = adam.add_review_note(first.id, "the left one", reply_to=note.id)
+    adam.resolve_review_notes([by_hand.id])
+    adam.delete_review_note(gone.id)
+    adam.decide_review(first.parent_id, "retake")
+    engine.refresh()
+    second = engine.send_to_review(engine.new_work_version(work, handler).id)
+    later = engine.send_to_review(engine.new_work_version(work, handler).id)
+    adam.refresh()
+    on_second = adam.add_review_note(second.id, "nice")
+    on_later = adam.add_review_note(later.id, "too fast")
+    written = adam.decide_review(second.parent_id, "approved", " good ")
+    assert written.kind == "annotation" and written.parent_id == second.parent_id
+    assert written.body["value"] == {"state": "approved", "review": second.id, "note": "good"}
+    engine.refresh()
+    for eng in (engine, adam):
+        assert _state(eng, second.parent_id) == "approved"
+        assert _resolved(eng, note) == _resolved(eng, on_second) == {"by": second.parent_id}
+        assert _resolved(eng, by_hand) == {"by": None}
+        assert _resolved(eng, gone) is None and _resolved(eng, reply) is None
+        assert _resolved(eng, on_later) is None  # a later version's notes stay open
+
+
+def test_approving_a_publish_version_closes_the_notes_behind_it(
+    engine, adam_reviews, shot, handler
+):
+    adam, work = adam_reviews, shot["work"].id
+    versions = [engine.new_work_version(work, handler) for _ in range(3)]
+    extract = _extract({"main": ("a.abc", b"x")})
+    published = [engine.publish(versions[i].id, extract, "main") for i in (0, 1, 2)]
+    notes = {}
+    for record in (*versions, *published):
+        review = engine.send_to_review(record.id)
+        adam.refresh()
+        notes[record.id] = adam.add_review_note(review.id, "x")
+    adam.decide_review(published[1].id, "approved")
+    closed = {i for i, note in notes.items() if _resolved(adam, note) == {"by": published[1].id}}
+    assert closed == {versions[0].id, versions[1].id, published[0].id, published[1].id}
+
+
+def test_approving_a_work_leaves_the_notes_of_other_works(engine, adam_reviews, shot, handler):
+    adam = adam_reviews
+    other = engine.send_to_review(engine.new_work_version(_elsewhere(engine, shot).id, handler).id)
+    mine = engine.send_to_review(engine.new_work_version(shot["work"].id, handler).id)
+    adam.refresh()
+    note = adam.add_review_note(other.id, "x")
+    adam.decide_review(mine.parent_id, "approved")
+    assert _resolved(adam, note) is None
+
+
+def test_retake_without_a_reason_is_refused(engine, adam_reviews, sent):
+    adam, version_id = adam_reviews, sent.parent_id
+    with pytest.raises(ValueError, match="Say what to change."):
+        adam.decide_review(version_id, "retake", "  ")
+    note = adam.add_review_note(sent.id, "x")
+    adam.delete_review_note(note.id)
+    with pytest.raises(ValueError, match="Say what to change."):
+        adam.decide_review(version_id, "retake")
+    assert _state(adam, version_id) == "in_review"
+    adam.add_review_note(sent.id, "y")
+    written = adam.decide_review(version_id, "retake")
+    assert written.body["value"] == {"state": "retake", "review": sent.id, "note": ""}
+
+
+def test_a_note_of_an_earlier_review_is_no_reason(engine, adam_reviews, sent):
+    adam = adam_reviews
+    adam.add_review_note(sent.id, "x")
+    engine.withdraw_review(sent.parent_id)
+    engine.send_to_review(sent.parent_id)
+    with pytest.raises(ValueError, match="Say what to change."):
+        adam.decide_review(sent.parent_id, "retake")
+
+
+def test_retake_with_only_a_line_is_enough(engine, adam_reviews, sent):
+    written = adam_reviews.decide_review(sent.parent_id, "retake", " too fast ")
+    assert written.body["value"]["note"] == "too fast"
+    assert _state(adam_reviews, sent.parent_id) == "retake"
+
+
+def test_retake_moves_the_task_to_retake(engine, adam_reviews, shot, sent):
+    assert task_status(engine.index, shot["task"].id) == "review"
+    adam_reviews.decide_review(sent.parent_id, "retake", "x")
+    assert task_status(adam_reviews.index, shot["task"].id) == "retake"
+
+
+def test_a_decision_leaves_a_task_the_reviewer_may_not_move(
+    make_engine, engine, shot, handler, sent
+):
+    adam = _reviewer(make_engine, engine, shot["project"])
+    adam.decide_review(sent.parent_id, "retake", "x")
+    assert _state(adam, sent.parent_id) == "retake"
+    adam.decide_review(sent.parent_id, "approved", task_done=True)
+    assert _state(adam, sent.parent_id) == "approved"
+    assert task_status(adam.index, shot["task"].id) == "review"
+
+
+def test_a_decision_leaves_the_status_of_a_tracker_owned_task(engine, adam_reviews, shot, sent):
+    engine.annotate(shot["task"].id, "tracker.kitsu", {"id": "k1", "entity": "task"})
+    engine.annotate(shot["project"].id, "tracker.kitsu", {"drives_structure": True})
+    adam_reviews.decide_review(sent.parent_id, "retake", "x")
+    adam_reviews.decide_review(sent.parent_id, "approved", task_done=True)
+    assert _state(adam_reviews, sent.parent_id) == "approved"
+    assert task_status(adam_reviews.index, shot["task"].id) == "review"
+
+
+def test_nobody_approves_their_own_version_unless_the_project_allows(engine, sent):
+    for state in ("approved", "retake"):
+        with pytest.raises(PermissionDenied, match="You cannot approve your own version."):
+            engine.decide_review(sent.parent_id, state, "x")
+    assert _state(engine, sent.parent_id) == "in_review"
+    engine.set_setting("review", "self_approve", True)
+    engine.decide_review(sent.parent_id, "approved")
+    assert _state(engine, sent.parent_id) == "approved"
+
+
+def test_deciding_needs_review(engine, his_sent, shot, handler):
+    adam, review = his_sent
+    engine.set_setting("review", "self_approve", True)
+    hers = engine.send_to_review(engine.new_work_version(shot["work"].id, handler).id)
+    adam.refresh()
+    for version_id in (review.parent_id, hers.parent_id):
+        with pytest.raises(PermissionDenied, match="review"):
+            adam.decide_review(version_id, "approved")
+        assert _state(adam, version_id) == "in_review"
+
+
+def test_approve_leaves_the_task_unless_task_done(engine, adam_reviews, shot, sent):
+    adam, task = adam_reviews, shot["task"].id
+    adam.decide_review(sent.parent_id, "approved")
+    assert task_status(adam.index, task) == "review"
+    adam.decide_review(sent.parent_id, "approved", task_done=True)
+    assert task_status(adam.index, task) == "done"
+
+
+def test_a_decision_can_be_changed(engine, adam_reviews, sent):
+    adam, version_id = adam_reviews, sent.parent_id
+    adam.decide_review(version_id, "retake", "x")
+    adam.decide_review(version_id, "approved")
+    assert _state(adam, version_id) == "approved"
+    states = [r.body["value"]["state"] for r in adam.index.annotations(version_id, "review")]
+    assert sorted(states) == ["approved", "in_review", "retake"]
+    assert adam.index.conflicts(version_id, "review") == []
+
+
+def test_send_again_after_retake_starts_a_new_review(engine, adam_reviews, sent):
+    adam_reviews.decide_review(sent.parent_id, "retake", "x")
+    again = engine.send_to_review(sent.parent_id)
+    assert again.id != sent.id and _state(engine, sent.parent_id) == "in_review"
+
+
+def test_approve_promotes_only_when_set_and_allowed(make_engine, engine, shot, handler):
+    def publish():
+        v = engine.new_work_version(shot["work"].id, handler)
+        published = engine.publish(v.id, _extract({"main": ("a.abc", b"x")}), "main")
+        engine.send_to_review(published.id)
+        return published
+
+    def promoted(publish_id):
+        pointer = engine.store.read_pointer(promoted_pointer(publish_id))
+        return pointer.value if pointer else None
+
+    lead = make_engine(ADAM)
+    first = publish()
+    lead.decide_review(first.id, "approved")
+    assert promoted(first.parent_id) is None  # off by default
+    engine.set_setting("review", "approve_promotes", True)
+    lead.decide_review(first.id, "retake", "x")
+    assert promoted(first.parent_id) is None
+    lead.decide_review(first.id, "approved")
+    assert promoted(first.parent_id) == first.id
+    value = lead.index.value(first.parent_id, "promoted")
+    assert value["reason"] == "Approved in review"
+
+    second = publish()
+    adam = _reviewer(make_engine, engine, shot["project"])  # without ``promote``
+    adam.decide_review(second.id, "approved")
+    assert _state(adam, second.id) == "approved"
+    assert promoted(first.parent_id) == first.id
+
+
+def test_approving_a_publish_version_not_at_the_studio_yet_does_not_promote_it(
+    engine, adam_reviews, shot, handler, monkeypatch
+):
+    engine.set_setting("review", "approve_promotes", True)
+    v = engine.new_work_version(shot["work"].id, handler)
+    published = engine.publish(v.id, _extract({"main": ("a.abc", b"x")}), "main")
+    engine.send_to_review(published.id)
+    monkeypatch.setattr(adam_reviews.publishing, "unsent", lambda record: True)
+    adam_reviews.decide_review(published.id, "approved")
+    assert _state(adam_reviews, published.id) == "approved"
+    assert engine.store.read_pointer(promoted_pointer(published.parent_id)) is None
+
+
+def test_two_deciders_conflict_the_existing_way(make_engine, engine, sent, monkeypatch):
+    john = make_engine(Principal("john", "John Smith", "user"))
+    jane = make_engine(Principal("jane", "Jane Doe", "user"))
+    version_id = sent.parent_id
+    for eng in (john, jane):  # they stop catching up: a sync lag
+        monkeypatch.setattr(eng.ctx.index, "refresh", lambda: None)
+    decided = [
+        john.decide_review(version_id, "approved"),
+        jane.decide_review(version_id, "retake", "too fast"),
+    ]
+    for eng in (john, jane):
+        del eng.ctx.index.refresh
+        eng.refresh()
+    winner = max(decided, key=lambda r: r.id)
+    for eng in (john, jane):
+        assert _state(eng, version_id) == winner.body["value"]["state"]
+        found = eng.index.conflicts(version_id, "review")
+        assert {r.id for r in found} == {r.id for r in decided}
+
+
+def test_decide_on_a_never_sent_version_is_refused(engine, adam_reviews, shot, handler):
+    v = engine.new_work_version(shot["work"].id, handler)
+    adam_reviews.refresh()
+    for state in ("approved", "retake"):
+        with pytest.raises(ValueError, match="This version is not in review."):
+            adam_reviews.decide_review(v.id, state, "x")
+    engine.send_to_review(v.id)
+    engine.withdraw_review(v.id)
+    with pytest.raises(ValueError, match="This version is not in review."):
+        adam_reviews.decide_review(v.id, "approved")
+    assert _state(adam_reviews, v.id) == "withdrawn"
+
+
+def test_a_decision_is_approved_or_retake(adam_reviews, sent):
+    adam_reviews.refresh()
+    for state in ("in_review", "withdrawn", "", None):
+        with pytest.raises(ValueError, match="approved or retake"):
+            adam_reviews.decide_review(sent.parent_id, state, "x")
+    assert _state(adam_reviews, sent.parent_id) == "in_review"

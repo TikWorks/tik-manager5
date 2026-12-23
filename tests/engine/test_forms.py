@@ -190,6 +190,4 @@ def test_no_dead_keys_every_setting_shown_is_read_by_code():
         for key in section.keys
         if not re.search(_QUOTE + re.escape(key.key) + _QUOTE, text)
     ]
-    # Declared ahead of the code that reads them: deciding a review (TM5-200, phase 1).
-    # Take them out with the commit that reads them.
-    assert dead == ["review.self_approve", "review.approve_promotes"]
+    assert dead == []

@@ -14,7 +14,12 @@ A ``review_note`` record under the review says what to change: text, a drawing o
 one frame of one of the review's ``media``, a range of frames, or the whole version. It is
 never edited. A note is open until its ``resolved`` annotation names what answered it, and
 a reply, one level deep, is never a thing to do. Notes need ``review``; the version's
-author replies to them and ticks them with ``write_work_versions``.
+author replies to them with ``write_work_versions``, and whoever may save versions there
+ticks them.
+
+A reviewer decides ``approved``, which ticks the notes left open up to that version, or
+``retake``, which says what to change; not on their own version unless the project setting
+``review.self_approve`` allows it. A decision is changed by deciding again.
 """
 
 from __future__ import annotations
@@ -33,7 +38,7 @@ from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.core.ids import new_id
 from tik_manager5.core.records import Record
 from tik_manager5.engine import tasks
-from tik_manager5.engine.errors import WrongKind
+from tik_manager5.engine.errors import PublishError, WrongKind
 from tik_manager5.engine.previews import VERSION_KINDS, preview_root, previews_of
 from tik_manager5.engine.publishing import MANIFEST_NAME, copy_and_hash_file, hash_file
 from tik_manager5.engine.sequences import find_sequences
@@ -47,6 +52,7 @@ __all__ = [
     "STATES",
     "TOOLS",
     "add_note",
+    "decide",
     "delete_note",
     "frame_label",
     "media_for",
@@ -72,6 +78,8 @@ STILL_EXTENSIONS = (
     ".bmp", ".dpx", ".exr", ".gif", ".hdr", ".jpeg", ".jpg", ".png", ".tga", ".tif", ".tiff",
     ".webp",
 )  # fmt: skip
+#: What a reviewer decides.
+_DECISIONS = ("approved", "retake")
 #: The task statuses that sending moves to ``review``; a task marked done stays done.
 _MOVES_TO_REVIEW = ("not_started", "in_progress", "retake")
 
@@ -143,7 +151,7 @@ def send(
     review = engine.ctx.write(Record.new("review", version_id, engine.principal.id, body))
     _set_state(engine, version_id, action, "in_review", review.id, note)
     resolve(engine, answered, by=version_id)
-    _task_to_review(engine, version_id)
+    _move_task(engine, version_id, "review", only_from=_MOVES_TO_REVIEW)
     return review
 
 
@@ -168,18 +176,112 @@ def _set_state(
     )
 
 
-def _task_to_review(engine: Engine, version_id: str) -> None:
-    """Move the version's task to Review, or leave it alone where the sender may not (a
-    task a production tracker owns, or one they are not on)."""
+def _above(engine: Engine, version_id: str, kind: str) -> str:
+    """The id of the version's work or task; empty while it has not synced here."""
+    return next((r.id for r in engine.index.ancestors(version_id) if r.kind == kind), "")
+
+
+def _move_task(
+    engine: Engine, version_id: str, status: str, only_from: Iterable[str] | None = None
+) -> None:
+    """Move the version's task to ``status``, or leave it alone where the principal may not
+    (a task a production tracker owns, or one they are not on)."""
+    task_id = _above(engine, version_id, "task")
+    if not task_id:
+        return
+    if only_from is not None and tasks.task_status(engine.index, task_id) not in only_from:
+        return
+    try:
+        tasks.set_status(engine, [task_id], status)
+    except PermissionDenied:
+        pass
+
+
+# Deciding ---------------------------------------------------------------------------------
+def decide(
+    engine: Engine, version_id: str, state: str, note: str = "", *, task_done: bool = False
+) -> Record:
+    """Approve a version sent for review or ask for a retake (``state`` is ``approved`` or
+    ``retake``); returns the ``review`` annotation. Deciding again changes it.
+
+    A retake says what to change, in ``note`` or in a note on the review, and moves the
+    task to Retake. An approval answers the notes still open on this version and the
+    earlier ones, marks the task done with ``task_done``, and promotes a publish version
+    where ``review.approve_promotes`` is on. The decision stands where the reviewer may not
+    move the task, or the publish version cannot be promoted."""
+    if state not in _DECISIONS:
+        raise ValueError(f"a decision is approved or retake, not {state!r}")
+    engine.refresh()
+    version = _version(engine, version_id)
+    engine.authorize("annotate.review", version_id)
+    if _action(engine, version) == "review_own":
+        if not engine.ctx.shared_setting("review", "self_approve"):
+            raise PermissionDenied("You cannot approve your own version.")
+    if review_state(engine.index, version_id) in (None, "withdrawn"):
+        raise ValueError("This version is not in review.")
+    review_id = engine.index.value(version_id, REVIEW)["review"]
+    note = str(note or "").strip()
+
+    if state == "retake":
+        if not note and not _top_notes(engine, review_id):
+            raise ValueError("Say what to change.")
+        written = _set_state(engine, version_id, "annotate.review", state, review_id, note)
+        _move_task(engine, version_id, "retake")
+        return written
+
+    answered = _notes_answered_by(engine, version)
+    _check_resolve(engine, answered, {"by": version_id})  # before anything is written
+    written = _set_state(engine, version_id, "annotate.review", state, review_id, note)
+    resolve(engine, answered, by=version_id)
+    if task_done:
+        _move_task(engine, version_id, "done")
+    if version.kind == "publish_version" and engine.ctx.shared_setting(
+        "review", "approve_promotes"
+    ):
+        try:
+            engine.promote_publish_version(version_id, "Approved in review")
+        except (PermissionDenied, PublishError):  # PublishError: not at the studio yet
+            pass
+    return written
+
+
+def _top_notes(engine: Engine, review_id: str) -> list[Record]:
+    """The review's notes that are not deleted, without the replies."""
+    notes = engine.index.children(review_id, "review_note")
+    return [n for n in notes if not n.body.get("reply_to")]
+
+
+def _open_note_records(engine: Engine, work_id: str) -> list[Record]:
+    """The notes nobody answered yet on any version of a work, the publish versions made
+    from it included, in no particular order. Deleted versions are left out."""
     index = engine.index
-    for record in index.ancestors(version_id):
-        if record.kind == "task":
-            if tasks.task_status(index, record.id) in _MOVES_TO_REVIEW:
-                try:
-                    tasks.set_status(engine, [record.id], "review")
-                except PermissionDenied:
-                    pass
-            return
+    versions = index.work_versions(work_id)
+    for publish in index.children(work_id, "publish"):
+        versions += index.publish_versions(publish.id)
+    return [
+        note
+        for version in versions
+        for review in index.children(version.id, "review")
+        for note in _top_notes(engine, review.id)
+        if not index.value(note.id, RESOLVED)
+    ]
+
+
+def _notes_answered_by(engine: Engine, version: Record) -> list[str]:
+    """The ids of the work's open notes on ``version`` or an earlier one: by number among
+    its own kind, and for a publish version also up to the work version it was made from."""
+    index = engine.index
+    upto = {version.kind: int(version.body["number"])}
+    if version.kind == "publish_version":
+        source = index.find(str(version.body.get("work_version_id") or ""))
+        if source is not None:
+            upto[source.kind] = int(source.body["number"])
+    found = []
+    for note in _open_note_records(engine, _above(engine, version.id, "work")):
+        on = index.get(index.get(note.parent_id).parent_id)
+        if int(on.body["number"]) <= upto.get(on.kind, 0):
+            found.append(note.id)
+    return found
 
 
 # Notes ------------------------------------------------------------------------------------
@@ -379,8 +481,8 @@ def _check_resolve(engine: Engine, note_ids: Iterable[str], value: Any) -> None:
         note = engine.ctx.get(note_id, "review_note")
         if note.body.get("reply_to"):
             raise WrongKind(f"{note_id} is a reply: only the note it answers is ticked")
-        action = engine.projects._owner_action(engine.principal, note_id, RESOLVED, value)
-        engine.authorize(action or f"annotate.{RESOLVED}", note_id)
+        action = engine.projects.plain_action(engine.principal, note_id, RESOLVED, value)
+        engine.authorize(action, note_id)
 
 
 def delete_note(engine: Engine, note_id: str) -> Record:
