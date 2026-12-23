@@ -1890,9 +1890,9 @@ class ReviewActions:
             step(doing, "reviews.send", version_id=version_id, answered=answered, **send)
         return " ".join(problems)
 
-    def _send_preview(self: MainWindow, version_id: str, label: str) -> str:
-        """Send the open scene's work version with the preview just made, on the worker that
-        made it; returns why it was refused, or ""."""
+    def _send_preview(self: MainWindow, version_id: str, preview_id: str, label: str) -> str:
+        """Send a work version with the preview just made of it, on the worker that made it;
+        returns why it was refused, or ""."""
         try:
             options = self.api.call("reviews.send_options", version_id=version_id)
             if options["state"] == "in_review":  # sending again would keep the older preview
@@ -1900,8 +1900,7 @@ class ReviewActions:
                     "Could not send it for review: this version is in review already. "
                     "Withdraw it from review, then send it with the new preview."
                 )
-            newest = next((p["id"] for p in options["previews"]), None)
-            self.api.call("reviews.send", version_id=version_id, preview=newest, note=label)
+            self.api.call("reviews.send", version_id=version_id, preview=preview_id, note=label)
         except HubError as exc:
             return f"Could not send it for review: {exc.message}"
         return ""
@@ -2579,7 +2578,6 @@ class DccActions(ReviewActions):
                 "The scene has unsaved changes. The preview shows them; it is kept with "
                 f"{options.get('label', 'the open version')} as it was saved.",
             )
-        version_id = options.get("work_version_id") or ctx.get("work_version_id")
         cameras = PreviewCameras(options.get("cameras") or [], options.get("selected") or [])
         dialog.add_widget(cameras)
         cameras.changed.connect(dialog.recheck)
@@ -2633,9 +2631,16 @@ class DccActions(ReviewActions):
                     label=label,
                 )
             )
+            if not d.value("send_review"):
+                return made
+            # What the DCC says it previewed: its scene may have changed since the dialog
+            # opened, and someone else may have previewed the same version.
+            version_id, preview_id = made.get("version_id"), made.get("preview_id")
+            if not version_id or not preview_id:
+                problem = "Not sent to review: update Tik Manager in this DCC."
+                return dict(made, message="Made a preview.", review_problem=problem)
             # Refused, the preview stays: failing here would have the artist make it again.
-            problem = self._send_preview(version_id, label) if d.value("send_review") else ""
-            return dict(made, review_problem=problem)
+            return dict(made, review_problem=self._send_preview(version_id, preview_id, label))
 
         dialog.apply = apply
         dialog.recheck()

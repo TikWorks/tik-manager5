@@ -338,6 +338,95 @@ def test_create_preview_tick_sends_with_the_label(maya_window, jane, dialogs, se
     assert len(_reviews(jane, vid)) == 1 and len(jane.previews_of(vid)) == 2
 
 
+def _around_the_preview(monkeypatch, window, before=None, after=None):
+    """Run ``before()`` as the DCC is asked for a preview, and pass its answer through
+    ``after``. Returns the ``reviews.send`` calls the hub makes."""
+    transport, sent = window.api._transport, []
+
+    def answer(method, params):
+        if method == "reviews.send":
+            sent.append(params)
+        if method != "dcc.create_preview":
+            return transport(method, params)
+        if before:
+            before()
+        result = transport(method, params)
+        return after(result) if after else result
+
+    monkeypatch.setattr(window.api, "_transport", answer)
+    return sent
+
+
+def test_create_preview_sends_the_preview_it_made(maya_window, jane, dialogs, monkeypatch):
+    """Jane previews the same version a moment later: the artist's own one is sent."""
+    window = maya_window
+    vid = _version(window)["id"]
+    made = {}
+
+    def jane_previews_too(result):
+        made.update(result)
+        jane.refresh()
+        made["janes"] = _add_preview(jane, vid, "mine")
+        return result
+
+    sent = _around_the_preview(monkeypatch, window, after=jane_previews_too)
+    dialogs.answers = [{"start": "1", "end": "2", "label": "blocking", "send_review": True}]
+    assert window.create_preview()
+    window.settle()
+    (review,) = _reviews(jane, vid)
+    assert [p["annotation_id"] for p in jane.previews_of(vid)] == [
+        made["janes"],
+        made["preview_id"],
+    ]
+    assert jane.get(review["id"]).body["preview"] == made["preview_id"]
+    (call,) = sent
+    params = {k: v for k, v in call.items() if k != "handle"}
+    assert params == {"version_id": vid, "preview": made["preview_id"], "note": "blocking"}
+
+
+def test_create_preview_sends_the_version_the_dcc_previewed(
+    maya_window, jane, dialogs, monkeypatch
+):
+    """The scene became version 2 in the DCC while the dialog was open."""
+    window = maya_window
+    first = _version(window)["id"]
+    moved = {}
+
+    def new_version():
+        moved.update(window.api.call("dcc.increment_version", notes="second"))
+        assert moved["ok"], moved
+
+    _around_the_preview(monkeypatch, window, before=new_version)
+    dialogs.answers = [{"start": "1", "end": "2", "send_review": True}]
+    assert window.create_preview()
+    window.settle()
+    second = moved["work_version_id"]
+    assert second != first and _reviews(jane, first) == []
+    (review,) = _reviews(jane, second)
+    (preview,) = jane.previews_of(second)
+    assert jane.get(review["id"]).body["preview"] == preview["annotation_id"]
+
+
+@pytest.mark.parametrize("missing", [("version_id", "preview_id"), ("preview_id",)])
+def test_an_older_bridge_makes_the_preview_and_sends_nothing(
+    maya_window, jane, dialogs, monkeypatch, missing
+):
+    window = maya_window
+    sent = _around_the_preview(
+        monkeypatch,
+        window,
+        after=lambda result: {k: v for k, v in result.items() if k not in missing},
+    )
+    dialogs.answers = [{"start": "1", "end": "2", "send_review": True}]
+    assert window.create_preview()
+    assert window.status_text.text() == (
+        "Made a preview. Not sent to review: update Tik Manager in this DCC."
+    )
+    window.settle()
+    vid = _version(window)["id"]
+    assert sent == [] and _reviews(jane, vid) == [] and len(jane.previews_of(vid)) == 1
+
+
 def test_create_preview_sends_nothing_without_the_tick(maya_window, jane, dialogs):
     dialogs.answers = [{"start": "1", "end": "2"}]
     assert maya_window.create_preview()

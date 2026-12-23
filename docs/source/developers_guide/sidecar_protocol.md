@@ -2563,10 +2563,12 @@ the open scene (TM5-152). `cameras` are every camera the DCC's `preview` extract
 metadata, then the category's extractor settings, then the timeline and the project's
 preview size. `ok` is false, with a message, outside a work version or when no `preview`
 extractor runs in this DCC. `dcc.create_preview` `{handle, cameras?, start_frame?,
-end_frame?, resolution?, label?}` → `DccResult`: runs that extractor, the one a publish
+end_frame?, resolution?, label?}` → `DccResult & {version_id?, preview_id?}`: runs that extractor, the one a publish
 runs, on the open scene into a new folder of its work version and records it (see
 `records.previews`); the values given win over the category's, the studio's and the
-extractor's own. A failed run records nothing.
+extractor's own. `version_id` is the work version the preview was recorded on and
+`preview_id` the preview's annotation, what `reviews.send` takes as `version_id` and
+`preview`. A failed run records nothing and returns neither.
 
 #### `dcc.check`, `dcc.apply_project_settings`
 `dcc.check` `{handle, action?, record_id?}` → `{findings: [{key, message, scene, expected,
