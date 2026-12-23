@@ -296,3 +296,10 @@ def _named(engine: Engine) -> list[dict[str, Any]]:
             }
         )
     return out
+
+
+def person_namer(engine: Engine) -> Callable[[str], str]:
+    """``name(principal id)``: the person's name as the studio or the project has it, else
+    their login."""
+    names = {p["id"]: p["name"] for p in _named(engine)}
+    return lambda principal_id: names.get(principal_id) or login_name(principal_id)
