@@ -197,6 +197,20 @@ def test_reply_from_the_block(shown, jane, qtbot):
     assert len(jane.reviews_of(_version_id(shown))[0]["notes"][0]["replies"]) == 1
 
 
+def test_what_is_typed_while_a_reply_is_sent_stays(shown, jane, qtbot):
+    (note,) = _retake(shown, jane, "Foot slides")
+    field = _reply(shown, note)
+    qtbot.keyClicks(field, "Fixed in the next one")
+    qtbot.keyClick(field, Qt.Key.Key_Return)
+    field.selectAll()
+    qtbot.keyClicks(field, "and the heel")  # before the answer comes back
+    shown.settle()
+    assert _reply(shown, note).text() == "and the heel"
+    jane.refresh()
+    replies = jane.reviews_of(_version_id(shown))[0]["notes"][0]["replies"]
+    assert [r["text"] for r in replies] == ["Fixed in the next one"]
+
+
 def test_a_reply_being_typed_survives_a_redraw_and_a_new_note(shown, jane, qtbot):
     (note,) = _retake(shown, jane, "Foot slides")
     qtbot.keyClicks(_reply(shown, note), "Half a sen")

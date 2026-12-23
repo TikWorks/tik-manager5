@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QStyle,
     QVBoxLayout,
     QWidget,
@@ -88,6 +89,8 @@ class OpenNotes(QWidget):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setObjectName("open_notes")
+        # No taller than its rows: room to spare in the dialog is not put around the heading.
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         self._ticks: list[_NoteTick] = []
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 4, 0, 0)
@@ -161,7 +164,10 @@ class SendReviewDialog(FormDialog):
         self._thumb.hide()
         self.body.addWidget(self._thumb)
         if changed:
-            self.add_hint("changed", f"The scene has changes that are not in {changed}.")
+            # What it says matters more than a hint does: in the text's own colour.
+            set_role(
+                self.add_hint("changed", f"The scene has changes that are not in {changed}."), ""
+            )
             self.add_choice_button("new_version", "New Version first")
 
         previews = list(options.get("previews") or [])

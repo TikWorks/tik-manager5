@@ -137,7 +137,7 @@ class SceneDialogs(QWidget, DccActions):
             try:
                 options = self.ask_dcc("reviews.send_options", version_id=version_id)
             except HubError as exc:
-                self.fail(exc, "Could not read what to send")
+                self._cannot_send(exc)
                 return False
             if options["state"] == "in_review":
                 if previewed:  # Create Preview's own tick sent it
@@ -179,6 +179,9 @@ class SceneDialogs(QWidget, DccActions):
                 previewed = False
             else:
                 previewed = self.create_preview(sent_next=True)
+            # Not known until the DCC says: a DCC that does not answer ends it here, rather
+            # than offering the version that was open before.
+            self._dcc_state = None
             self.refresh_dcc_state()
         return False
 

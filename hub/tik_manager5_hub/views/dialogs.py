@@ -143,7 +143,8 @@ class FormDialog(QDialog):
         and sets ``choice`` to ``key`` (Discard and Load beside New Version, then Load)."""
         button = QPushButton(label)
         button.setObjectName(f"choice_{key}")
-        set_role(button, "danger" if danger else "ghost")
+        if danger:
+            set_role(button, "danger")
 
         def chosen() -> None:
             if not self.cancel_button.isEnabled():  # busy, as in reject()

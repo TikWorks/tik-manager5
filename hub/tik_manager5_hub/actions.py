@@ -89,6 +89,9 @@ ASSET_CATEGORIES = ("Model", "Assembly", "LookDev", "Rig")
 SHOT_CATEGORIES = ("Layout", "Animation", "Lighting", "Fx", "Comp")
 SHOT_TYPES = ("shot", "sequence", "episode", "season")
 
+#: A DCC started before artist review was installed answers no ``reviews`` calls.
+DCC_WITHOUT_REVIEWS = "Update Tik Manager in the DCC to send for review"
+
 #: What a subproject's type drives (TM5-158), shown under the Type field.
 TYPE_HINTS = {
     "asset": "Asset: New Task under it ticks the asset categories (Model, Rig, LookDev...), "
@@ -1827,10 +1830,9 @@ class ReviewActions:
                 # Without a preview of its own, its work version's is what reviewers see.
                 source = body.get("work_version_id")
                 if source and not options["previews"]:
-                    found = self.ask_dcc("reviews.send_options", version_id=source)
-                    options["previews"] = found["previews"]
+                    options["previews"] = self._previews_of(source)
         except HubError as exc:
-            self.fail(exc, "Could not read what to send")
+            self._cannot_send(exc)
             return False
         if options["state"] == "in_review":  # someone sent it since the list was read
             self.refresh_versions(version["id"])
@@ -1844,6 +1846,21 @@ class ReviewActions:
         self.refresh(quiet=True)  # its task may have moved to Review
         self.set_status(f"Sent {number} for review")
         return True
+
+    def _previews_of(self: MainWindow, version_id: str) -> list[dict[str, Any]]:
+        """A publish version's work version's previews; none when they cannot be read (it
+        may be deleted, or not synced yet), which does not keep the publish from being sent."""
+        try:
+            return self.ask_dcc("reviews.send_options", version_id=version_id)["previews"]
+        except HubError:
+            return []
+
+    def _cannot_send(self: MainWindow, exc: HubError) -> None:
+        """Say why what to send could not be read."""
+        if exc.type == "MethodNotFound":
+            self.set_status(DCC_WITHOUT_REVIEWS, error=True)
+        else:
+            self.fail(exc, "Could not read what to send")
 
     def withdraw_review(self: MainWindow, version: dict[str, Any]) -> None:
         """Take a version back out of review; the engine says who may."""
@@ -2038,7 +2055,10 @@ class ReviewActions:
             try:
                 self.background.wait(lambda: api.call(method, **params))
             except (HubError, RuntimeError) as exc:
-                problems.append(f"{doing}: {getattr(exc, 'message', exc)}")
+                if getattr(exc, "type", "") == "MethodNotFound":
+                    problems.append(DCC_WITHOUT_REVIEWS)
+                else:
+                    problems.append(f"{doing}: {getattr(exc, 'message', exc)}")
                 return False
             return True
 
@@ -2065,6 +2085,8 @@ class ReviewActions:
                 )
             self.api.call("reviews.send", version_id=version_id, preview=preview_id, note=label)
         except HubError as exc:
+            if exc.type == "MethodNotFound":
+                return DCC_WITHOUT_REVIEWS
             return f"Could not send it for review: {exc.message}"
         return ""
 

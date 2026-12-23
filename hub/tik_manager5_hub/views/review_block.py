@@ -87,6 +87,8 @@ class ReviewBlock(QWidget):
         self._result: dict[str, Any] | None = None
         #: The notes with a write on its way: a second one waits for its answer.
         self._busy: set[str] = set()
+        #: The reply each note's field held when it was sent.
+        self._sent: dict[str, str] = {}
         self._columns: dict[str, QVBoxLayout] = {}
         self._pictures: dict[str, tuple[str, QLabel]] = {}
         self._problem: NoticeRow | None = None
@@ -237,6 +239,7 @@ class ReviewBlock(QWidget):
         if not text or note_id in self._busy:
             return
         self._start(note_id)
+        self._sent[note_id] = field.text()
         self.reply_requested.emit(self.version_id, review_id, note_id, text)
 
     def _start(self, note_id: str) -> None:
@@ -247,10 +250,11 @@ class ReviewBlock(QWidget):
             self._problem = None
 
     def written(self, note_id: str, reply: bool = False) -> None:
-        """The note's tick or ``reply`` was written: a reply's field is empty again."""
+        """The note's tick or ``reply`` was written: a reply's field is empty again, unless
+        something else was typed into it meanwhile."""
         self._busy.discard(note_id)
         field = self.findChild(QLineEdit, f"review_reply:{note_id}")
-        if reply and field is not None:
+        if reply and field is not None and field.text() == self._sent.pop(note_id, None):
             field.clear()
 
     def refused(self, note_id: str, message: str) -> None:

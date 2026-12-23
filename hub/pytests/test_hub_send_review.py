@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QCheckBox, QDialog, QLabel, QPushButton
 
 from tik_manager5.engine import Engine, Principal
 from tik_manager5_hub import theme
+from tik_manager5_hub.api import HubError
 from tik_manager5_hub.views.thumbs import thumbnails
 from tik_manager5_hub.views.works_panel import WorksPanel
 
@@ -115,14 +116,12 @@ def _box(dialog, note_id) -> QCheckBox:
     return dialog.findChild(QCheckBox, f"open_note:{note_id}")
 
 
-def _refuse(monkeypatch, window, method, message):
-    from tik_manager5_hub.api import HubError
-
+def _refuse(monkeypatch, window, method, message, kind="PermissionDenied"):
     transport = window.api._transport
 
     def answer(asked, params):
         if asked == method:
-            raise HubError(message, "PermissionDenied")
+            raise HubError(message, kind)
         return transport(asked, params)
 
     monkeypatch.setattr(window.api, "_transport", answer)
@@ -211,6 +210,38 @@ def test_a_publish_version_shows_its_works_preview(shown, project, dialogs):
     shown.send_to_review(dict(version, record=record))
     assert NO_PREVIEW not in _texts(dialogs.seen[2])
     assert dialogs.seen[2].values()["preview"] is None
+
+
+def test_a_publish_version_goes_though_its_work_version_is_not_here(
+    shown, project, jane, dialogs, monkeypatch
+):
+    """The engine sends it with its own media: only the choice of previews is left out."""
+    source, asked = [], shown.api._transport
+
+    def missing(method, params):
+        if method == "reviews.send_options" and params["version_id"] != version["id"]:
+            source.append(params["version_id"])
+            raise HubError("record not found", "RecordNotFound")
+        return asked(method, params)
+
+    shown.works_panel.set_tab(WorksPanel.PUBLISH, True)
+    shown.settle()
+    version = _version(shown)
+    body = {**version["record"]["body"], "previews": []}
+    version = dict(version, record={**version["record"], "body": body})
+    monkeypatch.setattr(shown.api, "_transport", missing)
+    dialogs.answers = [{"note": "cameras"}]
+    assert shown.send_to_review(version) is True
+    assert source == [body["work_version_id"]]
+    assert NO_PREVIEW in _texts(dialogs.seen[0])
+    assert _reviews(jane, version["id"])[0]["note"] == "cameras"
+
+
+def test_a_dcc_without_reviews_asks_to_be_updated(shown, dialogs, monkeypatch):
+    _refuse(monkeypatch, shown, "reviews.send_options", "method not found", "MethodNotFound")
+    assert shown.send_to_review(_version(shown)) is False
+    assert dialogs.seen == []
+    assert shown.status_text.text() == "Update Tik Manager in the DCC to send for review"
 
 
 def test_for_list_is_the_assignable_people(shown, jane, dialogs, qtbot):
@@ -313,6 +344,53 @@ def test_open_note_rows(qtbot):
     assert widget.width() == 300
     _box(widget, "b").click()
     assert widget.ticked() == ["b"]
+
+
+def test_the_open_notes_sit_tight_in_a_dialog_with_room_to_spare(qtbot):
+    """New Version is taller than its fields: the room does not go around the heading."""
+    from tik_manager5_hub.views.dialogs import FormDialog
+    from tik_manager5_hub.views.send_review import OpenNotes
+
+    dialog = FormDialog(None, "New Version")
+    qtbot.addWidget(dialog)
+    notes = dialog.add_notes("notes", "Notes")
+    widget = OpenNotes()
+    dialog.add_widget(widget)
+    widget.set_notes(
+        [
+            {"id": n, "version_number": 3, "version_kind": "work_version", "text": n}
+            for n in ("a", "b", "c")
+        ]
+    )
+    dialog.resize(460, 700)
+    dialog.show()
+    qtbot.waitUntil(lambda: dialog.height() == 700 and widget.width() > 300)
+    heading, tick = widget.findChild(QLabel), _box(dialog, "a")
+
+    def top(child):
+        return child.mapTo(dialog, child.rect().topLeft()).y()
+
+    assert top(tick) - top(heading) - heading.height() <= 6
+    assert heading.height() <= heading.sizeHint().height()
+    assert top(heading) - top(notes) - notes.height() <= 14
+
+
+def test_from_a_dcc_the_other_ways_look_like_buttons(qtbot):
+    from tik_manager5_hub.views.send_review import SendReviewDialog
+
+    options = {"previews": [], "people": [], "open_notes": [], "state": None}
+    dialog = SendReviewDialog(
+        None, options, {"number_text": "v004"}, changed="v004", can_preview=True
+    )
+    qtbot.addWidget(dialog)
+    for name in ("choice_new_version", "choice_preview"):
+        button = dialog.findChild(QPushButton, name)
+        assert button.property("role") == dialog.cancel_button.property("role")
+    changed = dialog.fields["changed"]
+    assert changed.text() == "The scene has changes that are not in v004."
+    changed.ensurePolished()
+    assert changed.palette().windowText().color() == dialog.palette().windowText().color()
+    assert changed.property("role") != "muted"
 
 
 def test_what_was_typed_fills_the_dialog_that_opens_next(qtbot):
