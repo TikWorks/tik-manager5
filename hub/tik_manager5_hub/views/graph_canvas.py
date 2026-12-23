@@ -12,7 +12,7 @@ Nothing is animated, and nothing runs while the mouse is still.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, Signal
@@ -26,6 +26,7 @@ from PySide6.QtGui import (
     QPainterPath,
     QPainterPathStroker,
     QPen,
+    QPolygonF,
 )
 from PySide6.QtWidgets import (
     QFrame,
@@ -59,6 +60,9 @@ LOGO = 14.0
 REACH = 10.0
 ZOOM = (0.1, 3.0)
 GRID = 24
+#: The background's dots are drawn a square block of this many a side at a time.
+BLOCK = 32
+DOTS = QPolygonF([QPointF(x * GRID, y * GRID) for x in range(BLOCK) for y in range(BLOCK)])
 #: How far one can pan past the graph.
 MARGIN = 20000.0
 
@@ -477,9 +481,9 @@ class _Gesture:
 class GraphView(QGraphicsView):
     """Draws a graph and edits it. See the module."""
 
-    #: What the graph writes differs from what was last drawn: a gesture here, or any edit,
-    #: undo or redo of the model that :meth:`refresh` finds. Handling it by calling
-    #: ``refresh`` again is safe.
+    #: What the graph writes, or a wire of it, differs from what was last drawn: a gesture
+    #: here, or any edit, undo or redo of the model that :meth:`refresh` finds. Handling it
+    #: by calling ``refresh`` again is safe.
     edited = Signal()
     moved = Signal()
     picked = Signal(str)
@@ -497,7 +501,7 @@ class GraphView(QGraphicsView):
         self._space = False
         self._framed = True  # nobody has panned, zoomed or dragged since frame_all
         self._picked = ""
-        self._drawn: dict | None = None
+        self._drawn: tuple[str, frozenset[Wire]] | None = None
         #: Where an empty box is drawn when its own place is under a node.
         self._box_aside: tuple[float, float] | None = None
         self._unavailable: frozenset[str] = frozenset()
@@ -526,7 +530,7 @@ class GraphView(QGraphicsView):
         self._unavailable = self._skipped = frozenset()
         self._problems, self._added = {}, []
         self._draw([])
-        self._drawn = self._document()
+        self._drawn = self._structure()
         self.frame_all()
         self._tell_picked()
 
@@ -534,14 +538,15 @@ class GraphView(QGraphicsView):
         """Draw the model as it is now. The selection stays where its nodes still exist. A
         drag that is going on is dropped. Says ``edited`` when the graph has changed."""
         if self.graph is not None:
-            self._redraw(self.selected())
+            wires = {i.wire for i in self.wire_items if i.isSelected()}
+            self._redraw(self.selected(), wires)
 
-    def _redraw(self, keep: Sequence[str]) -> None:
-        self._draw(keep)
+    def _redraw(self, keep: Sequence[str], wires: Collection[Wire] = ()) -> None:
+        self._draw(keep, wires)
         self._tell_picked()
-        document = self._document()
-        if document != self._drawn:
-            self._drawn = document
+        structure = self._structure()
+        if structure != self._drawn:
+            self._drawn = structure
             self.edited.emit()
 
     def selected(self) -> list[str]:
@@ -616,11 +621,10 @@ class GraphView(QGraphicsView):
 
     # -- drawing ---------------------------------------------------------------
 
-    def _draw(self, keep: Sequence[str]) -> None:
-        """Make every item again, with ``keep`` and the wires that were selected selected."""
+    def _draw(self, keep: Sequence[str], wires: Collection[Wire] = ()) -> None:
+        """Make every item again, and select the nodes in ``keep`` and these wires."""
         if self._gesture is not None and self._gesture.kind != "pan":
             self._gesture = None
-        wires = {i.wire for i in self.wire_items if i.isSelected()}
         graph, scene = self.graph, self.scene()
         self.drag_wire = None
         self.added_items = []
@@ -746,16 +750,20 @@ class GraphView(QGraphicsView):
         if self.transform().m11() < 0.5:
             return
         painter.setPen(QPen(QColor(colours.border), 1.5))
-        left, top = int(rect.left() // GRID), int(rect.top() // GRID)
-        for x in range(left, int(rect.right() // GRID) + 1):
-            for y in range(top, int(rect.bottom() // GRID) + 1):
-                painter.drawPoint(QPointF(x * GRID, y * GRID))
+        side = BLOCK * GRID
+        for x in range(int(rect.left() // side), int(rect.right() // side) + 1):
+            for y in range(int(rect.top() // side), int(rect.bottom() // side) + 1):
+                painter.drawPoints(DOTS.translated(x * side, y * side))
 
     # -- small helpers ---------------------------------------------------------
 
-    def _document(self) -> dict:
-        """What the graph writes, without the version, which saving raises."""
-        return {k: v for k, v in self.graph.to_document().items() if k != "version"}
+    def _structure(self) -> tuple[str, frozenset[Wire]]:
+        """What ``edited`` watches: what the graph writes, without the version, which saving
+        raises, and the drawn wires, as one from an empty box is not written. As text,
+        because ``==`` does not tell 1 from true."""
+        document = {k: v for k, v in self.graph.to_document().items() if k != "version"}
+        wires = frozenset(i.wire for i in self.wire_items)
+        return json.dumps(document, sort_keys=True), wires
 
     def _item(self, node_id: str) -> _Block:
         if node_id == BOX and self.box_item is not None:
@@ -931,7 +939,10 @@ class GraphView(QGraphicsView):
         elif gesture.kind == "row":
             self._drop_row(gesture, at)
         elif self._becomes_row(gesture) and self._over_box(at):
-            self.graph.to_box(gesture.node_id, self._box_index(at))
+            try:
+                self.graph.to_box(gesture.node_id, self._box_index(at))
+            except ValueError as error:
+                self._refuse(str(error), at)
             self.refresh()
         else:
             self._drop_nodes(gesture)
@@ -977,11 +988,11 @@ class GraphView(QGraphicsView):
 
     def _becomes_row(self, gesture: _Gesture) -> bool:
         """Whether what is dragged is one check that can go into the box: the model's rule,
-        a validator that is not known to check the published files."""
+        a validator that checks the scene or that nobody knows."""
         if list(gesture.origins) != [gesture.node_id] or gesture.node_id == BOX:
             return False
         node = self.graph.node(gesture.node_id)
-        return node.kind == "validator" and not node.takes_files
+        return node.kind == "validator" and (node.target == "scene" or not node.known)
 
     def _show_cursor(self, at: QPoint) -> None:
         if self._space:

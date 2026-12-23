@@ -8,10 +8,11 @@ import subprocess
 import sys
 
 import pytest
-from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt
-from PySide6.QtGui import QDropEvent, QWheelEvent
+from PySide6.QtCore import QMimeData, QPoint, QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QDropEvent, QImage, QPainter, QPen, QWheelEvent
 from PySide6.QtTest import QTest
 
+from tik_manager5_hub import theme
 from tik_manager5_hub.graph import BOX, Graph
 from tik_manager5_hub.views.graph_canvas import PLUGIN_MIME, GraphView
 
@@ -265,6 +266,20 @@ def test_drag_from_the_box_edge_connects_the_box(show):
     assert heard.edited == [True]
 
 
+def test_a_wire_from_an_empty_box_counts_as_an_edit(show):
+    # The model keeps such a wire and undoes it, but the document cannot say it.
+    graph = graph_of(step("usd"))
+    view, heard = show(graph)
+    drag(view, view.port_pos(BOX, "", True), centre(view, "usd"))
+    assert graph.parents("usd") == (BOX,) and graph.can_undo
+    assert heard.edited == [True]
+
+    click(view, wire_middle(view, BOX, "usd"))
+    key(view, Qt.Key.Key_Delete)
+    assert graph.parents("usd") == () and view.wire_items == []
+    assert len(heard.edited) == 2
+
+
 # -- moving and selecting ------------------------------------------------------
 
 
@@ -372,6 +387,46 @@ def test_drop_a_plugin_adds_a_node_or_a_row(show):
     assert len(heard.refused) == 2 and len(heard.edited) == 2
 
 
+def test_a_drop_selects_only_the_new_node(show):
+    graph = sample()
+    view, heard = show(graph)
+    click(view, wire_middle(view, BOX, "usd"))
+    drop(view, "sizes", QPointF(500, 300))
+    assert view.selected() == ["sizes"]
+    assert not any(i.isSelected() for i in view.wire_items)
+
+    key(view, Qt.Key.Key_Delete)
+    assert "sizes" not in view.node_items
+    assert graph.parents("usd") == (BOX,)
+
+
+def test_a_check_of_something_else_than_the_scene_does_not_go_into_the_box(show):
+    catalog = [*CATALOG, plugin("validator", "online", target="published")]
+    document = {"schema_version": 1, "name": "model", "version": 1}
+    document["steps"] = [step("ngons"), {"id": "online", "plugin": "online", "kind": "validator"}]
+    graph = Graph.from_document(document, None, catalog)
+    view, heard = show(graph)
+    drag(view, centre(view, "online"), centre(view, BOX))
+    assert [n.id for n in graph.rows] == ["ngons"]
+    assert heard.moved == [True] and not heard.edited  # an ordinary move
+    assert view.node_rect("online").topLeft() == QPointF(*graph.node("online").pos)
+
+
+def test_a_check_the_model_keeps_out_of_the_box_goes_back_with_the_reason(show, monkeypatch):
+    graph = sample()
+    graph.from_box("ngons", (600, 300))
+    view, heard = show(graph)
+
+    def to_box(node_id, index):
+        raise ValueError("Not this one.")
+
+    monkeypatch.setattr(graph, "to_box", to_box)
+    drag(view, centre(view, "ngons"), centre(view, "names"))
+    assert heard.refused == ["Not this one."]
+    assert not heard.edited and not heard.moved
+    assert view.node_rect("ngons").topLeft() == QPointF(600, 300)
+
+
 def test_a_drop_that_is_not_ours_is_left_alone(show):
     view, heard = show(sample())
     for data in (b"not json", b"[]", b'{"kind": "extractor"}'):
@@ -429,6 +484,27 @@ def test_refresh_keeps_the_selection_after_undo(show):
     graph.mark_saved(9)
     view.refresh()
     assert len(heard.edited) == 2
+
+
+def test_a_value_going_from_1_to_true_counts_as_an_edit(show):
+    graph = sample()
+    view, heard = show(graph)
+    graph.set_settings("usd", {"a": 1})
+    view.refresh()
+    graph.set_settings("usd", {"a": True})
+    view.refresh()
+    assert len(heard.edited) == 2
+
+
+def test_refresh_keeps_a_selected_wire_and_another_graph_does_not(show):
+    view, _ = show(sample())
+    click(view, wire_middle(view, BOX, "usd"))
+    view.refresh()
+    chosen = [i.wire for i in view.wire_items if i.isSelected()]
+    assert [(w.source, w.target) for w in chosen] == [(BOX, "usd")]
+
+    view.set_graph(sample())
+    assert not any(i.isSelected() for i in view.wire_items)
 
 
 def test_refresh_in_the_middle_of_a_drag_lets_go(show):
@@ -562,6 +638,55 @@ def test_the_middle_mouse_and_space_pan(show, space):
         QTest.keyRelease(view, Qt.Key.Key_Space)
     assert view.mapFromScene(start) == before + QPoint(50, 30)
     assert not heard.moved and not graph.layout_dirty
+
+
+class CountingPainter(QPainter):
+    """Counts the calls that draw points."""
+
+    calls = 0
+
+    def drawPoint(self, *args):  # noqa: N802 (Qt)
+        self.calls += 1
+        super().drawPoint(*args)
+
+    def drawPoints(self, *args):  # noqa: N802 (Qt)
+        self.calls += 1
+        super().drawPoints(*args)
+
+
+def painted(size, zoom, paint):
+    image = QImage(*size, QImage.Format.Format_RGB32)
+    painter = CountingPainter(image)
+    painter.translate(-137, 53)
+    painter.scale(zoom, zoom)
+    paint(painter, painter.worldTransform().inverted()[0].mapRect(QRectF(image.rect())))
+    painter.end()
+    return image, painter.calls
+
+
+@pytest.mark.parametrize("zoom", [0.5, 0.57, 1.0, 1.15, 3.0])
+def test_the_grid_has_a_dot_every_24_units(show, zoom):
+    view, _ = show(sample())
+    view.resetTransform()
+    view.scale(zoom, zoom)
+
+    def dot_by_dot(painter, rect):
+        painter.fillRect(rect, QColor(theme.current().background))
+        painter.setPen(QPen(QColor(theme.current().border), 1.5))
+        for x in range(int(rect.left() // 24), int(rect.right() // 24) + 2):
+            for y in range(int(rect.top() // 24), int(rect.bottom() // 24) + 2):
+                painter.drawPoint(QPointF(x * 24, y * 24))
+
+    grid, _ = painted((900, 500), zoom, view.drawBackground)
+    assert grid == painted((900, 500), zoom, dot_by_dot)[0]
+
+
+def test_the_grid_of_a_large_window_is_a_few_calls(show):
+    view, _ = show(sample())
+    view.resetTransform()
+    view.scale(0.5, 0.5)
+    _, calls = painted((3840, 2160), 0.5, view.drawBackground)
+    assert 0 < calls < 100  # for 57,600 dots
 
 
 def test_the_hub_does_not_load_the_canvas():
