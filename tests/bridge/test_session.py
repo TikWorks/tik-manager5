@@ -1392,10 +1392,94 @@ def test_only_a_setting_that_was_not_used_reads_as_one(file_session, project):
     with pytest.warns(SettingsWarning, match="nope"):
         result = file_session.publish(notes="n", settings={"alembic": {"nope": 1}})
     assert result.ok, (result.message, result.details)
-    assert "step 'gone': no validator named 'gone_check' is installed for maya" in result.details
+    assert not [d for d in result.details if "gone" in d]  # the window shows the check
     assert [d for d in result.details if d.startswith("Setting not used: ")] == [
         "Setting not used: alembic: artist: unknown setting 'nope' ignored"
     ]
+
+
+@pytest.mark.parametrize("why", ["nothing", "skipped"])
+def test_a_category_publish_is_refused_when_an_extract_did_not_write_its_checks_file(
+    file_session, project, monkeypatch, why
+):
+    """No workflow file: the extract runs and writes nothing, or says that it cannot run.
+    The category's check of its file fails, as before workflow files could skip steps."""
+    from tik_manager5 import plugins
+
+    def extract(self, output_dir, context):
+        if why == "skipped":
+            raise plugins.PluginSkipped("No Alembic licence.")
+        return []
+
+    engine = project["engine"]
+    engine.set_setting(
+        "categories",
+        "Animation",
+        {
+            "type": "shot",
+            "validations": ["ngons", "abc_check"],
+            "extracts": ["source", "alembic"],
+        },
+    )
+    engine.set_metadata(project["shot"].id, "publish_workflow", "default")
+    alembic = file_session._plugin_runner().registry.get("extractor", "alembic", "maya").plugin
+    monkeypatch.setattr(alembic, "extract", extract)
+    result = file_session.publish(notes="n")
+    assert not result.ok
+    assert result.message.startswith("The published files failed validation;")
+    assert not engine.index.records("publish_version")
+
+
+def test_a_converted_category_tells_the_artist_what_the_category_did(file_session, project):
+    """In a DCC without one listed check, one listed extract and another DCC's extract."""
+    from tik_bridge.plugins import shipped_for
+    from tik_manager5.workflows import library_for, workflow_from_category
+
+    assert "maya" in shipped_for("extract", "fbx")
+    assert shipped_for("extract", "rig_extras") == ["trigger3"]
+    definition = {
+        "type": "shot",
+        "validations": ["ngons", "gone_check"],
+        "extracts": ["source", "fbx", "rig_extras"],
+    }
+    engine = project["engine"]
+    engine.set_setting("categories", "Animation", definition)
+    library_for(engine).write(workflow_from_category("converted", "Animation", definition, []))
+
+    def told(workflow):
+        engine.set_metadata(project["shot"].id, "publish_workflow", workflow)
+        plan = file_session.publish_plan()
+        result = file_session.publish(notes="n")
+        assert result.ok, (result.message, result.details)
+        checks = [(c["plugin"], c["state"], c["message"]) for c in plan["validations"]]
+        recorded = [
+            (v["plugin"], v["state"], v["message"])
+            for v in result.publish_version.body["validations"]
+        ]
+        return plan["details"], result.details, checks, recorded
+
+    by_category = told("default")
+    assert told("converted") == by_category
+    for details in by_category[:2]:
+        assert [d for d in details if "available" in d] == ["fbx is not available in maya."]
+
+
+def test_a_left_out_step_that_is_not_a_check_is_named_once(file_session, project):
+    from tik_manager5.workflows import Step
+
+    more = [
+        Step("freeze", "gone_hook", kind="action"),
+        Step("fbx", "fbx", kind="extractor"),
+        Step("fbx_two", "fbx", kind="extractor"),
+        Step("unsaid", "gone_too"),
+    ]
+    _rewrite_workflow(project, lambda steps: [*steps, *more])
+    expected = [f"{name} is not available in maya." for name in ("gone_hook", "fbx", "gone_too")]
+    plan = file_session.publish_plan()
+    assert [d for d in plan["details"] if "available" in d or "installed" in d] == expected
+    result = file_session.publish(notes="n")
+    assert result.ok, (result.message, result.details)
+    assert [d for d in result.details if "available" in d or "installed" in d] == expected
 
 
 def test_the_hub_starts_without_a_console_window(monkeypatch, tmp_path):

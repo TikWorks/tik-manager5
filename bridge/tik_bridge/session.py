@@ -586,6 +586,13 @@ def _belongs_elsewhere(extractor: str, dcc: str) -> bool:
     return bool(owners) and str(dcc or "").lower() not in owners
 
 
+def _name_unavailable(names, dcc: str, out: List[str]) -> None:
+    """A line in ``out`` for each plugin of a publish that is not loaded in ``dcc``."""
+    for name in names:
+        if not _belongs_elsewhere(str(name), dcc):
+            out.append("%s is not available in %s." % (name, dcc))
+
+
 def _increment_version_required():
     from tik_manager5.core.errors import IncrementVersionRequired
 
@@ -2140,14 +2147,20 @@ class Session:
             said = veto.message if veto.message.endswith((".", "!", "?")) else veto.message + "."
             return ActionResult("publish", False, said + " Nothing was published.")
         # A setting a plugin does not have, or of the wrong type, was not used: say so. What
-        # binding the workflow warned about (a step left out, say) is not about a setting.
-        bind_warnings = {str(problem) for problem in result.workflow.warnings}
-        out.extend(w if w in bind_warnings else "Setting not used: %s" % w for w in result.warnings)
+        # binding the workflow warned about is not about a setting, and ``_workflow_for`` has
+        # named the plugins this DCC does not have, in the artist's words.
+        bind_warnings = {str(problem): problem.code for problem in result.workflow.warnings}
+        for warning in result.warnings:
+            code = bind_warnings.get(warning)
+            if code is None:
+                out.append("Setting not used: %s" % warning)
+            elif code != "unknown_plugin":
+                out.append(warning)
         for step in result.steps:
             if step.kind == "validator" and step.validation is not None:
                 if step.target == "scene" or step.state == "failed":
                     out.append("%s: %s" % (step.plugin, step.message))
-            elif step.kind == "extractor" and step.state not in ("ok", "blocked"):
+            elif step.kind == "extractor" and step.state not in ("ok", "blocked", "unavailable"):
                 out.append("%s %s: %s" % (step.plugin, step.state, step.message))
         if _preview_without_movie(result.steps):
             note = self.no_movie_note()
@@ -2233,18 +2246,15 @@ class Session:
             # category does.
             workflow, added = with_scene_fallback(selected, runner.registry, runner.dcc)
             out.extend(added)
+            _name_unavailable(_not_loaded(selected, runner), runner.dcc, out)
         elif (self._publish_options or {}).get("workflow") == "default":
             workflow = runner.default_workflow()
         else:
             definition = self.engine.category_definition(ctx.work_version_id)
             workflow = category_workflow(runner.registry, runner.dcc, ctx.category, definition)
-            for name in definition.get("extracts") or ():
-                try:
-                    runner.registry.get("extractor", name, runner.dcc)
-                except KeyError:
-                    if _belongs_elsewhere(str(name), runner.dcc):
-                        continue  # another DCC's extractor (Trigger's rig in Maya)
-                    out.append("%s is not available in %s." % (name, runner.dcc))
+            extracts = definition.get("extracts") or ()
+            missing = [n for n in extracts if not _is_loaded(runner, "extractor", n)]
+            _name_unavailable(missing, runner.dcc, out)
             workflow = workflow or runner.default_workflow()
         # Every pre-publish hook runs as an action step, pinned in the provenance (TM5-170).
         return with_hooks(workflow, runner.registry, runner.dcc)[0]
@@ -2329,12 +2339,10 @@ class Session:
             if step.kind and step.kind != "extractor":
                 continue
             # A step without a kind is an extractor when one by that name is loaded, as
-            # the publish binds it; a missing extractor is the publish's error, not ours.
+            # the publish binds it; ``_workflow_for`` has named a missing one.
             try:
                 info = registry.get("extractor", step.plugin, runner.dcc)
             except KeyError:
-                if step.kind:
-                    out.append("%s is not available in %s." % (step.plugin, runner.dcc))
                 continue
             plugin = info.plugin()
             if overrides.get(step.plugin) and not step.settings:
@@ -3608,6 +3616,30 @@ def _scene_validator_steps(workflow, runner) -> list:
         if getattr(info.plugin, "target", "scene") == "scene":
             out.append(step)
     return out
+
+
+def _is_loaded(runner, kind: str, name: str) -> bool:
+    try:
+        runner.registry.get(kind, name, runner.dcc)
+    except KeyError:
+        return False
+    return True
+
+
+def _not_loaded(workflow, runner) -> list:
+    """The plugins a workflow file names that are not loaded here, each once. Not its
+    validators: the publish window lists those as unavailable checks."""
+    kinds = {"extractor": ("extractor",), "action": ("hook",)}
+    names = [
+        step.plugin
+        for step in workflow.steps
+        if step.kind != "validator"
+        and not any(
+            _is_loaded(runner, kind, step.plugin)
+            for kind in kinds.get(step.kind, ("validator", "extractor", "hook"))
+        )
+    ]
+    return list(dict.fromkeys(names))
 
 
 def _overlaid(settings, over) -> dict:
