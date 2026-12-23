@@ -279,7 +279,7 @@ def _run_workflow(engine, submission, work_version, registry, report) -> None:
         report.steps.append(step.to_dict())
         if step.state == "failed" and not step.ignored:
             report.problems.append(f"{step.step} ({step.plugin}): {step.message}")
-        elif step.state == "blocked":
+        elif step.state in ("blocked", "unavailable"):
             report.problems.append(f"{step.step} ({step.plugin}): {step.message}")
         elif step.state == "warning":
             report.warnings.append(f"{step.step} ({step.plugin}): {step.message}")
