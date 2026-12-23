@@ -514,8 +514,9 @@ def test_enter_asks_for_the_review_window_with_the_days_queue(opened, queue, qtb
     QTest.keyClick(panel.tree, Qt.Key.Key_Return)
     today = [queue["anim"], queue["model"]]
     assert asked == [(today, queue["model"])]
-    assert opened.review_request == (today, queue["model"], None)
-    assert opened.status_text.text() == "Review window: not built yet."
+    review = opened.review_window
+    assert review.isVisible() and review.parent() is opened
+    assert (review.version_ids, review.version_id) == (today, queue["model"])
 
     item = _item(panel, queue["anim"])
     qtbot.waitUntil(lambda: not panel.tree.visualItemRect(item).isEmpty())
@@ -525,6 +526,8 @@ def test_enter_asks_for_the_review_window_with_the_days_queue(opened, queue, qtb
     QTest.mouseDClick(viewport, Qt.MouseButton.LeftButton, pos=at)
     opened.settle()
     assert asked[1:] == [(today, queue["anim"])]
+    # The window that is open moves there.
+    assert opened.review_window is review and review.version_id == queue["anim"]
 
 
 def test_review_all_is_a_days_only_menu_entry(opened, queue, monkeypatch, qtbot):
@@ -544,14 +547,19 @@ def test_review_all_is_a_days_only_menu_entry(opened, queue, monkeypatch, qtbot)
     (menu,) = menus  # a row has none
     assert [a.text() for a in menu.actions()] == ["Review all"]
     menu.actions()[0].trigger()
-    assert opened.review_request == ([queue["anim"], queue["model"]], queue["anim"], None)
+    review = opened.review_window
+    assert review.version_ids == [queue["anim"], queue["model"]]
+    assert review.version_id == queue["anim"]
 
 
 def test_the_details_review_button_asks_for_the_window(opened, queue):
     opened.tree_panel.set_mode("review")
     _pick(opened, queue["model"])
     opened.details.review_requested.emit(queue["model"], "note-1")
-    assert opened.review_request == ([queue["model"]], queue["model"], "note-1")
+    review = opened.review_window
+    assert (review.version_ids, review.version_id) == ([queue["model"]], queue["model"])
+    opened.settle()  # the note asked for is not one of its notes: the version shows
+    assert review.version_id == queue["model"] and review.note_ids() == []
 
 
 # -- between the lists -------------------------------------------------------------------

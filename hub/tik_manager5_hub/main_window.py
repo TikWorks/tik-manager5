@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer
 from PySide6.QtGui import QAction, QKeySequence, QShortcut
@@ -69,6 +69,9 @@ from tik_manager5_hub.views.tree_panel import TreePanel, is_omitted
 from tik_manager5_hub.views.works_panel import WorksPanel
 from tik_manager5_hub.wheel_guard import install_wheel_guard
 from tik_manager5_hub.workers import POLL_MS, Background, Poller
+
+if TYPE_CHECKING:  # imported when a review is opened, never at start (TM5-200)
+    from tik_manager5_hub.views.review_window import ReviewWindow
 
 __all__ = ["FIRST_VIEW_WAIT_MS", "MainWindow"]
 
@@ -184,8 +187,8 @@ class MainWindow(
         #: does not ask twice.
         self._version_asking: set[tuple[str, str]] = set()
         self._open_token = 0
-        #: What the review window was last asked to show: (version ids, start, note id).
-        self.review_request: tuple[list[str], str | None, str | None] | None = None
+        #: The review window while it is open (``open_review``); there is one at a time.
+        self.review_window: ReviewWindow | None = None
         self._queue_loading = False
         self._queue_again = False
         #: Whether this person may review in the open project, under "here" once asked. An
@@ -892,6 +895,7 @@ class MainWindow(
         self.on_node_selected(node, select_work=saved.get("work_id"))
 
     def close_project(self) -> None:
+        self.close_review()
         self.remember_selection()
         self.stop_live_updates()
         self._tracker_token += 1

@@ -1825,8 +1825,9 @@ def _review_queue(
 
 
 class ReviewActions:
-    """Sending versions for review (TM5-200). ``views.send_review`` is imported only when a
-    dialog that needs it opens."""
+    """Sending versions for review and reviewing them (TM5-200). ``views.send_review`` is
+    imported only when a dialog that needs it opens, ``views.review_window`` (and with it the
+    drawing canvas and the frame cache) only when a review is opened."""
 
     def send_to_review(self: MainWindow, version: dict[str, Any]) -> bool:
         """The Send to Review dialog for a work version or publish version; True once sent."""
@@ -1887,9 +1888,40 @@ class ReviewActions:
         start: str | None = None,
         note_id: str | None = None,
     ) -> None:
-        """Open the review window on ``version_ids``, at ``start`` and its note ``note_id``."""
-        self.review_request = (version_ids, start, note_id)
-        self.set_status("Review window: not built yet.")
+        """Open the review window on ``version_ids``, at ``start`` and its note ``note_id``.
+        There is one review window: the one that is open is raised and moved there."""
+        from tik_manager5_hub.views.review_window import ReviewWindow
+
+        window = self.review_window
+        if window is None:
+            window = self.review_window = ReviewWindow(self, version_ids, start)
+            window.closed.connect(self._review_closed)
+        else:
+            window.set_queue(version_ids, start)
+        if note_id:
+            window.go_to_note(note_id)
+        window.show()
+        window.raise_()
+        window.activateWindow()
+        window.setFocus()  # its keys step frames: not the note box's until it is clicked
+
+    def _review_closed(self: MainWindow) -> None:
+        self.review_window = None
+
+    def close_review(self: MainWindow) -> None:
+        """Close the review window: what it shows is the project that is being closed."""
+        if self.review_window is not None:
+            self.review_window.close()
+
+    def review_written(self: MainWindow, version_id: str, decided: bool = False) -> None:
+        """The review window wrote to a version's review (a note, a tick, a decision): the
+        versions list, the details' Review block and To review follow."""
+        if any(v["id"] == version_id for v in self.works_panel._all_versions):
+            self.refresh_versions()
+        if decided:
+            self.refresh(quiet=True)  # its task may have moved; To review is read after it
+        else:
+            self.load_review_queue()
 
     def ask_who_may_review(self: MainWindow) -> None:
         """Access may have changed here: ask again whether To review is offered."""
