@@ -21,7 +21,7 @@ from __future__ import annotations
 import threading
 from collections import OrderedDict
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, QRect, QSize, Qt, Signal, Slot
+from PySide6.QtCore import QByteArray, QDataStream, QObject, QRect, QSize, Qt, Signal, Slot
 from PySide6.QtGui import QImage, QImageReader, QPixmap
 
 __all__ = ["Thumbnails", "is_image", "thumbnails"]
@@ -50,10 +50,13 @@ def _load(path: str, width: int, height: int, fit: bool = False) -> QImage | Non
             data = QByteArray(stream.read())
     except OSError:
         return None
-    buffer = QBuffer()
-    buffer.setData(data)
-    buffer.open(QIODevice.OpenModeFlag.ReadOnly)
-    reader = QImageReader(buffer)
+    # The reader must not get a QBuffer made here: Qt calls such a buffer back through
+    # Python while it holds its image plugin lock, and the UI thread, loading any icon with
+    # the interpreter lock held, waits for that same lock: the window froze for good.
+    # A data stream's buffer is Qt's own and never needs Python. (QImage.fromData is safe
+    # too, but holds the interpreter lock for the whole decode, 0.1 s for a 4K frame.)
+    stream = QDataStream(data)  # owns the buffer: must outlive the reader
+    reader = QImageReader(stream.device())
     size = reader.size()
     if size.isValid() and size.width() > 0 and size.height() > 0:
         # Decode straight at the target size: much less work for big frames.
