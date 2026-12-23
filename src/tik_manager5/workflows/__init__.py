@@ -7,6 +7,7 @@ the workflow says what and in what order, the plugin's Python says how. See
 
 - :mod:`tik_manager5.workflows.model`: the file format, parsing, the graph and its checks.
 - :mod:`tik_manager5.workflows.bind`: binding steps to installed plugins; the built-in default.
+- :mod:`tik_manager5.workflows.convert`: a category's lists as a workflow file.
 - :mod:`tik_manager5.workflows.library`: workflow files in a project, and selection.
 - :mod:`tik_manager5.workflows.runner`: :class:`WorkflowRunner`, the one runner.
 - :mod:`tik_manager5.workflows.runs`: run directories, for resuming a failed publish.
@@ -31,6 +32,7 @@ from tik_manager5.workflows.bind import (
     with_hooks,
     with_scene_fallback,
 )
+from tik_manager5.workflows.convert import workflow_from_category
 from tik_manager5.workflows.library import (
     LAYOUT_SUFFIX,
     WORKFLOW_KEY,
@@ -79,6 +81,7 @@ __all__ = [
     "LeftOut",
     "CATEGORY_WORKFLOW",
     "category_workflow",
+    "workflow_from_category",
     "default_workflow",
     "check_workflow",
     "bind_workflow",
