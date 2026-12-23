@@ -19,6 +19,7 @@ from tik_manager5_hub.views import graph_editor
 from tik_manager5_hub.views.category_publish import KIND_ROLE, NAME_ROLE
 from tik_manager5_hub.views.graph_canvas import PLUGIN_MIME
 from tik_manager5_hub.views.graph_editor import GraphEditor
+from tik_manager5_hub.workers import Background
 
 PLUGINS = """
 from tik_manager5.plugins import Extractor, Hook, Setting, ValidationResult, Validator
@@ -445,6 +446,159 @@ def test_a_value_the_plugin_does_not_take_stops_the_save(model, library, boxes):
     assert on_disk(library)["version"] == 1
 
 
+def focus(qtbot, editor, field):
+    editor.activateWindow()
+    qtbot.waitActive(editor)
+    field.setFocus()
+    qtbot.waitUntil(field.hasFocus)
+
+
+@pytest.mark.parametrize("which", ["condition", "setting"])
+def test_reload_after_a_conflict_with_the_cursor_in_a_field(qtbot, model, library, boxes, which):
+    model.view.select(["turntable"])
+    panel = model.panel
+    panel.condition.pick("metadata")
+    type_into(panel.condition.key, "stage")
+    field = panel.condition.value if which == "condition" else panel.form.editors[("frames",)][0]
+    if which == "setting":
+        panel.condition.pick("")
+    edit_file(library, "model", description="Theirs", version=2)
+    focus(qtbot, model, field)
+    QTest.keyClicks(field, "48")
+    boxes.answers = ["Reload", "Reload"]
+    QTest.keyClick(field, Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier)
+    assert len(boxes.asked) == 2
+    assert model.graph.description == "Theirs" and not model.graph.dirty
+    assert model.view.selected() == [] and not field.isVisible()
+
+
+@pytest.mark.parametrize("which", ["condition", "setting"])
+def test_opening_another_workflow_drops_what_is_being_typed(qtbot, model, which):
+    model.view.select(["turntable"])
+    panel = model.panel
+    panel.condition.pick("metadata")
+    type_into(panel.condition.key, "stage")
+    field = panel.condition.value if which == "condition" else panel.form.editors[("frames",)][0]
+    focus(qtbot, model, field)
+    QTest.keyClicks(field, "48")
+    assert model.open_workflow("model")
+    assert not model.graph.dirty and not model.graph.can_undo
+
+
+def test_an_unfinished_condition_stops_the_save(model, library, boxes):
+    model.view.select(["turntable"])
+    condition = model.panel.condition
+    condition.pick("metadata")
+    type_into(condition.key, "stage")
+    assert model.save() is False
+    assert "Turntable" in boxes.said[-1] and "value" in boxes.said[-1]
+    assert on_disk(library)["version"] == 1
+    type_into(condition.value, "final")
+    assert model.save()
+    assert on_disk(library)["steps"][-1]["when"] == {"metadata": "stage", "equals": "final"}
+
+
+def test_an_unfinished_condition_is_still_there_after_looking_at_another_step(
+    model, library, boxes
+):
+    """As a refused setting is: else the message names a step that shows nothing wrong."""
+    model.view.select(["turntable"])
+    condition = model.panel.condition
+    condition.pick("metadata")
+    type_into(condition.key, "stage")
+    condition.op.setCurrentIndex(1)
+    model.view.select(["usd"])
+    assert condition.source.currentText() == "Always"
+    assert model.save() is False
+    assert "Turntable" in boxes.said[-1]
+    model.view.select(["turntable"])
+    assert condition.key.text() == "stage" and condition.op.currentData() == "not_equals"
+    assert condition.hint.isVisible()
+    condition.pick("")
+    assert model.save()
+    assert on_disk(library)["version"] == 1  # it says what the file says
+
+
+def test_the_unfinished_condition_of_a_removed_step_stops_nothing(model, library):
+    model.view.select(["turntable"])
+    model.panel.condition.pick("metadata")
+    model.graph.remove(["turntable"])
+    model.view.refresh()
+    assert model.save()
+    assert "turntable" not in [s["id"] for s in on_disk(library)["steps"]]
+
+
+# -- a name taken meanwhile --------------------------------------------------------------
+
+
+@pytest.fixture
+def taken(editor, library):
+    """A new workflow, edited; another person saved ones called hero and hero_2 meanwhile."""
+    editor.open_document(document(step("usd")), name="hero")
+    rename(editor, "Mine")
+    for name in ("hero", "hero_2"):
+        write(library, document(step("alembic"), name=name))
+    return editor
+
+
+def test_a_taken_name_asks_for_another_until_one_is_free(taken, library, boxes, dialogs):
+    heard = []
+    taken.saved.connect(heard.append)
+    fields = []
+
+    def look(dialog):
+        fields.append(dialog.fields["name"])
+
+    dialogs.answers = [{"name": "hero_2", "_before": look}, {"name": "hero_3", "_before": look}]
+    assert taken.save()
+    assert heard == ["hero_3"] and not boxes.said
+    assert [d.windowTitle() for d in dialogs.seen] == [
+        "hero already exists",
+        "hero_2 already exists",
+    ]
+    assert on_disk(library, "hero_3")["label"] == "Mine"
+    assert library.layout_path("hero_3").exists()
+    for name in ("hero", "hero_2"):
+        assert on_disk(library, name)["steps"][0]["plugin"] == "alembic"
+    assert not taken.graph.dirty and "hero_3" in taken.file_name.text()
+    rename(taken, "Again")  # it is the file's editor now
+    assert taken.save()
+    assert on_disk(library, "hero_3")["version"] == 2
+
+
+def test_the_new_name_is_no_undo_step(taken, dialogs):
+    dialogs.answers = [{"name": "hero_3"}]
+    assert taken.save()
+    taken.undo_button.click()
+    assert taken.graph.label == "Model" and taken.graph.name == "hero_3"
+    assert not taken.undo_button.isEnabled()
+
+
+def test_cancelling_the_new_name_keeps_the_graph_unsaved(taken, library, boxes, dialogs):
+    dialogs.answers = [None]
+    assert taken.save() is False
+    assert taken.graph.dirty and taken.graph.name == "hero"
+    assert not boxes.said and not boxes.asked
+    assert library.names() == ["hero", "hero_2"]
+
+
+def test_the_new_name_is_prefilled_selected_and_must_be_a_file_name(taken, monkeypatch):
+    seen = []
+
+    def look(dialog):
+        field, ok = dialog.fields["name"], dialog.ok_button
+        dialog.recheck()
+        seen.append((field.text(), field.selectedText(), ok.isEnabled()))
+        for text in ("Hero 3", "", "hero_3"):
+            field.setText(text)
+            seen.append((text, ok.isEnabled()))
+        return 0
+
+    monkeypatch.setattr("tik_manager5_hub.views.dialogs.FormDialog.exec", look)
+    assert taken.save() is False
+    assert seen == [("hero", "hero", False), ("Hero 3", False), ("", False), ("hero_3", True)]
+
+
 # -- closing ---------------------------------------------------------------------------
 
 
@@ -528,6 +682,98 @@ def test_save_waits_for_the_check_of_the_last_edit(model, library, boxes):
     assert on_disk(library)["version"] == 1
 
 
+def test_the_chip_says_checking_until_the_answer_arrives(qtbot, model):
+    chip = model.chip
+    assert (chip.text(), chip.property("role")) == ("Checking\u2026", "status-muted")
+    qtbot.waitUntil(lambda: settled(model), timeout=10000)
+    assert (chip.text(), chip.property("role")) == ("No problems", "status-live")
+    rename(model)
+    assert chip.text() == "Checking\u2026"
+    qtbot.waitUntil(lambda: settled(model), timeout=10000)
+    assert chip.text() == "No problems"
+
+
+def test_saving_calls_the_engine_off_the_ui_thread(model, library, monkeypatch):
+    calls, chips, real = [], [], model.api.call
+
+    def wrapped(method, **params):
+        calls.append((method, threading.current_thread() is threading.main_thread()))
+        chips.append(model.chip.text())
+        return real(method, **params)
+
+    monkeypatch.setattr(model.api, "call", wrapped)
+    rename(model)
+    assert model.save()  # right after the edit: Save needs its own check
+    assert calls == [("workflows.preview", False), ("workflows.save", False)]
+    assert chips == ["Checking\u2026", "No problems"]
+    assert on_disk(library)["label"] == "Hero model"
+
+
+def test_the_window_goes_on_while_save_waits_for_a_slow_check(model, monkeypatch):
+    release, real = threading.Event(), model.api.call
+
+    def slow(method, **params):
+        if method == "workflows.preview":
+            assert release.wait(10)
+        return real(method, **params)
+
+    monkeypatch.setattr(model.api, "call", slow)
+    rename(model)
+    QTimer.singleShot(50, release.set)  # only runs if the window's thread is not blocked
+    assert model.save()
+
+
+def test_a_save_interrupted_by_the_hub_closing_says_nothing(qtbot, opened, library, boxes):
+    write(library, SAMPLE)
+    background, hold = Background(workers=1), threading.Event()
+    catalog = opened.api.call("plugins.catalog", actions=True)
+    editor = GraphEditor(opened.api, catalog, parent=opened, background=background)
+    qtbot.addWidget(editor)
+    assert editor.open_workflow("model")
+    qtbot.waitUntil(lambda: settled(editor), timeout=10000)
+    rename(editor)
+    background.run(lambda: hold.wait(10))  # the one worker is taken
+    QTimer.singleShot(50, background.shutdown)
+    assert editor.save() is False
+    assert editor.save() is False  # and once it is closed
+    hold.set()
+    assert not boxes.said and not boxes.asked
+    assert on_disk(library)["version"] == 1 and editor.graph.dirty
+
+
+def test_a_window_closed_while_save_checks_writes_nothing(model, library, boxes, monkeypatch):
+    release, real = threading.Event(), model.api.call
+
+    def slow(method, **params):
+        if method == "workflows.preview":
+            assert release.wait(10)
+        return real(method, **params)
+
+    monkeypatch.setattr(model.api, "call", slow)
+    rename(model)
+
+    def close():
+        model.done(0)
+        release.set()
+
+    QTimer.singleShot(50, close)
+    assert model.save() is False
+    assert not boxes.said and on_disk(library)["version"] == 1
+
+
+def test_closing_ends_the_windows_own_workers_and_no_others(qtbot, opened, boxes):
+    catalog = opened.api.call("plugins.catalog", actions=True)
+    shared = Background()
+    for given in (None, shared):
+        editor = GraphEditor(opened.api, catalog, parent=opened, background=given)
+        qtbot.addWidget(editor)
+        editor.show()
+        assert not editor.background.closed
+        editor.close()
+        assert editor.background.closed is (given is None)
+    shared.shutdown()
+
+
 def test_edits_in_a_row_are_checked_once(qtbot, model, monkeypatch):
     qtbot.waitUntil(lambda: settled(model), timeout=10000)
     calls, real = [], model.api.call
@@ -581,13 +827,13 @@ def test_deleting_the_window_during_a_check_is_safe(qtbot, opened, library, boxe
     release, seen = slow_preview(editor, monkeypatch)
     assert editor.open_workflow("model")
     qtbot.waitUntil(lambda: bool(seen), timeout=10000)
+    background = editor.background
     editor.close()
     editor.deleteLater()
     QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     with qtbot.captureExceptions() as failures:
         release.set()
-        assert graph_editor.QThreadPool.globalInstance().waitForDone(10000)
-        qtbot.wait(50)
+        qtbot.waitUntil(lambda: not background.busy(), timeout=10000)
     assert not failures
 
 

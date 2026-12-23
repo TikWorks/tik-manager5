@@ -3,8 +3,9 @@
 The library is on the left, the picked step's panel on the right, checking and saving at the
 top. Every edit goes through the :class:`Graph`; the canvas then says ``edited``, and 400 ms
 later one ``workflows.preview`` runs on a worker thread. Its answer feeds the problems, the
-Save button and "Preview in". Saving sends the hash of the file that was opened, so what
-somebody else saved meanwhile is never written over without asking.
+Save button and "Preview in". A save runs on a worker thread too, with the check it needs:
+in a DCC's hub both are calls to that DCC. Saving sends the hash of the file that was
+opened, so what somebody else saved meanwhile is never written over without asking.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from PySide6.QtCore import QMimeData, QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtCore import QMimeData, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -38,6 +39,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from tik_manager5.workflows.model import valid_name
 from tik_manager5_hub.api import HubApi, HubError
 from tik_manager5_hub.dccs import display_name
 from tik_manager5_hub.graph import Graph
@@ -51,7 +53,9 @@ from tik_manager5_hub.views.category_publish import (
     SettingsForm,
     plugin_sentence,
 )
+from tik_manager5_hub.views.dialogs import FormDialog
 from tik_manager5_hub.views.graph_canvas import PLUGIN_MIME, GraphView
+from tik_manager5_hub.workers import Background
 
 __all__ = ["GraphEditor"]
 
@@ -81,45 +85,36 @@ def ask(parent: QWidget | None, title: str, text: str, *choices: str) -> str:
     return next((c for c, button in buttons.items() if button is pressed), choices[-1])
 
 
+def ask_name(parent: QWidget | None, taken: str) -> str:
+    """Another name for a new workflow whose own is ``taken``; "" when cancelled."""
+    dialog = FormDialog(
+        parent,
+        f"{taken} already exists",
+        "Someone made a publish with this name meanwhile. Save yours under another name.",
+        action="Save",
+    )
+    field = dialog.add_text("name", "Name", taken)
+    dialog.add_hint("rule", "Lowercase letters, digits, - and _, up to 64 of them.")
+
+    def problem(form: FormDialog) -> str:
+        name = form.value("name").strip()
+        if name == taken:
+            return "This name is taken."
+        return "" if valid_name(name) else "This cannot be the name of a file."
+
+    dialog.validate = problem
+    field.selectAll()
+    if dialog.exec() != QDialog.DialogCode.Accepted:
+        return ""
+    return field.text().strip()
+
+
+class _Closing(Exception):
+    """The window closed while it waited for an answer."""
+
+
 def _count(number: int, what: str) -> str:
     return f"{number} {what}{'s' * (number != 1)}"
-
-
-# -- checking off the UI thread --------------------------------------------------------
-
-
-class _Relay(QObject):
-    """Brings answers to the UI thread. One for the whole hub, never deleted while a check
-    runs; Qt drops the connection of a window that is gone."""
-
-    answered = Signal(int, object)  # the ticket, and the answer or the exception
-
-
-_relay: _Relay | None = None
-_tickets = itertools.count(1)
-
-
-def _the_relay() -> _Relay:
-    global _relay
-    if _relay is None:
-        _relay = _Relay()
-    return _relay
-
-
-class _Check(QRunnable):
-    def __init__(self, ticket: int, call: Callable[[], Any], relay: _Relay) -> None:
-        super().__init__()
-        self.ticket, self.call, self.relay = ticket, call, relay
-
-    def run(self) -> None:
-        try:
-            answer = self.call()
-        except Exception as exc:  # shown in the window, never lost on a thread
-            answer = exc
-        try:
-            self.relay.answered.emit(self.ticket, answer)
-        except RuntimeError:  # the hub quit meanwhile, and Qt deleted the relay
-            pass
 
 
 # -- the library -----------------------------------------------------------------------
@@ -193,7 +188,10 @@ class _ConditionFields(QWidget):
         self.key.editingFinished.connect(self._told)
         self.value.editingFinished.connect(self._told)
 
-    def show_condition(self, condition: Mapping | None, settings: Mapping) -> None:
+    def show_condition(
+        self, condition: Mapping | None, settings: Mapping, typed: Mapping | None = None
+    ) -> None:
+        """Show the stored ``condition``, or what was ``typed`` instead and is not one yet."""
         self._filling = True
         self._stored = None if condition is None else dict(condition)
         self._specs = {}
@@ -211,7 +209,7 @@ class _ConditionFields(QWidget):
             self._sources.append(("setting", key))
             group = f"{key.rpartition('.')[0]}: " if "." in key else ""
             names.append(f"Only when setting {group}{spec.get('label') or key}")
-        shown = condition or {"source": "", "key": "", "op": "equals", "value": ""}
+        shown = typed or condition or {"source": "", "key": "", "op": "equals", "value": ""}
         at = (shown["source"], "" if shown["source"] == "metadata" else shown["key"])
         if at not in self._sources:  # a setting the plugin no longer has
             self._sources.append(at)
@@ -231,19 +229,29 @@ class _ConditionFields(QWidget):
 
     def condition(self) -> dict[str, Any] | None:
         """As ``Graph.set_condition`` takes it. Raises :class:`ValueError`, saying what is
-        missing, while the fields do not make one."""
+        still to do, while the fields do not make one."""
         source, key = self._sources[self.source.currentIndex()]
         if not source:
             return None
         if source == "metadata":
             key = self.key.text().strip()
             if not key:
-                raise ValueError("Not used yet: name the metadata key.")
+                raise ValueError("name the metadata key")
         value = self._value(source, key)
         kept = self._stored is not None and value == self._stored["value"]
         if value == "" and not kept:
-            raise ValueError("Not used yet: give the value.")
+            raise ValueError("give the value")
         return {"source": source, "key": key, "op": self.op.currentData(), "value": value}
+
+    def typed(self) -> dict[str, Any]:
+        """The fields as they are, for :meth:`show_condition` to show again."""
+        source, key = self._sources[self.source.currentIndex()]
+        return {
+            "source": source,
+            "key": self.key.text() if source == "metadata" else key,
+            "op": self.op.currentData(),
+            "value": self.value.text(),
+        }
 
     @staticmethod
     def _text(value: Any) -> str:
@@ -288,7 +296,7 @@ class _ConditionFields(QWidget):
             self.condition()
             missing = ""
         except ValueError as error:
-            missing = str(error)
+            missing = f"Not used yet: {error}."
         self.hint.setText(missing)
         self.hint.setVisible(bool(missing))
 
@@ -305,6 +313,8 @@ class _StepPanel(QWidget):
         #: One panel shows many graphs; the form keeps refused text apart by name.
         self._session = 0
         self._before: dict[tuple[str, ...], Any] = {}
+        #: Node id -> what is still to do in its condition, and the fields as they were left.
+        self._unfinished: dict[str, tuple[str, dict]] = {}
         self.needs: dict[str, QCheckBox] = {}
 
         self.title = _wrapped("title")
@@ -343,6 +353,7 @@ class _StepPanel(QWidget):
         """Another graph was opened: nothing of the last one is picked."""
         self.graph, self.node_id = graph, ""
         self._session += 1
+        self._unfinished = {}
 
     def show_step(self, node_id: str) -> None:
         """Fill every field from the graph."""
@@ -355,20 +366,31 @@ class _StepPanel(QWidget):
         self.dccs.setVisible(bool(node.dccs))
         self._show_needs()
         settings = (entry or {}).get("settings") or {}
-        self.condition.show_condition(self.graph.condition(node_id), settings)
+        _todo, typed = self._unfinished.get(node_id, ("", None))
+        self.condition.show_condition(self.graph.condition(node_id), settings, typed)
         self._show_settings(entry)
         self.writes.setText(", ".join(node.outputs) or "No files.")
 
     def commit(self) -> None:
         """Keep what is typed in a field that still has the cursor."""
-        if self.graph is None or not any(n.id == self.node_id for n in self.graph.nodes):
-            return
         self._keep_condition()
         self._keep_settings()
 
+    def _has_step(self) -> bool:
+        """Whether the step shown is in the graph. A field that is hidden loses the cursor
+        and says so, also when that is because its step or its graph is gone."""
+        return self.graph is not None and any(n.id == self.node_id for n in self.graph.nodes)
+
     def problems(self) -> list[str]:
-        """The values that are not used because the plugin does not take them."""
-        return self.form.problems([self._form_name(n.id) for n in self.graph.nodes])
+        """What is typed and not used: values the plugin does not take, and conditions that
+        are not finished."""
+        nodes = self.graph.nodes
+        return self.form.problems([self._form_name(n.id) for n in nodes]) + [
+            f"{n.label}: its condition is not finished. To use it, {self._unfinished[n.id][0]}; "
+            'else pick "Always".'
+            for n in nodes
+            if n.id in self._unfinished
+        ]
 
     # -- needs ---------------------------------------------------------------------------
 
@@ -414,10 +436,14 @@ class _StepPanel(QWidget):
     # -- condition -----------------------------------------------------------------------
 
     def _keep_condition(self) -> None:
+        if not self._has_step():
+            return
         try:
             condition = self.condition.condition()
-        except ValueError:  # not all of it yet: the fields say what is missing
+        except ValueError as error:  # not all of it yet: the fields say what is missing
+            self._unfinished[self.node_id] = (str(error), self.condition.typed())
             return
+        self._unfinished.pop(self.node_id, None)
         # As JSON: true is not 1 here.
         if json.dumps(condition) != json.dumps(self.graph.condition(self.node_id)):
             self._edit(lambda: self.graph.set_condition(self.node_id, condition))
@@ -463,6 +489,8 @@ class _StepPanel(QWidget):
     def _keep_settings(self) -> None:
         """Write the fields that changed since they were filled. The rest of the step's
         settings stay as the file has them, known to the plugin or not."""
+        if not self._has_step():
+            return
         shown = self._shown_values()
         changed = {
             path: value
@@ -556,16 +584,22 @@ class _PublishPanel(QWidget):
 
 
 class GraphEditor(QDialog):
-    """Edits one workflow file. Give it a ``plugins.catalog`` answer with the actions."""
+    """Edits one workflow file. Give it a ``plugins.catalog`` answer with the actions. A
+    window that was closed is done: make a new one."""
 
     #: The workflow's name, after each save that wrote something.
     saved = Signal(str)
 
-    def __init__(self, api: HubApi, catalog: Mapping, *, parent=None) -> None:
+    def __init__(
+        self, api: HubApi, catalog: Mapping, *, parent=None, background: Background | None = None
+    ) -> None:
         super().__init__(parent)
         self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
         self.resize(1400, 820)
         self.api = api
+        self._own_background = background is None
+        self.background = background or Background(workers=2)
+        self._closed = False
         self.plugins = list(catalog.get("plugins") or [])
         # Those that can publish: one without any extract would be a problem of every graph.
         writing = {d for p in self.plugins if p["kind"] == "extractor" for d in p["dccs"]}
@@ -574,8 +608,10 @@ class GraphEditor(QDialog):
         self.dcc = ""  # the one previewed
         self._hash: str | None = None  # of the file that was opened; None for a new one
         self._from_panel = False
+        self._tickets = itertools.count(1)
         self._ticket = 0  # of the check whose answer is waited for
         self._problems: list[Mapping] = []
+        self._failed = ""  # why the last check gave no answer
         self._previews: Mapping[str, Mapping] = {}
         self._shown_info = ("", "")
 
@@ -605,7 +641,6 @@ class GraphEditor(QDialog):
         self._timer.setSingleShot(True)
         self._timer.setInterval(CHECK_DELAY)
         self._timer.timeout.connect(self._start_check)
-        _the_relay().answered.connect(self._answered, Qt.ConnectionType.QueuedConnection)
         self.view.edited.connect(self._edited)
         self.view.moved.connect(self._show_state)
         self.view.picked.connect(self._show_side)
@@ -733,7 +768,7 @@ class GraphEditor(QDialog):
 
     def _open(self, graph: Graph, file_hash: str | None) -> None:
         self.graph, self._hash = graph, file_hash
-        self._problems, self._previews = [], {}
+        self._problems, self._previews, self._failed = [], {}, ""
         self.panel.show_graph(graph)
         self.view.set_graph(graph)
         self._show_side()
@@ -798,6 +833,7 @@ class GraphEditor(QDialog):
             self._show_side()
             self._show_info()
         self.info.show_summary(self.graph)
+        self._show_chip()
         self._show_state()
 
     # -- showing ---------------------------------------------------------------------------
@@ -837,31 +873,38 @@ class GraphEditor(QDialog):
         return self._timer.isActive() or bool(self._ticket)
 
     def _start_check(self) -> None:
-        self._timer.stop()
-        self._ticket = next(_tickets)
-        QThreadPool.globalInstance().start(_Check(self._ticket, self._preview_call(), _the_relay()))
+        ticket, preview = self._new_check()
+        self.background.run(
+            preview,
+            lambda answer: self._answered(ticket, answer),
+            lambda error: self._answered(ticket, error),
+        )
 
-    def _preview_call(self) -> Callable[[], Any]:
+    def _new_check(self) -> tuple[int, Callable[[], Any]]:
+        """The ticket of a check of the graph as it is now, and its call. An answer that is
+        still on its way to an earlier one is dropped when it comes."""
+        self._timer.stop()
+        self._ticket = next(self._tickets)
+        self._show_chip()
         api, document, dccs = self.api, self.graph.to_document(), self.dccs
-        return lambda: api.call("workflows.preview", workflow=document, dccs=dccs)
+        return self._ticket, lambda: api.call("workflows.preview", workflow=document, dccs=dccs)
 
     def _answered(self, ticket: int, answer: Any) -> None:
-        if ticket == self._ticket:  # else it is another window's, or stale
-            self._ticket = 0
-            self._take(answer)
-
-    def _take(self, answer: Any) -> None:
-        failed = isinstance(answer, Exception)
+        if ticket != self._ticket:  # stale
+            return
+        self._ticket = 0
+        failed = isinstance(answer, BaseException)
         self._problems = [] if failed else answer["problems"]
         self._previews = {} if failed else answer["previews"]
-        self._show_problems(str(answer) if failed else "")
+        self._failed = str(answer) if failed else ""
+        self._show_problems()
         self._show_preview()
         self._show_state()
 
     def _errors(self) -> list[Mapping]:
         return [p for p in self._problems if p["severity"] == "error"]
 
-    def _show_problems(self, failed: str = "") -> None:
+    def _show_problems(self) -> None:
         by_node: dict[str, list[str]] = {}
         self.problem_menu.clear()
         for problem in self._problems:
@@ -870,8 +913,13 @@ class GraphEditor(QDialog):
             action = self.problem_menu.addAction(text.replace("&", "&&"))
             action.triggered.connect(lambda _=False, s=problem["step"]: self._select(s))
         self.view.set_problems(by_node)
+        self._show_chip()
+
+    def _show_chip(self) -> None:
         count = len(self._problems)
-        if failed:
+        if self.checking:
+            text, role = "Checking…", "status-muted"
+        elif self._failed:
             text, role = "Not checked", "status-warning"
         elif count:
             text = _count(count, "problem")
@@ -879,7 +927,7 @@ class GraphEditor(QDialog):
         else:
             text, role = "No problems", "status-live"
         self.chip.setText(text)
-        self.chip.setToolTip(failed)
+        self.chip.setToolTip("" if self.checking else self._failed)
         set_role(self.chip, role)
 
     def _problem_text(self, problem: Mapping) -> str:
@@ -940,29 +988,64 @@ class GraphEditor(QDialog):
         if refused:
             tell(self, "Not saved yet", "\n".join(refused))
             return False
-        if self.checking:  # Save goes by the graph as it is now, not as last checked
-            self._timer.stop()
-            self._ticket = 0
-            try:
-                self._take(self._preview_call()())
-            except HubError as error:
-                self._take(error)
-        if self._errors():
-            tell(self, "Not saved yet", _listed(self._errors()))
+        try:
+            if self.checking:  # Save goes by the graph as it is now, not as last checked
+                self._check_now()
+            if self._errors():
+                tell(self, "Not saved yet", _listed(self._errors()))
+                return False
+            return self._write(self._hash)
+        except _Closing:  # nobody is left to tell
             return False
-        return self._write(self._hash)
 
-    def _write(self, expected_hash: str | None, *, overwrite: bool = False) -> bool:
-        graph, name = self.graph, self.graph.name
-        document = graph.to_document()
+    def _wait(self, call: Callable[[], Any]) -> Any:
+        """The answer of ``call``, made on a worker thread. Raises :class:`_Closing` when
+        the window closed before there was one, and what ``call`` raised."""
+
+        def answered() -> tuple[Any, Exception | None]:
+            try:
+                return call(), None
+            except Exception as error:  # apart from the RuntimeError of a closed window
+                return None, error
+
+        try:
+            answer, error = self.background.wait(answered)
+        except RuntimeError:
+            raise _Closing from None
+        if error is not None:
+            if self._closed:
+                raise _Closing from error
+            raise error
+        return answer
+
+    def _check_now(self) -> None:
+        ticket, preview = self._new_check()
+        try:
+            answer = self._wait(preview)
+        except _Closing:
+            raise
+        except Exception as error:  # shown in the chip, as after the check of an edit
+            answer = error
+        if self._closed:
+            raise _Closing
+        self._answered(ticket, answer)
+
+    def _write(self, expected_hash: str | None, *, overwrite: bool = False, name: str = "") -> bool:
+        """Save, asking what to do when the file is not the one that was opened. ``name`` is
+        the one to save under when it is not the graph's: that becomes its name once the
+        file is written."""
+        graph, name = self.graph, name or self.graph.name
+        document = {**graph.to_document(), "name": name}
         layout = graph.to_layout() if graph.layout_dirty or expected_hash is None else None
         try:
-            answer = self.api.call(
-                "workflows.save",
-                workflow=document,
-                layout=layout,
-                expected_hash=expected_hash,
-                overwrite=overwrite,
+            answer = self._wait(
+                lambda: self.api.call(
+                    "workflows.save",
+                    workflow=document,
+                    layout=layout,
+                    expected_hash=expected_hash,
+                    overwrite=overwrite,
+                )
             )
         except HubError as error:
             reason = error.data.get("reason")
@@ -973,9 +1056,13 @@ class GraphEditor(QDialog):
                 if ask(self, f"{name} is gone", text, "Save as new", "Cancel") == "Save as new":
                     return self._write(None)
                 return False
+            if reason == "exists":
+                other = ask_name(self, name)
+                return bool(other) and self._write(None, name=other)
             tell(self, "Not saved", error.message)
             return False
         self._hash = answer["hash"]
+        graph.name = name  # no edit: undo does not take a file's name back
         graph.mark_saved(answer["version"], document, layout)
         self._show_state()
         if answer["saved"] or layout is not None:
@@ -1010,8 +1097,11 @@ class GraphEditor(QDialog):
         super().reject()
 
     def done(self, result: int) -> None:
+        self._closed = True
         self._timer.stop()
         self._ticket = 0
+        if self._own_background:
+            self.background.shutdown()
         super().done(result)
 
     def keyPressEvent(self, event) -> None:  # noqa: N802 (Qt)
