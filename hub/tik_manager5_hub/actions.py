@@ -1903,6 +1903,13 @@ class ReviewActions:
         window.activateWindow()
         window.setFocus()  # its keys step frames: not the note box's until it is clicked
 
+    def review_shown(self: MainWindow, version_id: str, note_id: str = "") -> None:
+        """The details' Review button: in To review the window holds the whole queue, at
+        this version, as a double-click on its row; elsewhere it holds this version alone."""
+        waiting = self.tree_panel.review_ids()
+        ids = waiting if version_id in waiting else [version_id]
+        self.open_review(ids, version_id, note_id or None)
+
     def _review_closed(self: MainWindow) -> None:
         self.review_window = None
 
@@ -2099,12 +2106,17 @@ class ReviewActions:
             ui_state(self.settings)[key] = on
             self.settings.save()
 
-    def _after_made(self: MainWindow, result: dict[str, Any], done: str, problem: str) -> None:
-        """Show what a scene action made and, when its review part was refused, why."""
+    def _after_made(
+        self: MainWindow, result: dict[str, Any], done: str, problem: str, sent: bool = False
+    ) -> None:
+        """Show what a scene action made and, of its review part, that it was ``sent`` or
+        why it was refused."""
         self._after_scene_action(result, done)
+        made = str(result.get("message") or done).rstrip(".")
         if problem:
-            made = str(result.get("message") or done).rstrip(".")
             self.set_status(f"{made}. {problem}", error=True)
+        elif sent:
+            self.set_status(f"{made}. Sent for review.")
 
 
 class DccActions(ReviewActions):
@@ -2841,7 +2853,8 @@ class DccActions(ReviewActions):
         if not sent_next:
             self._remember_tick(remembered, dialog.value("send_review"))
         result = dict(dialog.result_value or {}, work_id=ctx.get("work_id"))
-        self._after_made(result, "Made a preview", result.pop("review_problem", ""))
+        sent = "review_problem" in result  # the tick was on: sent, or refused with a reason
+        self._after_made(result, "Made a preview", result.pop("review_problem", ""), sent)
         return True
 
     def add_previews_menu(self: MainWindow, menu: QMenu, version: dict[str, Any]) -> None:
@@ -2900,7 +2913,7 @@ class DccActions(ReviewActions):
                 window.open_notes.ticked() if window.open_notes else [],
                 {"note": window.notes.toPlainText().strip()} if send else None,
             )
-            self._after_made(window.result, "Published", problem)
+            self._after_made(window.result, "Published", problem, send)
         else:
             self.refresh_dcc_state_later()
 

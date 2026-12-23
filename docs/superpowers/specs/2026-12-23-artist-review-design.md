@@ -495,7 +495,8 @@ Decisions taken during the build where this document, the plan or a review left 
 **What people see**
 
 - **To review rows (7.2).** Line 1 is the work's name and the version; the tree path is in the tooltip. The path cut the name off at the default width.
-- **The window's list (7.3).** Opened from "To review", the window holds the whole queue, starting at the picked row, so "Nothing left to review." is true when it shows.
+- **The window's list (7.3).** Opened from "To review" (a double-click, Enter, or the details' Review button there), the window holds the whole queue, starting at the picked row. Opened from the other lists it holds that one version. "Nothing left to review." shows only when nothing else waits for this person, whichever way the window was opened.
+- **Sent by a tick.** After Create Preview or Publish Scene with "Send to Review" ticked, the status line ends with "Sent for review."
 - **An unsaved note (7.3).** Approve and Retake first save a note that is typed or drawn on the shown frame. Closing the window, the project or the hub with something unsaved asks once. There is an "Add note" button beside the box; Ctrl+Enter still works.
 - **Drawing and typing stop playback**, and the picture is not swapped under an open stroke or text field.
 - **Image sequences and stills** load off the window's thread like movies do; an unreadable frame says "This frame cannot be read." and playback skips it.

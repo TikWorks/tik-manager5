@@ -431,9 +431,10 @@ def test_an_approval_that_could_not_promote_says_so(opened, sent, monkeypatch):
     monkeypatch.setattr(opened.api, "call", not_promoting)
     window.approve_button.click()
     opened.settle()
+    # (Not "Nothing left to review.": the model still waits, away from this window's list.)
     assert window.status_text.text() == (
         f"{_version_name(window, sent['anim'])}: Not promoted: you may not promote here, or the "
-        "version is not at the studio yet. Nothing left to review."
+        "version is not at the studio yet."
     )
     assert window.status_text.property("role") == "muted"
 

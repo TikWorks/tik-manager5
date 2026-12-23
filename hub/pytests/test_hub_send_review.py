@@ -417,6 +417,7 @@ def test_create_preview_tick_sends_with_the_label(maya_window, jane, dialogs, se
     window = maya_window
     dialogs.answers = [{"start": "1", "end": "2", "label": "blocking", "send_review": True}]
     assert window.create_preview()
+    assert window.status_text.text().endswith(". Sent for review.")
     window.settle()
     vid = _version(window)["id"]
     (review,) = _reviews(jane, vid)
@@ -530,6 +531,7 @@ def test_create_preview_sends_nothing_without_the_tick(maya_window, jane, dialog
     dialogs.answers = [{"start": "1", "end": "2"}]
     assert maya_window.create_preview()
     assert dialogs.seen[-1].fields["send_review"].isChecked() is False
+    assert "Sent for review" not in maya_window.status_text.text()
     maya_window.settle()
     assert _reviews(jane, _version(maya_window)["id"]) == []
 
@@ -588,6 +590,7 @@ def test_publish_scene_tick_sends_the_publish_version(
 
     _publish(monkeypatch, qtbot, tick)
     window.publish_scene()
+    assert window.status_text.text().endswith(". Sent for review.")
     window.settle()
     published = _version(window)
     assert published["kind"] == "publish_version"

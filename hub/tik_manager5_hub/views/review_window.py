@@ -1725,7 +1725,10 @@ class ReviewWindow(QWidget):
                 self.show_version(following)
             else:
                 self._load()
-                said = f"{said} {NOTHING_LEFT}".strip()
+                # True of everything that waits for this person, not only of this window's
+                # list (one version, when it was opened away from To review).
+                if all(row["version_id"] in self._rows for row in self.main.tree_panel.queue):
+                    said = f"{said} {NOTHING_LEFT}".strip()
             self.set_status(said)
 
         def failed(exc):

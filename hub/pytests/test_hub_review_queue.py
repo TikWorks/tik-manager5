@@ -624,13 +624,33 @@ def test_review_all_is_a_days_only_menu_entry(opened, queue, monkeypatch, qtbot)
 
 
 def test_the_details_review_button_asks_for_the_window(opened, queue):
+    """From To review it is the whole queue at the picked row, as a double-click's."""
     opened.tree_panel.set_mode("review")
     _pick(opened, queue["model"])
     opened.details.review_requested.emit(queue["model"], "note-1")
     review = opened.review_window
-    assert (review.version_ids, review.version_id) == ([queue["model"]], queue["model"])
+    waiting = [queue[k] for k in ("anim", "model", "layout", "earlier")]
+    assert (review.version_ids, review.version_id) == (waiting, queue["model"])
     opened.settle()  # the note asked for is not one of its notes: the version shows
     assert review.version_id == queue["model"] and review.note_ids() == []
+    review.approve_button.click()
+    opened.settle()
+    assert review.version_id != queue["model"]  # on to the next one waiting
+    assert "Nothing left to review." not in review.status_text.text()
+
+
+def test_one_version_reviewed_from_the_other_lists_leaves_the_rest(opened, queue):
+    """Away from To review the window holds the one version: nothing is said about the
+    others, which still wait."""
+    assert opened.tree_panel.mode != "review"
+    opened.details.review_requested.emit(queue["model"], "")
+    review = opened.review_window
+    assert (review.version_ids, review.version_id) == ([queue["model"]], queue["model"])
+    opened.settle()
+    review.approve_button.click()
+    opened.settle()
+    assert len(opened.tree_panel.queue) == 3 and review.version_id == queue["model"]
+    assert "Nothing left to review." not in review.status_text.text()
 
 
 # -- between the lists -------------------------------------------------------------------

@@ -457,9 +457,7 @@ class MainWindow(
         self.details.withdraw_review_requested.connect(self.withdraw_review)
         self.details.review_resolve_requested.connect(self.resolve_review_note)
         self.details.review_reply_requested.connect(self.reply_to_review_note)
-        self.details.review_requested.connect(
-            lambda version_id, note_id: self.open_review([version_id], version_id, note_id or None)
-        )
+        self.details.review_requested.connect(self.review_shown)
         self.tree_panel.review_requested.connect(self.open_review)
         # Space shows the selected version's thumbnail in full, as TM4's lightbox.
         space = QShortcut(QKeySequence(Qt.Key.Key_Space), self.works_panel.versions)

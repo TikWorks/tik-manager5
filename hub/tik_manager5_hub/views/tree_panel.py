@@ -747,6 +747,10 @@ class TreePanel(QFrame):
         self._review_from(node["id"])
         return True
 
+    def review_ids(self) -> list[str]:
+        """The versions To review lists, in the order shown; none while another list shows."""
+        return list(self._review_items) if self.mode == "review" else []
+
     def _review_from(self, version_id: str) -> None:
         """Ask for the review window on every row, in the order shown, at ``version_id``."""
         self.review_requested.emit(list(self._review_items), version_id)
