@@ -801,7 +801,14 @@ class _DefinitionsPage(_Page):
         if row < 0 or catalog is None:
             return None
         current = self._value_of(key) or {}
-        dialog = CategoryPublishDialog(key, current, catalog, parent=self)
+        dialog = CategoryPublishDialog(
+            key,
+            current,
+            catalog,
+            parent=self,
+            api=self.dialog.api,
+            background=self.dialog.background,
+        )
         if exec_dialog and dialog.exec() == QDialog.DialogCode.Accepted:
             self.publish_edited(key, dialog.value())
         return dialog

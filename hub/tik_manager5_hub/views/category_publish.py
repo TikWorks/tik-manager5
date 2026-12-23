@@ -8,12 +8,17 @@ the logos of the DCCs that have the plugin, and picking a DCC dims what it leave
 
 The catalog of plugins comes from ``plugins.catalog`` (Tik Manager's own, the studio's, the
 project's and the user's), read once per Settings window.
+
+Advanced publish… opens the lists as a graph (TM5-199). The lists may be the studio's; the
+graph is saved in the open project, and only publishes there use it. The graph editor is
+imported when a graph is opened, never with this window.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection
-from typing import Any
+import html
+from collections.abc import Collection, Mapping
+from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import QEvent, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor
@@ -24,6 +29,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -40,11 +46,19 @@ from PySide6.QtWidgets import (
 )
 
 from tik_manager5.core.forms import rules_from
+from tik_manager5.workflows.library import WORKFLOW_KEY, select_name
+from tik_manager5.workflows.model import DEFAULT_NAME, WorkflowError
 from tik_manager5_hub import theme
+from tik_manager5_hub.api import HubApi, HubError
 from tik_manager5_hub.dccs import display_name
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.dcc_icons import dcc_icon, dcc_logo
+from tik_manager5_hub.views.dialogs import confirm
 from tik_manager5_hub.views.form_fields import DictEditor, is_visible
+
+if TYPE_CHECKING:
+    from tik_manager5_hub.views.graph_editor import GraphEditor
+    from tik_manager5_hub.workers import Background
 
 #: The definition's list per plugin kind.
 LISTS = {"validator": "validations", "extractor": "extracts"}
@@ -710,12 +724,22 @@ def _parse(text: str, kind: str | None) -> Any:
 class CategoryPublishDialog(QDialog):
     """Design one category's publish: pick from the library on the left, order what runs in
     the middle, set the picked plugin's values on the right. ``value()`` is the category
-    definition to stage."""
+    definition to stage. With ``api`` the lists also open as a graph, in its project."""
 
     def __init__(
-        self, category: str, definition: dict[str, Any], catalog: dict[str, Any], parent=None
+        self,
+        category: str,
+        definition: dict[str, Any],
+        catalog: dict[str, Any],
+        parent=None,
+        *,
+        api: HubApi | None = None,
+        background: Background | None = None,
     ):
         super().__init__(parent)
+        self.api = api
+        #: Runs the graph's checks and saves off the UI thread; None: the editor's own.
+        self.background = background
         self.setWindowTitle(f"{category} publish")
         self.resize(1080, 680)
         self.category = category
@@ -753,6 +777,7 @@ class CategoryPublishDialog(QDialog):
         strip.addSpacing(8)
         strip.addWidget(self.preview, 1)
         outer.addLayout(strip)
+        outer.addWidget(self._advanced_line())
 
         self.validations = _PluginList(
             "validator", list(definition.get("validations") or []), catalog
@@ -787,6 +812,9 @@ class CategoryPublishDialog(QDialog):
         buttons.rejected.connect(self.reject)
         footer = QHBoxLayout()
         footer.addWidget(self.everything)
+        self.advanced_button = self._door("Advanced publish…", self.open_advanced)
+        footer.addSpacing(8)
+        footer.addWidget(self.advanced_button)
         footer.addStretch(1)
         footer.addWidget(buttons)
         outer.addLayout(footer)
@@ -799,6 +827,7 @@ class CategoryPublishDialog(QDialog):
         self._show(None)
         (self.validations if self.validations.count() else self.extracts).setCurrentRow(0)
         self._everything_toggled(self.everything.isChecked())
+        self._show_advanced()
         self.search.setFocus()
 
     # -- the three columns -------------------------------------------------------------------
@@ -855,18 +884,25 @@ class CategoryPublishDialog(QDialog):
 
     def accept(self) -> None:
         """OK, unless a listed plugin has a value it does not take: say which instead."""
-        if not self.everything.isChecked():
-            lists = self._lists()
-            names = {
-                f"{kind}/{name}" for kind, key in LISTS.items() for name in lists.get(key) or []
-            }
-            problems = self.form.problems(names)
-            if problems:
-                self.form.show_problems()
-                self.problem.setText("Not saved yet. " + " ".join(problems))
-                self.problem.show()
-                return
+        problems = self._refused_values()
+        if problems:
+            self._show_problem("Not saved yet. " + problems)
+            return
         super().accept()
+
+    def _refused_values(self) -> str:
+        """What is wrong with the listed plugins' values, marked in the form; "" for none."""
+        if self.everything.isChecked():
+            return ""
+        names = {f"{kind}/{n}" for kind, key in LISTS.items() for n in self._lists()[key]}
+        problems = self.form.problems(names)
+        if problems:
+            self.form.show_problems()
+        return " ".join(problems)
+
+    def _show_problem(self, text: str) -> None:
+        self.problem.setText(text)
+        self.problem.setVisible(bool(text))
 
     def _list_of(self, kind: str) -> _PluginList:
         return self.validations if kind == "validator" else self.extracts
@@ -955,6 +991,219 @@ class CategoryPublishDialog(QDialog):
             if settings:
                 out["settings"] = settings
         return out
+
+    # -- the lists as a graph (TM5-199) ------------------------------------------------------
+
+    @staticmethod
+    def _door(text: str, act) -> QPushButton:
+        button = QPushButton(text)
+        button.setAutoDefault(False)  # Enter in a field is OK's
+        button.clicked.connect(lambda: act())
+        return button
+
+    def _advanced_line(self) -> QWidget:
+        self.advanced_line = set_role(QFrame(), "notice")
+        self.advanced_text = QLabel("")
+        self.advanced_text.setTextFormat(Qt.TextFormat.RichText)
+        self.advanced_text.setWordWrap(True)
+        self.open_graph_button = self._door("Open graph", self.open_advanced)
+        self.use_lists_button = self._door("Use these lists again", self.use_lists_again)
+        row = QHBoxLayout(self.advanced_line)
+        row.setContentsMargins(10, 6, 6, 6)
+        row.addWidget(self.advanced_text, 1)
+        row.addWidget(self.open_graph_button)
+        row.addWidget(self.use_lists_button)
+        return self.advanced_line
+
+    def _project_id(self) -> str | None:
+        """The open project's record; None without a project."""
+        if self.api is None or not self.api.is_open:
+            return None
+        return ((self.api.project or {}).get("projects") or [{}])[0].get("id")
+
+    def _show_advanced(self) -> None:
+        """What the person may do here, and the line above the lists."""
+        self.advanced_button.setVisible(self.api is not None)
+        self.advanced_button.setEnabled(False)
+        self.advanced_line.hide()
+        self._in_use = ""  # the workflow the category publishes with in this project
+        self._use_lists_as: str | None = None  # what to select to publish with the lists
+        if self._project_id() is None:
+            self.advanced_button.setToolTip(
+                "Open a project first: an advanced publish belongs to a project."
+            )
+            return
+        try:
+            settings, metadata = self._missing_rights()
+            self._read_selection(metadata)
+        except (HubError, WorkflowError) as error:
+            self._show_problem(
+                f"Could not read what {self.category} publishes with in this project: {error}"
+            )
+            return
+        self.advanced_button.setEnabled(not settings)
+        self.open_graph_button.setEnabled(not settings)
+        self.advanced_button.setToolTip(settings or "Edit this category's publish as a graph")
+        self.open_graph_button.setToolTip(settings)
+
+    def _missing_rights(self) -> tuple[str, str]:
+        """Why the person may not save an advanced publish, and why they may not choose
+        what a category publishes with, each with who may; "" for what they may do."""
+        checks = [
+            {"action": action, "target_id": self._project_id()}
+            for action in ("manage_settings", "annotate.metadata")
+        ]
+        settings, metadata = self.api.call("access.can", checks=checks)["results"]
+        return (
+            ""
+            if settings["allowed"]
+            else "Saving an advanced publish needs the right to change the project's settings. "
+            + settings["reason"],
+            ""
+            if metadata["allowed"]
+            else f"Choosing what {self.category} publishes with needs the right to change the "
+            f"project's metadata. {metadata['reason']}",
+        )
+
+    def _read_selection(self, may_not_choose: str) -> None:
+        """Read what the category publishes with by the project's own metadata, and say it."""
+        values = self.api.call("metadata.get", record_id=self._project_id())["values"]
+        name, _reason = select_name(values, self.category)
+        found = self.api.call("workflows.list")
+        shared = not found["default_builtin"]
+        if name == DEFAULT_NAME and not shared:
+            return  # its lists
+        self._in_use = name
+        exists = name in [w["name"] for w in found["workflows"]]
+        text = (
+            f"In this project, {html.escape(self.category)} publishes with the advanced "
+            f"publish <i>{html.escape(name)}</i>"
+        )
+        if not exists:
+            text += ", but its file is missing, so it cannot be published until this is changed"
+        elif name == DEFAULT_NAME:
+            text += ", as every category without a choice of its own does"
+        self.advanced_text.setText(text + ".")
+        self.open_graph_button.setVisible(exists)
+        # Without a choice of its own the category would follow the one for every category.
+        held = values.get(WORKFLOW_KEY)
+        everyone = held.get("*") if isinstance(held, Mapping) else held
+        self._use_lists_as = DEFAULT_NAME if everyone else None
+        why_not = may_not_choose
+        if shared:
+            why_not = (
+                f"This project has an advanced publish called {DEFAULT_NAME}. Every category "
+                "without a choice of its own uses it instead of its lists."
+            )
+        self.use_lists_button.setEnabled(not why_not)
+        self.use_lists_button.setToolTip(why_not or f"Publish {self.category} with the lists below")
+        self.advanced_line.show()
+
+    def open_advanced(self, exec_dialog: bool = True) -> GraphEditor | None:
+        """Open the graph the category publishes with in this project, else its lists as they
+        stand here as a new one. None, with the reason, when it cannot be saved or opened.
+        Without ``exec_dialog`` the editor is returned and not shown."""
+        if self._project_id() is None:
+            return None
+        self._show_problem("")
+        problems = self._refused_values()
+        if problems:
+            self._show_problem("The graph was not opened. " + problems)
+            return None
+        try:
+            settings, metadata = self._missing_rights()
+            found = None
+            if not settings:
+                found = self.api.call(
+                    "workflows.from_category", category=self.category, definition=self.value()
+                )
+            # Said before a graph is built that could not be saved and used. One already in
+            # use needs no choosing.
+            missing = settings or ("" if found["existing"] else metadata)
+            if missing:
+                self._show_problem(missing)
+                return None
+            catalog = self.api.call("plugins.catalog", actions=True)
+        except HubError as error:
+            self._show_problem(f"The graph was not opened: {error.message}")
+            return None
+        if found["existing"] == DEFAULT_NAME and not confirm(
+            self,
+            f"{DEFAULT_NAME} is shared",
+            f"{self.category} has no advanced publish of its own here. It uses the project's "
+            f"{DEFAULT_NAME}, which every category without a choice of its own shares: what "
+            "you save there changes them all.",
+            action="Open graph",
+        ):
+            return None
+        return self._open_editor(found, catalog, exec_dialog)
+
+    def _open_editor(
+        self, found: Mapping[str, Any], catalog: Mapping[str, Any], exec_dialog: bool
+    ) -> GraphEditor | None:
+        """Open ``workflows.from_category``'s answer."""
+        from tik_manager5_hub.views.graph_editor import GraphEditor
+
+        editor = GraphEditor(self.api, catalog, parent=self, background=self.background)
+        editor.saved.connect(lambda name: self._saved(name, editor))
+        if not found["existing"]:
+            editor.open_document(found["workflow"], name=found["name"])
+        elif not editor.open_workflow(found["existing"]):  # it said why
+            editor.done(QDialog.DialogCode.Rejected)
+            editor.deleteLater()
+            return None
+        if exec_dialog:
+            editor.exec()
+            editor.deleteLater()
+        return editor
+
+    def _saved(self, name: str, editor: GraphEditor) -> None:
+        """The graph was saved as ``name``: make the category publish with it, unless it
+        does already."""
+        from tik_manager5_hub.views import graph_editor
+
+        self._show_advanced()
+        if self._in_use == name:
+            return
+        try:
+            self._select(name)
+        except HubError as error:
+            graph_editor.tell(
+                editor,
+                f"{self.category} does not publish with it yet",
+                f"{name} was saved, but it could not be chosen for {self.category}: "
+                f"{error.message}\n\nSomeone who may change the project's metadata can choose "
+                "it in Settings > Publish Workflows, with Used by….",
+            )
+
+    def _select(self, name: str | None) -> None:
+        """Choose what the category publishes with in the whole project. The other
+        categories keep theirs."""
+        self.api.call(
+            "workflows.select",
+            record_id=self._project_id(),
+            name=name,
+            categories=[self.category],
+        )
+        self._show_advanced()
+
+    def use_lists_again(self) -> None:
+        """Ask, then publish the category with its lists. The workflow's file is kept."""
+        if not self.use_lists_button.isEnabled() or not self._in_use:
+            return
+        text = f"In this project, {self.category} publishes with its lists again."
+        if not self.open_graph_button.isHidden():  # there is a file to keep
+            text += (
+                f" The advanced publish {self._in_use} is kept, and can be chosen again in "
+                "Settings > Publish Workflows."
+            )
+        confirm(
+            self,
+            "Use these lists again?",
+            text,
+            action="Use the lists",
+            apply=lambda _form: self._select(self._use_lists_as),
+        )
 
 
 #: The parts the publish graph's editor shares (``graph_editor``).
