@@ -39,10 +39,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from tik_manager5.workflows.model import valid_name
 from tik_manager5_hub.api import HubApi, HubError
 from tik_manager5_hub.dccs import display_name
 from tik_manager5_hub.graph import Graph
+from tik_manager5_hub.graph.names import NAME_RULE, name_problem
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.category_publish import (
     KIND_ROLE,
@@ -94,15 +94,8 @@ def ask_name(parent: QWidget | None, taken: str) -> str:
         action="Save",
     )
     field = dialog.add_text("name", "Name", taken)
-    dialog.add_hint("rule", "Lowercase letters, digits, - and _, up to 64 of them.")
-
-    def problem(form: FormDialog) -> str:
-        name = form.value("name").strip()
-        if name == taken:
-            return "This name is taken."
-        return "" if valid_name(name) else "This cannot be the name of a file."
-
-    dialog.validate = problem
+    dialog.add_hint("rule", NAME_RULE)
+    dialog.validate = lambda form: name_problem(form.value("name").strip(), [taken])
     field.selectAll()
     if dialog.exec() != QDialog.DialogCode.Accepted:
         return ""

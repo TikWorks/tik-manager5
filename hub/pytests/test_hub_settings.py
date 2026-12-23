@@ -76,6 +76,22 @@ def test_a_project_value_is_set_here_and_reset_inherits(qtbot, opened):
     assert _item(opened, "preview", "codec")["source"] == "default"
 
 
+def test_the_page_is_in_the_project_group(qtbot, opened):
+    assert _nav(_dialog(qtbot, opened))["Project  ·  Demo Show"] == [
+        "Preview",
+        "Scene Checks",
+        "Publishing",
+        "Categories",
+        "Publish Workflows",
+        "Metadata",
+        "Plugin Settings",
+        "Launch Profiles",
+        "Localization Policy",
+        "Production Tracker",
+        "Access",
+    ]
+
+
 def test_preview_keys_say_which_dcc_uses_them(qtbot, opened, monkeypatch):
     page = _dialog(qtbot, opened, "project/preview").pages["project/preview"]
     labels = {

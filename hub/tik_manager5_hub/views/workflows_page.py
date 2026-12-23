@@ -1,0 +1,741 @@
+"""Settings > Project > Publish Workflows (TM5-199): the project's advanced publishes.
+
+The page lists the workflow files with the places that use each and what reading the file
+found. It opens a workflow in the graph editor, makes a new one (empty, or from a category's
+lists), copies one, says who uses one, and deletes one (the file moves to ``_deleted``).
+Everything here is written at once, not by the window's Apply: the files and the choices of
+who uses them are not settings.
+
+The graph editor is imported when a graph is opened, never with this page.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor, QPalette
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QCheckBox,
+    QDialog,
+    QFrame,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QPushButton,
+    QStyledItemDelegate,
+    QTableWidget,
+    QTableWidgetItem,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from tik_manager5.core.settings import category_names
+from tik_manager5.workflows.model import DEFAULT_NAME
+from tik_manager5_hub import theme
+from tik_manager5_hub.api import HubApi, HubError
+from tik_manager5_hub.graph.names import NAME_RULE, name_problem
+from tik_manager5_hub.theme import set_role
+from tik_manager5_hub.views.dialogs import FormDialog, confirm
+from tik_manager5_hub.views.node_icons import node_icon
+from tik_manager5_hub.views.picker_dialog import tree_rows
+from tik_manager5_hub.views.settings_dialog import _Page, managed_by
+
+if TYPE_CHECKING:
+    from tik_manager5_hub.views.graph_editor import GraphEditor
+
+__all__ = ["WorkflowsPage"]
+
+HELP = (
+    "An advanced publish is a publish built as a graph. A category uses one when it is "
+    "chosen here or in the category's window."
+)
+#: What the places of ``default`` say after those that name it.
+EVERYWHERE_ELSE = "every category without a choice of its own"
+ID_ROLE = Qt.ItemDataRole.UserRole
+
+
+# -- saying who uses a workflow ------------------------------------------------------------
+
+
+def _count(number: int, what: str) -> str:
+    return f"{number} {what}{'s' * (number != 1)}"
+
+
+def _and(words: Sequence[str]) -> str:
+    return " and ".join(x for x in (", ".join(words[:-1]), words[-1]) if x)
+
+
+def _capital(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
+def _where(user: Mapping[str, Any]) -> str:
+    return f"in {user['path'] or 'the whole project'}"
+
+
+def _places(users: Iterable[Mapping[str, Any]], split: Iterable[str]) -> list[str]:
+    """One phrase for each place: "Model and Rig in Assets/Hero". ``split`` are the places
+    that also name categories: there, "*" is every *other* category."""
+    split = set(split)
+    grouped: dict[str, list[Mapping[str, Any]]] = {}
+    for user in users:
+        grouped.setdefault(user["record_id"], []).append(user)
+    out = []
+    for record_id, here in grouped.items():
+        names = [u["category"] for u in here if u["category"] != "*"]
+        if len(names) < len(here):
+            names.append("every other category" if record_id in split else "every category")
+        out.append(f"{_and(names)} {_where(here[0])}")
+    return out
+
+
+def _split(users: Iterable[Mapping[str, Any]]) -> set[str]:
+    return {u["record_id"] for u in users if u["category"] != "*"}
+
+
+def _hidden(number: int) -> str:
+    return f"{_count(number, 'selection')} you may not see" if number else ""
+
+
+def _problem_lines(problems: Iterable[Mapping[str, Any]]) -> str:
+    return "\n".join(
+        f"{p['step']}: {p['message']}" if p.get("step") else p["message"] for p in problems
+    )
+
+
+class _KeepColour(QStyledItemDelegate):
+    """A cell with a colour of its own keeps it in the picked row."""
+
+    def initStyleOption(self, option, index) -> None:  # noqa: N802 (Qt)
+        super().initStyleOption(option, index)
+        ink = index.data(Qt.ItemDataRole.ForegroundRole)
+        if ink is not None:
+            option.palette.setBrush(QPalette.ColorRole.HighlightedText, ink)
+
+
+# -- the page ------------------------------------------------------------------------------
+
+
+class WorkflowsPage(_Page):
+    """The project's workflows. ``dialog`` is the settings window."""
+
+    def __init__(self, dialog):
+        super().__init__("Publish Workflows", HELP)
+        self.dialog = dialog
+        self.api: HubApi = dialog.api
+        self.can_edit = (dialog.resolved.get("can_write") or {}).get("project", True)
+        self._rows: list[dict[str, Any]] = []
+        #: What reading each file found, for those with problems.
+        self._problems: dict[str, str] = {}
+        self._catalog: dict[str, Any] | None = None
+
+        self.managed = QLabel("" if self.can_edit else managed_by(dialog.resolved, "project"))
+        set_role(self.managed, "mono")
+        self.managed.setVisible(not self.can_edit)
+        self.add(self.managed)
+
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(["Name", "Steps", "Used by", "Check"])
+        for column in range(4):
+            self.table.horizontalHeaderItem(column).setTextAlignment(
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+            )
+        self.table.verticalHeader().hide()
+        self.table.setShowGrid(False)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        header = self.table.horizontalHeader()
+        header.setHighlightSections(False)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.table.setMinimumHeight(220)
+        self.table.setStyleSheet("QTableView::item { padding: 0 5px; }")  # under the headers
+        self.table.setItemDelegate(_KeepColour(self.table))
+        self.table.itemSelectionChanged.connect(self._picked)
+        self.table.cellDoubleClicked.connect(lambda _row, _column: self._run(self.open_graph))
+        self.add(self.table, 1)
+
+        self.empty = QLabel("This project has no advanced publish yet. New… makes one.")
+        self.detail = QLabel()
+        self.problem = QLabel()
+        for label in (self.empty, self.detail, self.problem):
+            label.setTextFormat(Qt.TextFormat.PlainText)  # names and problems are not HTML
+            label.setWordWrap(True)
+            set_role(label, "danger" if label is self.problem else "muted")
+            label.hide()
+            self.add(label)
+
+        def button(text: str, tip: str, act, *, of_row: bool = True) -> QPushButton:
+            made = QPushButton(text)
+            made.setToolTip(tip if self.can_edit else self.managed.text())
+            made.clicked.connect(lambda: self._run(act) if of_row else act())
+            row.addWidget(made)
+            return made
+
+        holder = QWidget()
+        row = QHBoxLayout(holder)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.open_button = button("Open graph", "Edit the picked one as a graph", self.open_graph)
+        set_role(self.open_button, "primary")
+        self.new_button = button(
+            "New…", "Start from nothing or from a category's lists", self.new, of_row=False
+        )
+        self.duplicate_button = button(
+            "Duplicate", "Save a copy under another name", self.duplicate
+        )
+        self.used_button = button(
+            "Used by…", "The places and categories that publish with it", self.used_by
+        )
+        row.addStretch(1)
+        self.delete_button = button(
+            "Delete", "Move it to the project's _deleted folder", self.delete
+        )
+        self.add(holder)
+        self._picked()
+        self.fill_later = self.refresh
+
+    # -- reading ---------------------------------------------------------------------------
+
+    def refresh(self, name: str = "") -> None:
+        """Read the workflows again. ``name`` is the one to pick; else the one picked stays."""
+        self.fill_later = None
+        keep = name or self.current()
+        self.show_problem("")
+        try:
+            self._rows, self._problems = self._read()
+        except HubError as error:
+            self._rows, self._problems = [], {}
+            self.show_problem(f"Could not read the project's workflows: {error.message}")
+        self._show_rows()
+        self.empty.setVisible(not self._rows and self.problem.isHidden())
+        names = [row["name"] for row in self._rows]
+        if names:
+            self.table.selectRow(names.index(keep) if keep in names else 0)
+        self._picked()
+
+    def _read(self) -> tuple[list[dict[str, Any]], dict[str, str]]:
+        found = self.api.call("workflows.list")["workflows"]
+        if not found:
+            return [], {}
+        everyone = self.api.call("workflows.users")
+        users, split = everyone["users"], _split(everyone["users"])
+        rows, problems = [], {}
+        for flow in found:
+            name = flow["name"]
+            # The count over all workflows does not say whose they are.
+            hidden = everyone["hidden"] and self.api.call("workflows.users", name=name)["hidden"]
+            places = _places([u for u in users if u["name"] == name], split)
+            if name == DEFAULT_NAME:
+                places.append(EVERYWHERE_ELSE)
+            used = " and ".join(x for x in ("; ".join(places), _hidden(hidden)) if x)
+            check = "OK"
+            if flow["errors"] or flow["warnings"]:
+                check = (
+                    _count(flow["errors"], "error")
+                    if flow["errors"]
+                    else _count(flow["warnings"], "warning")
+                )
+                problems[name] = self._why(name)
+            rows.append(
+                {
+                    "name": name,
+                    "steps": flow["steps"],
+                    "used_by": _capital(used) or "Nobody yet",
+                    "check": check,
+                }
+            )
+        return rows, problems
+
+    def _why(self, name: str) -> str:
+        """The problems reading a file found, a line each."""
+        try:
+            return _problem_lines(self.api.call("workflows.get", name=name)["problems"])
+        except HubError as error:  # a file whose name cannot be a workflow's
+            return error.message
+
+    def _show_rows(self) -> None:
+        palette = theme.current()
+        self.table.setRowCount(0)
+        for at, row in enumerate(self._rows):
+            self.table.insertRow(at)
+            name, steps, used, check = (str(value) for value in row.values())
+            colour = {"OK": "live"}.get(check, "danger" if "error" in check else "warning")
+            for column, (text, tip, ink) in enumerate(
+                (
+                    (name, name, ""),
+                    (steps, "", ""),
+                    (used, used, "muted" if used == "Nobody yet" else ""),
+                    (check, self._problems.get(name, ""), colour),
+                )
+            ):
+                item = QTableWidgetItem(text)
+                item.setToolTip(tip)
+                if ink:
+                    item.setForeground(QColor(palette[ink]))
+                self.table.setItem(at, column, item)
+
+    def rows(self) -> list[dict[str, Any]]:
+        """What the table shows: name, steps, used_by and check of each workflow."""
+        return [dict(row) for row in self._rows]
+
+    def current(self) -> str:
+        """The picked workflow's name, "" for none."""
+        items = self.table.selectedItems()
+        return items[0].text() if items else ""
+
+    def _picked(self) -> None:
+        name = self.current()
+        for button in (
+            self.open_button,
+            self.duplicate_button,
+            self.used_button,
+            self.delete_button,
+        ):
+            button.setEnabled(self.can_edit and bool(name))
+        self.new_button.setEnabled(self.can_edit)
+        why = self._problems.get(name, "")
+        self.detail.setText(f"{name}:\n{why}" if why else "")
+        self.detail.setVisible(bool(why))
+
+    def _run(self, act) -> None:
+        if self.current():
+            act(self.current())
+
+    def show_problem(self, text: str) -> None:
+        self.problem.setText(text)
+        self.problem.setVisible(bool(text))
+
+    # -- the graph -------------------------------------------------------------------------
+
+    def _editor(self) -> GraphEditor | None:
+        """A new editor window; None, with the reason, when the plugins cannot be listed."""
+        from tik_manager5_hub.views.graph_editor import GraphEditor
+
+        self.show_problem("")
+        try:
+            if self._catalog is None:
+                self._catalog = self.api.call("plugins.catalog", actions=True)
+        except HubError as error:
+            self.show_problem(f"Could not list the publish plugins: {error.message}")
+            return None
+        editor = GraphEditor(
+            self.api, self._catalog, parent=self.dialog, background=self.dialog.background
+        )
+        editor.saved.connect(self.refresh)
+        return editor
+
+    def open_graph(self, name: str, exec_dialog: bool = True) -> GraphEditor | None:
+        """Edit a workflow. None when it cannot be opened: the editor says why. Without
+        ``exec_dialog`` the window is returned and not shown."""
+        editor = self._editor() if self.can_edit else None
+        if editor is None:
+            return None
+        if not editor.open_workflow(name):
+            editor.done(QDialog.DialogCode.Rejected)
+            editor.deleteLater()
+            return None
+        return self._show(editor, exec_dialog)
+
+    @staticmethod
+    def _show(window: QDialog, exec_dialog: bool) -> Any:
+        """Show a window until it is closed, so the project cannot change under it."""
+        if exec_dialog:
+            window.exec()
+            window.deleteLater()
+        return window
+
+    def new(self, category: str | None = None, exec_dialog: bool = True) -> GraphEditor | None:
+        """Ask for a name and what to start from (``category`` picks that one's lists), and
+        open the editor on it. Nothing is written until it is saved there."""
+        if not self.can_edit:
+            return None
+        names = self.categories()
+        form = FormDialog(
+            self,
+            "New advanced publish",
+            "It opens as a graph. Nothing is written until you save it there.",
+            action="Open graph",
+        )
+        field = form.add_text("name", "Name")
+        form.add_hint("rule", NAME_RULE)
+        starts = [("Empty", "empty")] + [("From the category", "category")] * bool(names)
+        start = form.add_choice(
+            "start", "Start", starts, "category" if category is not None else "empty"
+        )
+        picker = form.add_choice("category", "Category", [(c, c) for c in names], category)
+
+        def problem(_form: FormDialog) -> str:
+            from_category = start.currentData() == "category"
+            picker.setEnabled(from_category)
+            field.setPlaceholderText(
+                "Leave empty to name it after the category" if from_category else ""
+            )
+            if from_category and not field.text().strip():
+                return ""
+            return self._name_problem(field.text())
+
+        def document(_form: FormDialog) -> dict[str, Any]:
+            name = field.text().strip()
+            if start.currentData() == "empty":
+                return {"name": name, "version": 1, "steps": []}
+            found = self.api.call("workflows.from_category", category=picker.currentData())
+            return {**found["workflow"], "name": name or found["name"]}
+
+        form.validate, form.apply = problem, document
+        accepted = form.exec() == QDialog.DialogCode.Accepted
+        form.deleteLater()
+        editor = self._editor() if accepted else None
+        if editor is None:
+            return None
+        editor.open_document(form.result_value, name=form.result_value["name"])
+        return self._show(editor, exec_dialog)
+
+    def categories(self) -> list[str]:
+        """The project's categories, without the archived ones."""
+        items = self.dialog.resolved.get("items", [])
+        return category_names({i["key"]: i["value"] for i in items if i["section"] == "categories"})
+
+    def _name_problem(self, text: str) -> str:
+        return name_problem(text.strip(), [row["name"] for row in self._rows])
+
+    # -- copying and deleting --------------------------------------------------------------
+
+    def duplicate(self, name: str) -> bool:
+        """Save a copy under a name the person gives. Nobody uses the copy yet."""
+        if not self.can_edit:
+            return False
+        self.show_problem("")
+        try:
+            found = self.api.call("workflows.get", name=name)
+        except HubError as error:
+            self.show_problem(f"{name} cannot be copied: {error.message}")
+            return False
+        if found["hash"] is None:  # a copy would drop the steps that could not be read
+            errors = [p for p in found["problems"] if p["severity"] == "error"]
+            self.show_problem(
+                f"{name} cannot be copied. Its file has errors:\n{_problem_lines(errors)}"
+            )
+            return False
+        taken = {row["name"] for row in self._rows}
+        numbers = range(2, len(taken) + 3)
+        free = next(n for n in (f"{name[:60]}_{i}" for i in numbers) if n not in taken)
+        form = FormDialog(
+            self,
+            f"Duplicate {name}",
+            "The copy is saved under a new name. Nobody uses it until it is chosen.",
+            action="Duplicate",
+        )
+        field = form.add_text("name", "Name", free)
+        form.add_hint("rule", NAME_RULE)
+        field.selectAll()
+        form.validate = lambda _form: self._name_problem(field.text())
+        form.apply = lambda _form: self.api.call(
+            "workflows.save",
+            workflow={**found["workflow"], "name": field.text().strip(), "version": 1},
+            layout=found["layout"],
+        )
+        accepted = form.exec() == QDialog.DialogCode.Accepted
+        form.deleteLater()
+        if accepted:
+            self.refresh(form.result_value["name"])
+        return accepted
+
+    def delete(self, name: str) -> bool:
+        """Ask, then move the file to the ``_deleted`` folder. The places that chose it are
+        named first, and their choice is removed with it: a publish does not run while it
+        names a file that is gone."""
+        if not self.can_edit:
+            return False
+        self.show_problem("")
+        try:
+            everyone = self.api.call("workflows.users")["users"]
+            found = self.api.call("workflows.users", name=name)
+        except HubError as error:
+            self.show_problem(error.message)
+            return False
+        users, hidden = found["users"], found["hidden"]
+        default = name == DEFAULT_NAME
+        kept = "The file is kept in the project's _deleted folder."
+        if default:
+            question = f"{_capital(EVERYWHERE_ELSE)} goes back to its own lists. {kept}"
+        elif users:
+            question = (
+                "It is still used. The places below go back to their category's lists, or to "
+                f"what is chosen for the place above them. {kept}"
+            )
+        elif hidden:
+            question = f"It is still used. {kept}"
+        else:
+            question = f"Nobody uses it. {kept}"
+        lines = [_capital(place) for place in _places(users, _split(everyone))]
+        if hidden and not default:
+            lines.append(
+                f"{_hidden(hidden)}: publishes there stop until someone who sees the place "
+                "chooses again."
+            )
+
+        def apply(_form: FormDialog) -> None:
+            if not default:
+                self._forget(users)
+            self.api.call("workflows.delete", name=name, force=bool(users or hidden))
+
+        if not confirm(
+            self,
+            f"Delete {name}?",
+            question,
+            "\n".join(lines),
+            action="Delete",
+            danger=True,
+            apply=apply,
+        ):
+            self.refresh()  # it may have failed half way
+            return False
+        self.refresh()
+        return True
+
+    def _forget(self, users: Sequence[Mapping[str, Any]]) -> None:
+        """Remove these choices, before their workflow is deleted. Nothing is removed when
+        one of them may not be, or the workflow may not be deleted."""
+        if not users:
+            return
+        checks = [{"action": "annotate.metadata", "target_id": i} for i in _records(users)]
+        project = ((self.api.project or {}).get("projects") or [{}])[0]
+        checks.append({"action": "manage_settings", "target_id": project.get("id")})
+        for answer in self.api.call("access.can", checks=checks)["results"]:
+            if not answer["allowed"]:
+                raise HubError(f"Not deleted, and nothing was changed. {answer['reason']}")
+        for user in users:
+            self.api.call(
+                "workflows.select",
+                record_id=user["record_id"],
+                name=None,
+                categories=[user["category"]],
+            )
+
+    # -- who uses it -----------------------------------------------------------------------
+
+    def used_by(self, name: str, exec_dialog: bool = True) -> UsedByDialog | None:
+        """Show the places that use a workflow, to add and remove some."""
+        if not self.can_edit:
+            return None
+        self.show_problem("")
+        try:
+            window = UsedByDialog(self.api, name, self.categories(), parent=self.dialog)
+        except HubError as error:
+            self.show_problem(error.message)
+            return None
+        window.changed.connect(self.refresh)
+        return self._show(window, exec_dialog)
+
+
+def _records(users: Iterable[Mapping[str, Any]]) -> list[str]:
+    return list(dict.fromkeys(u["record_id"] for u in users))
+
+
+def _framed(*widgets: QWidget) -> QFrame:
+    card = set_role(QFrame(), "card")
+    layout = QVBoxLayout(card)
+    layout.setContentsMargins(8, 8, 8, 8)
+    for widget in widgets:
+        layout.addWidget(widget)
+    return card
+
+
+class UsedByDialog(QDialog):
+    """The places that publish with the workflow ``name``. Each change is written at once.
+    Raises :class:`HubError` when the project cannot be read."""
+
+    changed = Signal()
+
+    def __init__(self, api: HubApi, name: str, categories: Sequence[str], *, parent=None):
+        super().__init__(parent)
+        self.api, self.name = api, name
+        self.setWindowTitle(f"Used by - {name}")
+        self.resize(720, 640)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(22, 20, 22, 18)
+        outer.setSpacing(8)
+
+        def label(text: str, role: str) -> QLabel:
+            made = QLabel(text)
+            made.setTextFormat(Qt.TextFormat.PlainText)
+            made.setWordWrap(True)
+            return set_role(made, role)
+
+        outer.addWidget(label(f"Used by: {name}", "title"))
+        outer.addWidget(
+            label("These places publish with it instead of their category's lists.", "muted")
+        )
+        self.listing = QListWidget()
+        set_role(self.listing, "plugin-list")
+        self.listing.setMaximumHeight(150)
+        self.listing.itemSelectionChanged.connect(self._show_buttons)
+        outer.addWidget(self.listing)
+        self.nobody = label("Nobody uses it yet.", "muted")
+        outer.addWidget(self.nobody)
+        self.hidden = label("", "muted")
+        outer.addWidget(self.hidden)
+        self.remove_button = QPushButton("Remove")
+        self.remove_button.setToolTip("This place no longer chooses it")
+        self.remove_button.clicked.connect(self.remove)
+        outer.addWidget(self.remove_button, 0, Qt.AlignmentFlag.AlignLeft)
+
+        outer.addSpacing(10)
+        outer.addWidget(label("Use it in another place", "title"))
+        columns = QHBoxLayout()
+        columns.setSpacing(14)
+        where, what = QVBoxLayout(), QVBoxLayout()
+        columns.addLayout(where, 3)
+        columns.addLayout(what, 2)
+        where.addWidget(label("Place", "section"))
+        self.tree = QTreeWidget()
+        self.tree.setHeaderHidden(True)
+        self.tree.setToolTip("The whole project, or one subproject or task and all below it")
+        self.tree.itemSelectionChanged.connect(self._show_buttons)
+        where.addWidget(_framed(self.tree), 1)
+        what.addWidget(label("Categories", "section"))
+        self.every = QCheckBox("Every category")
+        self.every.toggled.connect(self._every_toggled)
+        self.boxes = QListWidget()
+        set_role(self.boxes, "people")  # a list of ticks
+        for category in categories:
+            item = QListWidgetItem(category, self.boxes)
+            item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Unchecked)
+        self.boxes.itemChanged.connect(lambda _item: self._show_buttons())
+        what.addWidget(_framed(self.every, self.boxes), 1)
+        outer.addLayout(columns, 1)
+
+        self.problem = label("", "danger")
+        self.problem.hide()
+        outer.addWidget(self.problem)
+        footer = QHBoxLayout()
+        self.add_button = set_role(QPushButton("Use it here"), "primary")
+        self.add_button.setAutoDefault(False)
+        self.add_button.clicked.connect(self.add)
+        footer.addWidget(self.add_button)
+        footer.addStretch(1)
+        close = QPushButton("Close")
+        close.setDefault(True)
+        close.clicked.connect(self.accept)
+        footer.addWidget(close)
+        outer.addLayout(footer)
+
+        self._items: dict[str, QTreeWidgetItem] = {}
+        self._show_tree()
+        self._read()
+
+    # -- showing ---------------------------------------------------------------------------
+
+    def _show_tree(self) -> None:
+        nodes = tree_rows(self.api.call("project.tree")["nodes"], ("project", "subproject", "task"))
+
+        def add(parent: QTreeWidget | QTreeWidgetItem, parent_id: str | None) -> None:
+            for node in nodes.get(parent_id, ()):
+                whole = node["kind"] == "project"
+                item = QTreeWidgetItem(parent, ["The whole project" if whole else node["label"]])
+                item.setData(0, ID_ROLE, node["id"])
+                icon = node_icon(node, self.devicePixelRatioF())
+                if icon is not None:
+                    item.setIcon(0, icon)
+                self._items[node["id"]] = item
+                add(item, node["id"])
+
+        add(self.tree, None)
+        self.tree.expandToDepth(1)
+        self.tree.setCurrentItem(self.tree.topLevelItem(0))
+
+    def _read(self) -> None:
+        self._everyone = self.api.call("workflows.users")["users"]
+        found = self.api.call("workflows.users", name=self.name)
+        split = _split(self._everyone)
+        self.listing.clear()
+        for user in found["users"]:
+            item = QListWidgetItem(_capital(_places([user], split)[0]), self.listing)
+            item.setData(ID_ROLE, user)
+        self.listing.setCurrentRow(0)
+        self.listing.setVisible(bool(found["users"]))
+        self.nobody.setVisible(not found["users"] and not found["hidden"])
+        self.hidden.setText(f"{_hidden(found['hidden'])}.")
+        self.hidden.setVisible(bool(found["hidden"]))
+        self._show_buttons()
+
+    def _show_buttons(self) -> None:
+        self.remove_button.setVisible(self.listing.count() > 0)
+        self.remove_button.setEnabled(bool(self.listing.selectedItems()))
+        ready = bool(self.tree.selectedItems()) and (self.every.isChecked() or self.ticked())
+        self.add_button.setEnabled(bool(ready))
+        self.add_button.setToolTip("" if ready else "Pick a place and tick its categories.")
+
+    def _every_toggled(self, on: bool) -> None:
+        self.boxes.setEnabled(not on)
+        self._show_buttons()
+
+    # -- choosing --------------------------------------------------------------------------
+
+    def pick_place(self, record_id: str) -> None:
+        self.tree.setCurrentItem(self._items[record_id])
+
+    def tick(self, *categories: str) -> None:
+        for item in self._boxes():
+            on = item.text() in categories
+            item.setCheckState(Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
+
+    def ticked(self) -> list[str]:
+        return [i.text() for i in self._boxes() if i.checkState() == Qt.CheckState.Checked]
+
+    def _boxes(self) -> list[QListWidgetItem]:
+        return [self.boxes.item(i) for i in range(self.boxes.count())]
+
+    def add(self) -> bool:
+        """Make the picked place publish with this workflow, in the ticked categories."""
+        record_id = self.tree.currentItem().data(0, ID_ROLE)
+        categories = None if self.every.isChecked() else self.ticked()
+        chosen = {c.casefold() for c in categories or ()}
+        replaced = [
+            f"{_places([user], _split(self._everyone))[0]}: {user['name']}"
+            for user in self._everyone
+            if user["record_id"] == record_id
+            and user["name"] != self.name
+            and (categories is None or user["category"].casefold() in chosen)
+        ]
+        if replaced and not confirm(
+            self,
+            "Replace what is chosen?",
+            f"This place already chooses another advanced publish. {self.name} replaces it:",
+            "\n".join(_capital(line) for line in replaced),
+            action="Replace",
+        ):
+            return False
+        return self._select(record_id, self.name, categories)
+
+    def remove(self) -> bool:
+        """Remove the picked choice. What the place inherits then counts again."""
+        items = self.listing.selectedItems()
+        if not items:
+            return False
+        user = items[0].data(ID_ROLE)
+        return self._select(user["record_id"], None, [user["category"]])
+
+    def _select(self, record_id: str, name: str | None, categories: list[str] | None) -> bool:
+        problem = ""
+        try:
+            self.api.call("workflows.select", record_id=record_id, name=name, categories=categories)
+            self._read()
+        except HubError as error:
+            problem = error.message
+        self.problem.setText(problem)
+        self.problem.setVisible(bool(problem))
+        if not problem:
+            self.tick()
+            self.every.setChecked(False)
+            self.changed.emit()
+        return not problem

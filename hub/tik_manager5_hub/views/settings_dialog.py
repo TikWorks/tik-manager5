@@ -1,12 +1,13 @@
 """Settings, as in Tik Manager 4: User, Project and Studio pages in one window.
 
 The left side lists the pages: User (General, DCC Applications, Viewers), Project (Preview,
-Scene Checks, Publishing, Categories, Metadata, Plugin Settings, Launch Profiles,
-Production Tracker) for the open project, and Studio (the same, without the tracker) for
-the studio folder. Each value shows where it comes from: set on this page, inherited from
-the studio, or the built-in default. Editing a value sets it on this page; Reset drops this page's
-value so the inherited one applies again. Nothing is written until Apply or OK, and Cancel
-throws the changes away, as in TM4 (decision 0011).
+Scene Checks, Publishing, Categories, Publish Workflows, Metadata, Plugin Settings, Launch
+Profiles, Production Tracker) for the open project, and Studio (the same, without the
+workflows and the tracker) for the studio folder. Each value shows where it comes from: set
+on this page, inherited from the studio, or the built-in default. Editing a value sets it on
+this page; Reset drops this page's value so the inherited one applies again. Nothing is
+written until Apply or OK, and Cancel throws the changes away, as in TM4 (decision 0011).
+Publish Workflows is the exception: it works on files, at once.
 
 The search field over the page list (TM5-178) narrows the list to the pages holding a
 match, each with how many it holds, and narrows those pages to their matching rows. A
@@ -149,6 +150,12 @@ def inherited(item: dict[str, Any], scope: str) -> tuple[Any, str]:
         if later in scopes:
             return scopes[later], later
     return item.get("default"), "default"
+
+
+def managed_by(resolved: dict[str, Any], scope: str) -> str:
+    """Who may change a scope's pages, on those this person may not."""
+    who = ", ".join(((resolved.get("managed_by") or {}).get(scope) or [])[:3])
+    return "Managed by {}: read-only for you.".format(who or "the studio's admins")
 
 
 # Editors -----------------------------------------------------------------------------------
@@ -1488,13 +1495,11 @@ class SettingsDialog(QDialog):
                     "Plugin approval",
                     PluginApprovalPage(self, studio),
                 )
-            managed = (self.resolved.get("managed_by") or {}).get(scope) or []
             if not (self.resolved.get("can_write") or {"project": True, "studio": True}).get(
                 scope, True
             ):
                 # Pages this person may not change are read-only, naming who can (TM5-124).
-                who = ", ".join(managed[:3]) or "the studio's admins"
-                where_text = f"Managed by {who}: read-only for you. {where_text}"
+                where_text = f"{managed_by(self.resolved, scope)} {where_text}"
             for name in (
                 "preview",
                 "checks",
@@ -1517,6 +1522,12 @@ class SettingsDialog(QDialog):
                 if where_text.startswith("Managed by"):
                     page_widget.widget().setEnabled(False)
                 self._add_page(group, f"{scope}/{name}", section["label"], page_widget)
+                if scope == "project" and name == "categories":  # TM5-199
+                    from tik_manager5_hub.views.workflows_page import WorkflowsPage
+
+                    self._add_page(
+                        group, "project/workflows", "Publish Workflows", WorkflowsPage(self)
+                    )
             if scope == "project":
                 self._add_tracker_page(group, where_text)
                 from tik_manager5_hub.views.people_page import AccessPage

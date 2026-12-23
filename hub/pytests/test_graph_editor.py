@@ -599,6 +599,22 @@ def test_the_new_name_is_prefilled_selected_and_must_be_a_file_name(taken, monke
     assert seen == [("hero", "hero", False), ("Hero 3", False), ("", False), ("hero_3", True)]
 
 
+def test_the_new_name_is_none_that_no_workflow_may_have(taken, monkeypatch):
+    seen = {}
+
+    def look(dialog):
+        for text in ("default", "con", "lpt9"):
+            dialog.fields["name"].setText(text)
+            assert not dialog.ok_button.isEnabled()
+            seen[text] = dialog.ok_button.toolTip()
+        return 0
+
+    monkeypatch.setattr("tik_manager5_hub.views.dialogs.FormDialog.exec", look)
+    assert taken.save() is False
+    assert "every category" in seen["default"]
+    assert "Windows" in seen["con"] and "Windows" in seen["lpt9"]
+
+
 # -- closing ---------------------------------------------------------------------------
 
 
