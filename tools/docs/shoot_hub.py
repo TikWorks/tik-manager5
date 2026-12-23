@@ -320,7 +320,7 @@ def pictures(s: Studio) -> None:
         prepare=lambda d: d.search_settings("ffmpeg"),
         size=(1180, 720),
     )
-    s.dialog("category-publish", lambda: _category_publish(s), size=(860, 760))
+    s.dialog("category-publish", lambda: _category_publish(s), size=(1080, 680))
 
 
 def first_run(s: Studio) -> None:
