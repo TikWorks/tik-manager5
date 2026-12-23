@@ -2171,11 +2171,14 @@ class DccActions(ReviewActions):
 
     def dcc_gone(self: MainWindow) -> None:
         """The DCC this hub follows has exited (or crashed). A hub the DCC opened closes
-        with it; a hub that launched the DCC works on its own again (TM5-44)."""
+        with it, without asking about a review: nothing can be saved over a dead connection.
+        A hub that launched the DCC works on its own again (TM5-44)."""
         self.stop_dcc()
         if getattr(self, "_own_api", None) is not None:
             self.detach_launched_dcc()
             return
+        if self.review_window is not None:
+            self.review_window.leave()
         self.close()
 
     def own_by_dcc(self: MainWindow) -> bool:

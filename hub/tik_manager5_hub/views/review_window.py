@@ -69,7 +69,7 @@ from tik_manager5_hub.api import HubError
 from tik_manager5_hub.review_frames import WINDOW, FrameStore, default_root
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.details_parts import FoldSection
-from tik_manager5_hub.views.dialogs import confirm
+from tik_manager5_hub.views.dialogs import FormDialog, confirm
 from tik_manager5_hub.views.display import resized
 from tik_manager5_hub.views.draw_canvas import DrawCanvas
 from tik_manager5_hub.views.review_block import (
@@ -547,9 +547,10 @@ class ReviewWindow(QWidget):
         #: ``(decision line, note)`` typed and not saved yet, by version.
         self._typed: dict[str, tuple[str, str]] = {}
         #: The note being saved, as ``(version id, its text, its strokes' ids)``, and the
-        #: decision that waits for it: what to do once it is saved, or refused.
+        #: decision that waits for it: what to do once it is saved, or refused, and the name
+        #: of the version it is for.
         self._saving: tuple[str, str, set[str]] | None = None
-        self._after_note: tuple[Callable[[], None], Callable[[], None]] | None = None
+        self._after_note: tuple[Callable[[], None], Callable[[], None], str] | None = None
         #: The version a decision is being written on.
         self._deciding: str | None = None
         #: Closing asks nothing: it was asked, or nobody is there to answer.
@@ -823,15 +824,18 @@ class ReviewWindow(QWidget):
         message = exc.message if isinstance(exc, HubError) else str(exc)
         self.set_status(f"{doing}: {message}" if doing else message, error=True)
 
-    def _write_failed(self, exc: BaseException, doing: str, version_id: str, name: str) -> None:
-        """Say that something could not be written: in the main window once this one is
-        closed, and with the version's name where another one is shown."""
+    def _write_failed(
+        self, exc: BaseException, doing: str, version_id: str, name: str, so: str = ""
+    ) -> None:
+        """Say that something could not be written, and what did not happen for it (``so``):
+        in the main window once this one is closed, and with the version's name where
+        another one is shown."""
         if self._gone:
-            self.main.fail(exc, f"{doing} on {name}")
+            self.main.fail(exc, f"{doing} on {name}{so}")
         elif version_id != self.version_id:
-            self.fail(exc, f"{doing} on {name}")
+            self.fail(exc, f"{doing} on {name}{so}")
         else:
-            self.fail(exc, doing)
+            self.fail(exc, f"{doing}{so}")
 
     def _update_busy(self) -> None:
         waits = self._kind == "frames" and (self._shown != self._frame or self._play_waits)
@@ -1645,8 +1649,9 @@ class ReviewWindow(QWidget):
 
         def failed(exc):
             self._saving = None
-            self._write_failed(exc, "Could not save the note", version_id, name)
             waiting, self._after_note = self._after_note, None
+            so = f", so {waiting[2]} was not decided" if waiting is not None else ""
+            self._write_failed(exc, "Could not save the note", version_id, name, so)
             if waiting is not None:
                 waiting[1]()
 
@@ -1748,7 +1753,7 @@ class ReviewWindow(QWidget):
                 self._gate()
 
         def note_first():
-            self._after_note = (write, not_saved)
+            self._after_note = (write, not_saved, name)
             self.save_note()
 
         if self._saving is not None or self._has_note():
@@ -1808,7 +1813,10 @@ class ReviewWindow(QWidget):
         super().mousePressEvent(event)
 
     def _unsaved(self) -> bool:
-        """Something typed or drawn, on any version, is neither saved nor being saved."""
+        """Something typed or drawn, on any version, is neither saved nor being saved, or a
+        decision still waits for its note: closing the hub or the project would lose it."""
+        if self._after_note is not None:
+            return True
         typed, drawn = dict(self._typed), dict(self._drafts)
         if self.version_id is not None:
             typed[self.version_id] = (self.line.text(), self.note_box.toPlainText())
@@ -1822,6 +1830,14 @@ class ReviewWindow(QWidget):
                 return True
         return any(stroke["id"] not in ids for strokes in drawn.values() for stroke in strokes)
 
+    def leave(self) -> None:
+        """Let the window close without asking, and take the question away when it is open:
+        nothing can be saved any more."""
+        self.leaving = True
+        if self._asking:
+            for dialog in self.findChildren(FormDialog):
+                dialog.reject()
+
     def may_close(self) -> bool:
         """Whether the window may close: asks when that loses something typed or drawn."""
         if self._asking:  # asked again while the question is open
@@ -1831,9 +1847,8 @@ class ReviewWindow(QWidget):
             return True
         self._asking = True
         try:
-            self.leaving = confirm(
-                self, "Close Review", UNSAVED, action="Close", cancel="Keep reviewing"
-            )
+            close = confirm(self, "Close Review", UNSAVED, action="Close", cancel="Keep reviewing")
+            self.leaving = close or self.leaving  # ``leave`` may have been called meanwhile
         finally:
             self._asking = False
         return self.leaving

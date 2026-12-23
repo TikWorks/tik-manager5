@@ -14,10 +14,10 @@ import uuid
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QEvent, QObject, QPoint, Qt
+from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QCheckBox, QLabel, QLineEdit
+from PySide6.QtWidgets import QApplication, QCheckBox, QLabel, QLineEdit
 
 from tik_manager5 import media
 from tik_manager5.engine import Engine, Principal
@@ -728,24 +728,96 @@ def test_a_drawing_alone_goes_with_the_decision_too(opened, jane, sent, qtbot):
 
 def test_nothing_is_decided_when_the_note_cannot_be_saved(opened, jane, sent, hold):
     window = _open(opened, [sent["anim"], sent["model"]])
+    name = _version_name(window, sent["anim"])
     hold("reviews.note", OSError("the share is gone")).release()
     window.note_box.setPlainText("Hand pops")
     window.retake_button.click()
     opened.settle()
     assert window.version_id == sent["anim"] and window.note_box.toPlainText() == "Hand pops"
-    assert window.status_text.text() == "Could not save the note: the share is gone"
+    assert window.status_text.text() == (
+        f"Could not save the note, so {name} was not decided: the share is gone"
+    )
     assert window.retake_button.isEnabled()
     assert _reviews(jane, sent["anim"])[0]["state"] == "in_review"
 
 
-def test_a_decision_waits_for_the_note_on_its_way(opened, jane, sent, hold, qtbot):
+def test_a_failed_note_names_the_version_left_undecided(opened, jane, sent, hold, qtbot):
+    window = _open(opened, [sent["anim"], sent["model"]])
+    anim, model = (_version_name(window, sent[key]) for key in ("anim", "model"))
+    gate = hold("reviews.note", OSError("the share is gone"))
+    window.note_box.setPlainText("Hand pops")
+    _save(window)
+    qtbot.waitUntil(gate.started.is_set)
+    window.next()
+    qtbot.waitUntil(window.approve_button.isEnabled)
+    window.approve_button.click()  # waits for the other version's note
+    gate.release()
+    opened.settle()
+    assert window.status_text.text() == (
+        f"Could not save the note on {anim}, so {model} was not decided: the share is gone"
+    )
+    assert window.approve_button.isEnabled()
+    assert _reviews(jane, sent["model"])[0]["state"] == "in_review"
+
+
+@pytest.mark.parametrize("what", ["window", "project", "hub"])
+def test_closing_asks_while_a_decision_waits_for_its_note(
+    opened, jane, sent, hold, qtbot, asked, what
+):
+    window = _open(opened, [sent["anim"], sent["model"]])
+    gate = hold("reviews.note")
+    window.note_box.setPlainText("Hand pops")
+    window.line.setText("Hands again")
+    window.retake_button.click()
+    qtbot.waitUntil(gate.started.is_set)
+    close = {"window": window.close, "project": opened.close_project, "hub": opened.close}[what]
+    assert close() is False
+    ((said, buttons),) = asked
+    assert buttons == ("Keep reviewing", "Close") and UNSAVED in said
+    assert opened.isVisible() and opened.api.is_open and opened.review_window is window
+    gate.release()
+    opened.settle()
+    (review,) = _reviews(jane, sent["anim"])
+    assert review["state"] == "retake" and [n["text"] for n in review["notes"]] == ["Hand pops"]
+    assert window.close() is True and len(asked) == 1  # decided: nothing is owed
+
+
+def test_a_hub_whose_dcc_is_gone_closes_without_asking(opened, sent, asked):
+    window = _open(opened, [sent["anim"]])
+    window.note_box.setPlainText("Hand pops")
+    opened.dcc_gone()
+    assert asked == [] and not opened.isVisible() and opened.review_window is None
+
+
+def test_a_dcc_that_goes_while_the_question_is_open_takes_it_away(opened, sent):
+    window = _open(opened, [sent["anim"]])
+    window.note_box.setPlainText("Hand pops")
+    unanswered = []
+
+    def keep():  # only when the question is still there
+        dialog = QApplication.activeModalWidget()
+        if dialog is not None:
+            unanswered.append(dialog)
+            dialog.reject()
+
+    QTimer.singleShot(0, opened.dcc_gone)
+    late = QTimer(opened, singleShot=True, interval=3000)
+    late.timeout.connect(keep)
+    late.start()
+    window.close()
+    late.stop()
+    assert unanswered == [] and not opened.isVisible() and opened.review_window is None
+
+
+def test_a_decision_waits_for_the_note_on_its_way(opened, jane, sent, hold, qtbot, asked):
     window = _open(opened, [sent["anim"], sent["model"]])
     gate = hold("reviews.note")
     window.note_box.setPlainText("Hand pops")
     _save(window)
     qtbot.waitUntil(gate.started.is_set)
     window.retake_button.click()  # refused if it overtook the note: there is no reason yet
-    window.close()  # and it lands with the window closed
+    asked.answer = "ok_button"
+    assert window.close() is True and len(asked) == 1  # and it lands with the window closed
     gate.release()
     opened.settle()
     (review,) = _reviews(jane, sent["anim"])
