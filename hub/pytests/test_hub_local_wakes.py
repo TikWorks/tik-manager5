@@ -297,3 +297,11 @@ def test_other_apis_do_their_own_local_work(window, project):
     window.open_project(str(project[0]))
     window.settle()
     assert window.api.local is window.api
+
+
+def test_the_update_check_after_start_does_not_ask_the_dcc(zbrush):
+    """It comes 1.5 s after the window: on a slow machine, in the middle of other work."""
+    zbrush.calls.clear()
+    zbrush.window._check_updates_later()
+    zbrush.window.settle()
+    assert zbrush.calls == []

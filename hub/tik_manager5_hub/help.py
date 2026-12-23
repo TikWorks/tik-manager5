@@ -222,7 +222,7 @@ class HelpActions:
 
     def _check_updates_later(self: MainWindow) -> None:
         """``maybe_check_updates`` with the settings read off the UI thread."""
-        if self.api.dcc:
+        if self.api.dcc or self.api.wakes_dcc:
             return
         api = self.api
         self.background.run(
