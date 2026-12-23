@@ -120,3 +120,59 @@ def test_select_resolves_files(library):
     # A project's own default.json replaces the built-in default.
     library.write(Workflow(name="default", steps=MODEL.steps))
     assert library.select({}, "Rig").builtin is False
+
+
+def test_remove_moves_the_workflow_and_its_layout(library):
+    library.write(MODEL)
+    library.write_layout("model", {"positions": {}})
+    moved = library.remove("model")
+    stem = "model-" + MODEL.hash.split(":")[1][:8]
+    assert moved == library.directory / "_deleted" / f"{stem}.json"
+    assert moved.read_text(encoding="utf-8") == MODEL.dumps()
+    assert sorted(p.name for p in moved.parent.iterdir()) == [f"{stem}.json", f"{stem}.layout.json"]
+    assert not library.exists("model") and library.read_layout("model") is None
+    with pytest.raises(WorkflowError, match="no workflow file"):
+        library.remove("model")
+    with pytest.raises(WorkflowError, match="not a workflow name"):
+        library.remove("../escape")
+
+
+def test_remove_replaces_an_older_copy(library):
+    library.write(MODEL)
+    first = library.remove("model")
+    library.write(MODEL)
+    assert library.remove("model") == first
+    assert [p.name for p in first.parent.iterdir()] == [first.name]
+
+
+def test_remove_never_loses_a_different_older_copy(library):
+    """Broken files share one name, and one workflow can have had two layouts: the older
+    copy makes room under a numbered name instead of being written over."""
+    library.directory.mkdir(parents=True)
+    for text in ("{ one", "{ two", "{ three"):
+        library.path("model").write_text(text)
+        moved = library.remove("model")
+        assert moved.name == "model-broken.json" and moved.read_text() == text
+    kept = {p.name: p.read_text() for p in moved.parent.iterdir()}
+    assert kept == {
+        "model-broken.json": "{ three",
+        "model-broken-2.json": "{ one",
+        "model-broken-3.json": "{ two",
+    }
+
+    library.write(MODEL)
+    library.write_layout("model", {"positions": {"ngons": [0, 0]}})
+    first = library.remove("model")
+    library.write(MODEL)
+    assert library.remove("model") == first
+    # The layout stays with the copy it belonged to.
+    assert not first.with_name(first.stem + ".layout.json").exists()
+    assert first.with_name(first.stem + "-2.json").is_file()
+    assert first.with_name(first.stem + "-2.layout.json").is_file()
+
+
+def test_names_ignore_the_deleted_folder(library):
+    library.write(MODEL)
+    library.write(Workflow(name="rig", steps=MODEL.steps))
+    library.remove("model")
+    assert library.names() == ["rig"]

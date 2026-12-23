@@ -568,13 +568,14 @@ JSON file each, edited by TDs and kept in git or the sync folder with the projec
 ```
 <metadata root>/workflows/<name>.json          the workflow
 <metadata root>/workflows/<name>.layout.json   optional editor layout, never hashed
+<metadata root>/workflows/_deleted/            workflows deleted in the hub, moved here
 ```
 
 | key | meaning |
 |---|---|
 | `schema_version` | `1` |
 | `name` | equals the file name: lowercase letters, digits, `_`, `-` |
-| `version` | an integer the TD bumps (default 1) |
+| `version` | an integer (default 1): raised by one when the hub saves a change, by the TD in a hand-written file |
 | `label`, `description` | for people |
 | `dcc` | the DCC it is written for, or absent for any |
 | `steps` | the ordered list of steps: `{id, plugin, kind?, after?, when?, requires?, produces?, settings?}` |

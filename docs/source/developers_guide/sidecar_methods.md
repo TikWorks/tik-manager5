@@ -2313,6 +2313,18 @@ Params:
 
 Result: `WorkflowCheck`
 
+### `workflows.delete`
+
+Delete a workflow: its file and layout move to the workflows folder's _deleted folder, from where they can be put back. Needs manage_settings on the project. Fails with WorkflowError naming the places that still select it, unless force is set. Deleting 'default' brings the built-in default back.
+
+Params:
+
+- `handle` (string, required): A handle returned by project.open.
+- `name` (string, required): Workflow name (the file is <name>.json).
+- `force` (boolean, optional, default `false`): Delete it although publishes still select it.
+
+Result: `WorkflowDeleted`
+
 ### `workflows.get`
 
 One workflow: the file's JSON, its content hash, its layout file (or null) and the problems reading it found. 'default' without a default.json is the built-in default (builtin: true, workflow: null): it is made from the DCC's installed plugins.
@@ -2333,6 +2345,20 @@ Params:
 - `handle` (string, required): A handle returned by project.open.
 
 Result: `WorkflowList`
+
+### `workflows.save`
+
+Write a workflow (the file's JSON) and its layout. Needs manage_settings on the project. expected_hash is the hash workflows.get gave when the workflow was opened, null for a new one: a file that is not the one opened is refused unless overwrite is set. A change raises the version by one, whatever version the document carries; the same workflow again writes nothing (saved: false). A layout alone never changes the version.
+
+Params:
+
+- `handle` (string, required): A handle returned by project.open.
+- `workflow` (object, required): The file's JSON; its name is the file's name.
+- `layout` (object, optional, default `null`, may be null): Where the editor draws each step; null leaves the stored one.
+- `expected_hash` (string, optional, default `null`, may be null): The hash of the file the editor opened; null for a new workflow.
+- `overwrite` (boolean, optional, default `false`): Save over the file even when someone else changed or made it.
+
+Result: `WorkflowSaved`
 
 ### `workflows.selected`
 

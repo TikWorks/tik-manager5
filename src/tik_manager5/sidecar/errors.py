@@ -16,7 +16,7 @@ from tik_manager5.inbox.submissions import SubmissionError
 from tik_manager5.plugins.api import Veto
 from tik_manager5.seats import errors as seats
 from tik_manager5.trackers import port as trackers
-from tik_manager5.workflows.model import WorkflowError
+from tik_manager5.workflows.model import WorkflowConflict, WorkflowError
 
 __all__ = [
     "PARSE_ERROR",
@@ -149,6 +149,7 @@ ERROR_CODES: dict[type[BaseException], int] = {
     trackers.TrackerAuthError: TRACKER_AUTH,
     trackers.TrackerUnavailable: TRACKER_UNAVAILABLE,
     trackers.TrackerError: TRACKER_ERROR,
+    WorkflowConflict: WORKFLOW_ERROR,
     WorkflowError: WORKFLOW_ERROR,
     SubmissionError: INBOX_ERROR,
     seats.SeatError: SEAT_ERROR,
@@ -192,6 +193,9 @@ def error_for(exc: BaseException) -> dict[str, Any] | None:
             data["code"] = exc.code
         if isinstance(exc, WorkflowError):
             data["problems"] = [p.to_dict() for p in exc.problems]
+        if isinstance(exc, WorkflowConflict):
+            data["conflict"] = True
+            data["hash"] = exc.hash
         if isinstance(exc, engine_errors.BatchRefused):
             data["problems"] = [{"record_id": i, "message": why} for i, why in exc.problems]
         if isinstance(exc, engine_errors.StudioNotFound):

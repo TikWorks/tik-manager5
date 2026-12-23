@@ -47,6 +47,7 @@ __all__ = [
     "CONTEXT_KEYS",
     "Problem",
     "WorkflowError",
+    "WorkflowConflict",
     "Condition",
     "Step",
     "Workflow",
@@ -84,7 +85,7 @@ _STEP_KEYS = ("id", "plugin", "kind", "after", "when", "requires", "produces", "
 
 def valid_name(name: Any) -> bool:
     """Workflow names are file names: lowercase letters, digits, ``_`` and ``-``."""
-    return isinstance(name, str) and bool(_NAME.match(name))
+    return isinstance(name, str) and bool(_NAME.fullmatch(name))
 
 
 def valid_step_id(step_id: Any) -> bool:
@@ -137,6 +138,15 @@ class WorkflowError(TikError):
         if errors:
             message = "{}: {}".format(message, "; ".join(str(p) for p in errors))
         super().__init__(message)
+
+
+class WorkflowConflict(WorkflowError):
+    """The workflow's file is not the one the caller opened: someone else changed it.
+    ``hash`` is the content hash of the file as it is now, None when it has errors."""
+
+    def __init__(self, message: str, hash: str | None):
+        super().__init__(message)
+        self.hash = hash
 
 
 @dataclass(frozen=True)
