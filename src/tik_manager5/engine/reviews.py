@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Iterable, Mapping
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from tik_manager5 import media as media_files
@@ -185,35 +186,44 @@ def _entries(
     settings: Mapping[str, Any],
     published: Record | None = None,
 ) -> list[dict[str, Any]]:
-    """The movies among ``files``, else (the movies were not made) their image sequences
-    and stills. A sequence is named by its first file, and ``frames`` counts its files."""
+    """The movies among ``files`` and the image sequences no movie was made of; without
+    any movie, the stills too. A sequence is named by its first file, and ``frames``
+    counts its files."""
     movies = [f for f in files if f["path"].lower().endswith(media_files.VIDEO_EXTENSIONS)]
+    out = []
     if movies:
-        configured = engine.settings().section("preview").get("ffmpeg_path")
+        configured = engine.ctx.shared_setting("preview", "ffmpeg_path")
         ffmpeg = media_files.find_ffmpeg(str(configured or "") or None)
-        out = []
         for movie in movies:
             if published is not None:  # an unsent package is on this machine
                 path = engine.ctx.file_path(published, movie["path"])
             else:
                 path = engine.ctx.abs_path(movie["path"])
-            frames, fps = media_files.probe(path, ffmpeg) if ffmpeg else (None, None)
-            out.append(_entry(movie, settings, frames, fps))
-        return out
+            out.append(_entry(movie, settings, *media_files.probe(path, ffmpeg)))
 
-    stills = {f["path"]: f for f in files if f["path"].lower().endswith(STILL_EXTENSIONS)}
+    images = {f["path"]: f for f in files if f["path"].lower().endswith(STILL_EXTENSIONS)}
     folders: dict[str, list[str]] = {}
-    for path in stills:
+    for path in images:
         folder, _, name = path.rpartition("/")
         folders.setdefault(folder, []).append(name)
-    out = []
+    sequences, stills = [], []
     for folder, names in folders.items():
         prefix = f"{folder}/" if folder else ""
-        sequences, singles = find_sequences(names)
-        for sequence in sequences:
-            first = prefix + sequence.file(sequence.frames[0])
-            out.append(_entry(stills[first], settings, len(sequence.frames)))
-        out += [_entry(stills[prefix + name], settings) for name in singles]
+        found, singles = find_sequences(names)
+        sequences += [(s.name, prefix + s.file(s.frames[0]), len(s.frames)) for s in found]
+        stills += [prefix + name for name in singles]
+    # The DCCs' extractors name a movie after its sequence (the camera), except in a run
+    # of one camera, whose movie is ``<work>_review``: there the one is of the other.
+    if len(movies) == len(sequences) == 1:
+        sequences = []
+    made = {PurePosixPath(m["path"]).stem for m in movies}
+    out += [
+        _entry(images[first], settings, count)
+        for name, first, count in sequences
+        if name not in made
+    ]
+    if not movies:
+        out += [_entry(images[path], settings) for path in stills]
     return out
 
 

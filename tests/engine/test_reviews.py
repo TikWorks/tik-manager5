@@ -197,8 +197,10 @@ def _state(engine, version_id):
     return review_state(engine.index, version_id)
 
 
-def _preview(engine, version_id, movies=("main",), start=1001, end=1010, images=0):
-    """One preview run: a movie per name, and a sequence of ``images`` frames."""
+def _preview(
+    engine, version_id, movies=("main",), start=1001, end=1010, images=0, cameras=("cam",)
+):
+    """One preview run: a movie per name, and ``images`` frames of each of ``cameras``."""
     folder = engine.new_preview_folder(version_id)
     elements = []
     for name in movies:
@@ -206,8 +208,9 @@ def _preview(engine, version_id, movies=("main",), start=1001, end=1010, images=
         elements.append(("review", folder / f"{name}.mp4"))
     if images:
         (folder / "images").mkdir()
-        for frame in range(1001, 1001 + images):
-            (folder / "images" / f"cam.{frame}.jpg").write_bytes(b"jpg")
+        for camera in cameras:
+            for frame in range(1001, 1001 + images):
+                (folder / "images" / f"{camera}.{frame}.jpg").write_bytes(b"jpg")
         elements.append(("preview", folder / "images"))
     settings = {"start_frame": start, "end_frame": end}
     return engine.record_preview(version_id, folder, elements, settings=settings)
@@ -248,9 +251,28 @@ def test_a_version_never_sent_has_no_state(engine, shot, handler):
 def test_one_media_entry_per_camera(engine, shot, handler, probed):
     v = engine.new_work_version(shot["work"].id, handler)
     # The images the movies were made from are not a third thing to watch.
-    _preview(engine, v.id, movies=("camA", "camB"), images=3)
+    cameras = ("camA", "camB")
+    _preview(engine, v.id, movies=cameras, images=3, cameras=cameras)
     entries = engine.send_to_review(v.id).body["media"]
     assert [m["path"].rsplit("/", 1)[-1] for m in entries] == ["camA.mp4", "camB.mp4"]
+
+
+def test_a_camera_whose_movie_was_not_made_sends_its_sequence(engine, shot, handler, probed):
+    v = engine.new_work_version(shot["work"].id, handler)
+    _preview(engine, v.id, movies=("camA",), images=3, end=1003, cameras=("camA", "camB"))
+    movie, sequence = engine.send_to_review(v.id).body["media"]
+    assert movie["path"].endswith("/camA.mp4") and movie["fps"] == 24.0
+    assert sequence["path"].endswith("/images/camB.1001.jpg")
+    assert (sequence["first_frame"], sequence["last_frame"]) == (1001, 1003)
+    assert (sequence["frames"], sequence["fps"]) == (3, None)
+
+
+def test_the_movie_of_a_single_camera_is_not_named_after_it(engine, shot, handler, probed):
+    """The DCCs call a one-camera run's movie ``<work>_review``, its images by camera."""
+    v = engine.new_work_version(shot["work"].id, handler)
+    _preview(engine, v.id, movies=("anim_review",), images=3, cameras=("persp",))
+    (m,) = engine.send_to_review(v.id).body["media"]
+    assert m["path"].endswith("/anim_review.mp4")
 
 
 def test_a_preview_without_a_movie_sends_its_sequence(engine, shot, handler):
@@ -296,8 +318,13 @@ def test_send_with_nothing_to_watch_still_works(engine, shot, handler):
     assert review.body["media_from"] == "thumbnail" and review.body["media"] == []
 
 
-def test_send_without_ffmpeg_makes_stills(engine, shot, handler, monkeypatch):
-    monkeypatch.setattr(media, "probe", lambda path, ffmpeg=None, timeout=30: (None, None))
+@pytest.mark.parametrize(
+    ("name", "found"),
+    [("probe", (None, None)), ("find_ffmpeg", None)],
+    ids=["ffmpeg fails", "no ffmpeg"],
+)
+def test_send_without_ffmpeg_makes_stills(engine, shot, handler, monkeypatch, name, found):
+    monkeypatch.setattr(media, name, lambda *args, **kwargs: found)
     v = engine.new_work_version(shot["work"].id, handler)
     _preview(engine, v.id)
     (m,) = engine.send_to_review(v.id).body["media"]
@@ -316,6 +343,22 @@ def test_the_configured_ffmpeg_reads_the_movies(engine, shot, handler, monkeypat
     _preview(engine, v.id)
     engine.send_to_review(v.id)
     assert used == [str(ffmpeg)]
+
+
+def test_send_works_while_the_studio_folder_cannot_be_read(
+    engine, shot, handler, monkeypatch, probed
+):
+    class Unreadable:
+        def __getattr__(self, name):
+            raise OSError("the share went away")
+
+    v = engine.new_work_version(shot["work"].id, handler)
+    _preview(engine, v.id)
+    monkeypatch.setattr(engine, "studio", Unreadable)
+    monkeypatch.setattr(engine.ctx, "studio", Unreadable)
+    (m,) = engine.send_to_review(v.id).body["media"]
+    assert m["frames"] == 10
+    assert _state(engine, v.id) == "in_review"
 
 
 def test_publish_version_uses_its_preview_elements_then_its_work_version(
