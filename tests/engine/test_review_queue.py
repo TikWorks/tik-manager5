@@ -311,6 +311,38 @@ def test_reviews_sent_on_two_machines_at_once_are_all_listed(
         assert [r["state"] for r in found] == ["in_review", "in_review"]
 
 
+@pytest.mark.parametrize("last", ["sent again", "decided"])
+def test_a_decision_changed_while_the_version_is_sent_again_stands(
+    make_engine, engine, shot, handler, john, monkeypatch, last
+):
+    version, first = _sent(engine, shot["work"], handler)
+    retake = john.decide_review(version.id, "retake", "too fast")
+    jane = make_engine(JANE)
+    engine.refresh()
+    for eng in (engine, jane):  # they stop catching up: a sync lag
+        monkeypatch.setattr(eng.ctx.index, "refresh", lambda: None)
+    if last == "sent again":
+        approved = jane.decide_review(version.id, "approved")
+        second = engine.send_to_review(version.id)
+    else:
+        second = engine.send_to_review(version.id)
+        approved = jane.decide_review(version.id, "approved")
+    assert retake.id in approved.body["supersedes"]
+    for eng in (engine, jane):
+        del eng.ctx.index.refresh
+    for eng in (engine, jane, john):
+        eng.refresh()
+        assert len(eng.index.conflicts(version.id, "review")) == 2
+        found = {r["id"]: r for r in eng.reviews_of(version.id)}
+        assert set(found) == {first.id, second.id}
+        assert found[first.id]["state"] == "approved"
+        assert found[first.id]["decision"]["by"] == "jane"
+        assert (found[second.id]["state"], found[second.id]["decision"]) == ("in_review", None)
+        shown = second if last == "sent again" else first  # the later one wins the version
+        row = eng.review_summary(version.id)
+        assert (row["review_id"], row["state"]) == (shown.id, found[shown.id]["state"])
+
+
 def test_notes_order_by_frame_then_author_sequence(engine, shot, handler, john, monkeypatch):
     version = engine.new_work_version(shot["work"].id, handler)
     _preview(engine, version.id, movies=("camA", "camB"))

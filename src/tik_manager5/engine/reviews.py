@@ -529,10 +529,8 @@ def reviews_of(engine: Engine, version_id: str) -> list[dict[str, Any]]:
     review of the version leaves alone; ``decision`` is ``{state, by, at, note}`` or None;
     ``notes`` are :func:`_note_dict` rows, without the deleted ones."""
     reviews = {r.id: r for r in engine.index.children(version_id, "review")}
-    followed, others = _state_changes(engine.index, version_id)
-    latest: dict[str, Record] = {}
-    for change in followed + others:
-        latest.setdefault(change.body["value"].get("review"), change)
+    followed = _current_chain(engine.index, version_id)
+    latest = _latest_changes(engine.index, version_id)
     chain = dict.fromkeys(change.body["value"].get("review") for change in followed)
     order = [i for i in chain if i in reviews]
     order += sorted(i for i in reviews if i not in chain)
@@ -568,10 +566,11 @@ def summary(engine: Engine, version_id: str) -> dict[str, Any] | None:
     value = engine.index.value(version_id, REVIEW)
     if not isinstance(value, dict):
         return None
+    change = _latest_changes(engine.index, version_id)[value.get("review")]
     reviews = engine.index.children(version_id, "review")
     notes = [n for review in reviews for n in _top_notes(engine, review.id)]
     return {
-        "state": value.get("state"),
+        "state": change.body["value"].get("state"),
         "review_id": value.get("review"),
         "open_notes": sum(not engine.index.value(n.id, RESOLVED) for n in notes),
         "notes": len(notes),
@@ -640,26 +639,54 @@ def _tree_labels(index, lineage: list[str]) -> list[str]:
     return [index.label(r.id) for r in records if r.kind not in skipped]
 
 
-def _state_changes(index, version_id: str) -> tuple[list[Record], list[Record]]:
-    """The version's ``review`` annotations, each before the ones it supersedes: those the
-    current one leads back to, then the rest (written by someone who had not seen it)."""
-    changes = {
+def _changes(index, version_id: str) -> dict[str, Record]:
+    """The version's ``review`` annotations by id."""
+    return {
         a.id: a
         for a in index.annotations(version_id, REVIEW)
         if isinstance(a.body.get("value"), dict)
     }
-    current = index.current(version_id, REVIEW)
+
+
+def _leads_to(changes: Mapping[str, Record], change_id: str) -> set[str]:
+    """``change_id`` and every change it supersedes, directly or through another."""
     reached: set[str] = set()
-    waiting = [current.id] if current is not None else []
+    waiting = [change_id]
     while waiting:
-        change_id = waiting.pop()
-        if change_id in changes and change_id not in reached:
-            reached.add(change_id)
-            waiting += changes[change_id].body.get("supersedes") or ()
-    return (
-        _superseding_first([changes[i] for i in reached]),
-        _superseding_first([a for i, a in changes.items() if i not in reached]),
-    )
+        found = waiting.pop()
+        if found in changes and found not in reached:
+            reached.add(found)
+            waiting += changes[found].body.get("supersedes") or ()
+    return reached
+
+
+def _latest_changes(index, version_id: str) -> dict[str | None, Record]:
+    """``{review id: the annotation that says how that review stands}``: of the ones naming
+    it, the one no other of them supersedes. Between several (written by people who had not
+    seen each other's) the version's current one, then one it leads back to, then the
+    greatest id."""
+    changes = _changes(index, version_id)
+    current = index.current(version_id, REVIEW)
+    current_id = current.id if current is not None else ""
+    followed = _leads_to(changes, current_id)
+    naming: dict[str | None, list[str]] = {}
+    for change_id, change in changes.items():
+        naming.setdefault(change.body["value"].get("review"), []).append(change_id)
+    latest = {}
+    for review_id, ids in naming.items():
+        superseded = {old for i in ids for old in _leads_to(changes, i) - {i}}
+        heads = [i for i in ids if i not in superseded] or ids  # ids: only in a cycle
+        latest[review_id] = changes[max(heads, key=lambda i: (i == current_id, i in followed, i))]
+    return latest
+
+
+def _current_chain(index, version_id: str) -> list[Record]:
+    """The version's current ``review`` annotation and those it leads back to, each before
+    the ones it supersedes."""
+    changes = _changes(index, version_id)
+    current = index.current(version_id, REVIEW)
+    reached = _leads_to(changes, current.id) if current is not None else set()
+    return _superseding_first([changes[i] for i in reached])
 
 
 def _superseding_first(changes: list[Record]) -> list[Record]:
