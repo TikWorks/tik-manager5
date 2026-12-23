@@ -40,6 +40,7 @@ __all__ = [
     "ANNOTATION_FIELDS",
     "RESERVED_ANNOTATION_FIELDS",
     "INGEST_STATES",
+    "REVIEW_LABELS",
     "REVIEW_STATES",
     "TASK_STATUSES",
     "AnnotationRef",
@@ -155,6 +156,13 @@ RESERVED_ANNOTATION_FIELDS = frozenset(
 
 #: The states of a version's ``review`` annotation (TM5-200); none: it was never sent.
 REVIEW_STATES = ("in_review", "approved", "retake", "withdrawn")
+#: What people read for each.
+REVIEW_LABELS = {
+    "in_review": "In review",
+    "approved": "Approved",
+    "retake": "Retake",
+    "withdrawn": "Withdrawn",
+}
 
 #: A submission's states in the studio's inbox, in the order they usually come
 #: (decision 0007). ``rejected`` and ``live`` are final.
