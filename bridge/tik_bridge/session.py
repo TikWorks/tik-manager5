@@ -1609,10 +1609,13 @@ class Session:
         ignore, and why. The engine refuses an ignore without a reason, and records every
         validator's result on the publish version (decision 0012). ``skip`` names optional
         extracts the artist switched off, ``settings`` the artist's values per extract for
-        this publish. ``tracker`` is ``{tracker: status}``: the status each linked production
-        tracker's task moves to ("" leaves it; left out, the link's own). ``workflow`` names
-        the publish workflow to run instead of the one the category selects (``tik publish
-        --workflow``, TM5-109; ``default`` is the built-in one). Each step's progress goes
+        this publish. All three name a workflow's step by its id, or every step of a plugin
+        by the plugin's name; a name that is a step's id means that step only.
+
+        ``tracker`` is ``{tracker: status}``: the status each linked production tracker's
+        task moves to ("" leaves it; left out, the link's own). ``workflow`` names the publish
+        workflow to run instead of the one the category selects (``tik publish --workflow``,
+        TM5-109; ``default`` is the built-in one). Each step's progress goes
         to ``self.progress`` as it runs."""
         options = {}
         if tracker:
@@ -1787,8 +1790,8 @@ class Session:
         try:
             ctx = self._context_for(self.engine.get(record.id), presence=False)
             resolved = self._metadata_args(ctx.work_id)
-            names = self.quick_validators(ctx, resolved["metadata"])
-            if not names:
+            quick = self.quick_validators(ctx, resolved["metadata"])
+            if not quick:
                 return result
             runner = self._plugin_runner()
             context = runner.context(
@@ -1797,9 +1800,10 @@ class Session:
                 **resolved,
                 preview=self.preview_settings(),
             )
-            overrides = self._validator_settings(ctx, context.metadata)
             checks = [
-                self._check(runner, context, name, settings=overrides.get(name)) for name in names
+                self._check(runner, context, name, settings=settings, step=step)
+                for step, name, settings in self._scene_checks(ctx, context.metadata)
+                if name in quick
             ]
             scene = self._recorded_scene_hash(ctx)  # the save has just hashed the file
             self.engine.record_checks(record.id, checks, scene.split(":", 1)[-1] if scene else None)
@@ -1914,22 +1918,33 @@ class Session:
             if info.plugin.enabled_by_default and getattr(info.plugin, "target", "scene") == "scene"
         ]
 
-    def _validator_settings(self, ctx, metadata=None) -> dict:
-        """``{validator: settings}`` a check outside a publish runs with: its step's in the
-        workflow file the publish runs (the first step's, when several run it), else the
-        category's. ``metadata`` as in ``_selected_file``."""
+    def _scene_checks(self, ctx, metadata=None, name: Optional[str] = None) -> list:
+        """``(step, validator, settings)`` of each check a publish of ``ctx`` runs on the
+        scene, in order: a workflow file's steps with their own settings, else the category's
+        validators, named by themselves, with the category's. ``name`` keeps one step, or
+        every step of one validator. ``metadata`` as in ``_selected_file``."""
         workflow = self._selected_file(ctx, metadata)
         if workflow is None:
-            return self.engine.category_definition(ctx.work_version_id).get("settings") or {}
-        out: Dict[str, Any] = {}
-        for step in _scene_validator_steps(workflow, self._plugin_runner()):
-            out.setdefault(step.plugin, step.settings)
-        return out
+            settings = self.engine.category_definition(ctx.work_version_id).get("settings") or {}
+            names = [name] if name else self.validator_names(ctx, metadata)
+            return [(n, n, settings.get(n)) for n in names]
+        found = [
+            (step.id, step.plugin, step.settings)
+            for step in _scene_validator_steps(workflow, self._plugin_runner())
+        ]
+        if not name:
+            return found
+        return (
+            [c for c in found if c[0] == name]
+            or [c for c in found if c[1] == name]
+            or [(name, name, None)]
+        )
 
     @_one_action
     def validate(self, plugin: Optional[str] = None) -> ActionResult:
         """Run one scene validator, or all of them, without publishing (the publish
-        window's Validate). Each result is in ``checks``."""
+        window's Validate). ``plugin`` is a validator's name, or the id of its step in the
+        workflow file the publish runs. Each result is in ``checks``."""
         ctx = self.context()
         if ctx is None:
             return ActionResult(
@@ -1937,8 +1952,7 @@ class Session:
             )
         resolved = self._metadata_args(ctx.work_id)
         try:
-            names = [plugin] if plugin else self.validator_names(ctx, resolved["metadata"])
-            overrides = self._validator_settings(ctx, resolved["metadata"])
+            wanted = self._scene_checks(ctx, resolved["metadata"], plugin)
         except Exception as exc:  # the selected workflow file is missing or broken
             return _failed("validate", exc)
         runner = self._plugin_runner()
@@ -1951,7 +1965,8 @@ class Session:
                 preview=self.preview_settings(),
             )
         checks = [
-            self._check(runner, context, name, settings=overrides.get(name)) for name in names
+            self._check(runner, context, name, settings=settings, step=step)
+            for step, name, settings in wanted
         ]
         failed = [c["label"] for c in checks if c["state"] == "failed"]
         if not checks:
@@ -1967,18 +1982,19 @@ class Session:
         return result
 
     def fix(self, plugin: str) -> ActionResult:
-        """Run a validator's fix on what it last found, then report its new result."""
+        """Run a validator's fix on what it last found, then report its new result.
+        ``plugin`` as in ``validate``."""
         return self._act_on_check("fix", plugin)
 
     def select(self, plugin: str) -> ActionResult:
-        """Select in the scene what a validator last found."""
+        """Select in the scene what a validator last found. ``plugin`` as in ``validate``."""
         return self._act_on_check("select", plugin)
 
     def _act_on_check(self, action: str, plugin: str) -> ActionResult:
-        found = self._checked.get(plugin)
+        found = self._last_check(plugin)
         if found is None:
             checked = self.validate(plugin)
-            found = self._checked.get(plugin)
+            found = self._last_check(plugin)
             if found is None:  # not loaded here, or it crashed
                 checks = checked.checks or [check_entry(plugin, plugin, "unavailable")]
                 why = checks[0]["message"] or "Nothing to %s." % action
@@ -1999,7 +2015,7 @@ class Session:
         if action == "select":
             return ActionResult(action, True, "Selected what %s found." % entry["label"])
         runner, context = found[2], found[3]
-        checked = self._check(runner, context, plugin, outcome)
+        checked = self._check(runner, context, entry["plugin"], outcome, step=entry["step"])
         ok = checked["state"] != "failed"
         message = "%s %s: %s" % (
             checked["label"],
@@ -2008,8 +2024,16 @@ class Session:
         )
         return ActionResult(action, ok, message, checks=[checked])
 
-    def _check(self, runner, context, name: str, result=None, settings=None) -> dict:
-        """Run validator ``name`` (or take ``result``) and remember it for fix and select."""
+    def _last_check(self, name: str):
+        """What the step ``name`` last found, else the first step of the validator ``name``."""
+        if name in self._checked:
+            return self._checked[name]
+        return next((c for c in self._checked.values() if c[0]["plugin"] == name), None)
+
+    def _check(self, runner, context, name: str, result=None, settings=None, step="") -> dict:
+        """Run validator ``name`` (or take ``result``) and remember it for fix and select, by
+        its ``step`` in a workflow file (its own name without one)."""
+        step = step or name
         info = None
         registry = getattr(runner, "registry", None)
         if registry is not None:
@@ -2018,13 +2042,14 @@ class Session:
             except KeyError:
                 info = None
         if info is None:
-            self._checked.pop(name, None)
+            self._checked.pop(step, None)
             return check_entry(
                 name,
                 name,
                 "unavailable",
                 "Not available in %s." % self.handler.name,
                 ignorable=True,
+                step=step,
             )
         if result is None:
             try:
@@ -2035,8 +2060,9 @@ class Session:
                     configured = configured.with_settings(dict(configured.settings, **settings))
                 result = plugin.run(configured)
             except Exception as exc:  # a crashing check reads as failed, never as passed
-                self._checked.pop(name, None)
-                return check_entry(name, info.label, "failed", "%s: %s" % (type(exc).__name__, exc))
+                self._checked.pop(step, None)
+                message = "%s: %s" % (type(exc).__name__, exc)
+                return check_entry(name, info.label, "failed", message, step=step)
         state = getattr(result.state, "value", result.state)
         entry = check_entry(
             name,
@@ -2048,8 +2074,9 @@ class Session:
             fixable=result.fix is not None,
             selectable=result.select is not None,
             version=getattr(info, "version", ""),
+            step=step,
         )
-        self._checked[name] = (entry, result, runner, context)
+        self._checked[step] = (entry, result, runner, context)
         return entry
 
     def _scene_file(self, ctx) -> str:
@@ -2314,13 +2341,12 @@ class Session:
         if workflow.builtin:  # a workflow file has its own settings, not the category's
             overrides = self.engine.category_definition(ctx.work_version_id).get("settings") or {}
         validations = []
-        for name in self.validator_names(ctx, context.metadata):
+        for step_id, name, _settings in self._scene_checks(ctx, context.metadata):
             try:
                 info = registry.get("validator", name, runner.dcc)
             except KeyError:
-                validations.append(
-                    check_entry(name, name, "unavailable", "Not available in %s." % runner.dcc)
-                )
+                message = "Not available in %s." % runner.dcc
+                validations.append(check_entry(name, name, "unavailable", message, step=step_id))
                 continue
             plugin = info.plugin()
             entry = check_entry(
@@ -2331,6 +2357,7 @@ class Session:
                 fixable=plugin.fixable,
                 selectable=plugin.selectable,
                 version=info.version,
+                step=step_id,
             )
             entry["description"] = _first_paragraph(info.plugin)
             validations.append(entry)
@@ -3577,9 +3604,12 @@ def check_entry(
     fixable=False,
     selectable=False,
     version="",
+    step="",
 ) -> dict:
-    """One validator's result as the hub's publish window shows it."""
+    """One validator's result as the hub's publish window shows it. ``step`` is its step in a
+    workflow file; without one it is the validator's name."""
     return {
+        "step": step or plugin,
         "plugin": plugin,
         "label": label or plugin,
         "version": str(version or ""),
@@ -3652,9 +3682,27 @@ def _overlaid(settings, over) -> dict:
     return out
 
 
+def _extract_ids(workflow, runner) -> set:
+    """The ids of the steps that are extracts, whether or not they are loaded here."""
+    return {
+        step.id
+        for step in workflow.steps
+        if step.kind == "extractor"
+        or (not step.kind and _is_loaded(runner, "extractor", step.plugin))
+    }
+
+
+def _choice_names(step, extract_ids) -> tuple:
+    """What a choice of the artist may call ``step``: its id, and its plugin's name unless
+    that is an extract's id, which means that extract only. (The first step of a plugin
+    usually has the plugin's own name.)"""
+    return (step.id,) if step.plugin in extract_ids else (step.plugin, step.id)
+
+
 def _tailored_file(workflow, runner, options, out):
     """A workflow file with the artist's choices for this publish (TM5-199). A choice names
-    a step by its id, or every step of a plugin by the plugin's name. An optional extract
+    a step by its id, or every step of a plugin by the plugin's name; a name that is an
+    extract's id means that step only (``_choice_names``). An optional extract
     switched off stays in the workflow, marked ``off``: the run records it as skipped, and
     the steps that need its file are skipped too."""
     skip = set(options.get("skip") or ())
@@ -3663,8 +3711,12 @@ def _tailored_file(workflow, runner, options, out):
         return workflow
     steps = []
     extracts = []  # the extracts that can run here; the run reports the others
+    extract_ids = _extract_ids(workflow, runner)
     for step in workflow.steps:
-        run_settings = _overlaid(chosen.get(step.plugin), chosen.get(step.id))
+        names = _choice_names(step, extract_ids)
+        run_settings: Dict[str, Any] = {}
+        for name in names:
+            run_settings = _overlaid(run_settings, chosen.get(name))
         if run_settings:
             step = dataclasses.replace(step, run_settings=run_settings)
         info = None
@@ -3674,7 +3726,7 @@ def _tailored_file(workflow, runner, options, out):
             except KeyError:
                 pass
         if info is not None:
-            if skip.intersection((step.id, step.plugin)):
+            if skip.intersection(names):
                 if getattr(info.plugin, "optional", False):
                     step = dataclasses.replace(step, off=True)
                 else:
@@ -3702,8 +3754,12 @@ def _tailored(workflow, runner, options, out, overrides=None):
     if not (skip or chosen or overrides):
         return workflow
     steps = []
+    extract_ids = _extract_ids(workflow, runner)
     for step in workflow.steps:
-        if step.kind == "extractor" and step.plugin in skip:
+        # The publish window names an extract by its step here too.
+        extract = step.kind == "extractor"
+        names = _choice_names(step, extract_ids) if extract else (step.plugin,)
+        if step.kind == "extractor" and skip.intersection(names):
             try:
                 optional = getattr(
                     runner.registry.get("extractor", step.plugin, runner.dcc).plugin,
@@ -3718,8 +3774,9 @@ def _tailored(workflow, runner, options, out, overrides=None):
             out.append("%s cannot be switched off; it ran." % step.plugin)
         if overrides.get(step.plugin) and not step.settings:
             step = dataclasses.replace(step, settings=dict(overrides[step.plugin]))
-        if chosen.get(step.plugin):
-            step = dataclasses.replace(step, run_settings=dict(chosen[step.plugin]))
+        run_settings = next((chosen[name] for name in names if chosen.get(name)), None)
+        if run_settings:
+            step = dataclasses.replace(step, run_settings=dict(run_settings))
         steps.append(step)
     if any(s.kind == "extractor" for s in workflow.steps) and not any(
         s.kind == "extractor" for s in steps
@@ -3809,7 +3866,10 @@ def _ignore_reasons(ignore) -> dict:
     return {str(name): "" for name in ignore or ()}
 
 
-def _validation_entry(plugin, label, version, target, state, message, ignorable, ignored, reasons):
+def _validation_entry(
+    plugin, label, version, target, state, message, ignorable, ignored, reasons, step=""
+):
+    """``reasons`` is what the artist said, by step id or by validator."""
     entry = {
         "plugin": plugin,
         "label": label or plugin,
@@ -3821,7 +3881,7 @@ def _validation_entry(plugin, label, version, target, state, message, ignorable,
         "ignored": bool(ignored),
     }
     if ignored:
-        entry["reason"] = reasons.get(plugin, "")
+        entry["reason"] = reasons.get(step) or reasons.get(plugin, "")
     return entry
 
 
@@ -3868,9 +3928,17 @@ def _workflow_validations(runner, result, reasons, required) -> list:
                 ignorable,
                 bool(getattr(outcome, "ignored", False)),
                 reasons,
+                step["id"],
             )
         )
+    said: Dict[str, list] = {}
+    for entry in entries:
+        if entry.get("reason"):
+            said.setdefault(entry["plugin"], []).append(entry["reason"])
     entries = worst_per_validator(entries)
+    for entry in entries:
+        if entry["ignored"]:  # the reasons of its other steps too: one entry stands for all
+            entry["reason"] = "; ".join(dict.fromkeys(said.get(entry["plugin"], ())))
     seen = {entry["plugin"] for entry in entries}
     for name in required:
         if name in seen:

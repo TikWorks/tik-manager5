@@ -82,6 +82,7 @@ def test_validate_runs_every_check_without_publishing(session, project, handler)
     assert result.message == "2 of 2 checks failed: Freeze Transforms, No TODO left."
     checks = {c["plugin"]: c for c in result.checks}
     assert checks["no_todo"] == {
+        "step": "no_todo",
         "plugin": "no_todo",
         "label": "No TODO left",
         "version": "2",
@@ -273,6 +274,44 @@ def test_validate_runs_the_workflow_files_checks_with_their_step_settings(
     checks = workflow_session.validate().checks
     assert [c["plugin"] for c in checks] == ["no_todo", "suffix"]
     assert checks[1]["message"] == "Looked for _category"
+
+
+@pytest.fixture
+def two_step_session(workflow_session, project):
+    """The workflow file runs ``suffix`` twice, with another ending each time."""
+    from tik_manager5.workflows import Step, Workflow, library_for
+
+    library_for(project["engine"]).write(
+        Workflow(
+            name="anim",
+            steps=(
+                Step("suffix", "suffix", kind="validator", settings={"ending": "_file"}),
+                Step("suffix-2", "suffix", kind="validator", settings={"ending": "_second"}),
+                Step("source", "source", kind="extractor"),
+            ),
+        ),
+        overwrite=True,
+    )
+    return workflow_session
+
+
+def test_validate_runs_every_step_of_a_plugin_with_its_own_settings(two_step_session, handler):
+    def seen(checks):
+        return [(c["step"], c["plugin"], c["message"]) for c in checks]
+
+    first = ("suffix", "suffix", "Looked for _file")
+    second = ("suffix-2", "suffix", "Looked for _second")
+    assert seen(two_step_session.validate().checks) == [first, second]
+    assert seen(two_step_session.validate("suffix-2").checks) == [second]
+    assert seen(two_step_session.validate("suffix").checks) == [first]
+    handler.modified = True
+    assert seen(two_step_session.save().checks) == [first, second]
+
+
+def test_fix_acts_on_the_step_it_names(two_step_session):
+    asked = two_step_session.fix("suffix-2")
+    assert not asked.ok and asked.message.endswith("cannot fix.")
+    assert [c["step"] for c in asked.checks] == ["suffix-2"]
 
 
 def test_the_checks_after_a_save_use_the_workflow_files_settings(workflow_session, handler):

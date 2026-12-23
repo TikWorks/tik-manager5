@@ -264,3 +264,99 @@ def test_a_bad_progress_answer_stops_the_polling(qtbot, monkeypatch):
     monkeypatch.setattr(QMessageBox, "question", lambda *a: pytest.fail("asked"))
     window.reject()  # nothing runs any more: closes without asking
     assert not window.isVisible()
+
+
+def _check(step, plugin, label):
+    return {
+        "step": step,
+        "plugin": plugin,
+        "label": label,
+        "state": "idle",
+        "message": "",
+        "fixable": True,
+        "selectable": False,
+        "ignorable": True,
+    }
+
+
+#: A workflow file with two steps of one plugin, twice. As the graph names them, the first has
+#: the plugin's own name.
+STEPS_PLAN = dict(
+    PLAN,
+    validations=[
+        _check("naming", "naming", "Naming"),
+        _check("ngons", "ngons", "N-gons"),
+        _check("naming-2", "naming", "Naming"),
+    ],
+    extracts=[
+        dict(PLAN["extracts"][0], step="source"),
+        dict(PLAN["extracts"][1], step="alembic"),
+        dict(PLAN["extracts"][1], step="alembic-2"),
+    ],
+)
+
+
+def test_two_steps_of_one_extract_are_two_rows(qtbot):
+    window, api = _publish_window(qtbot, STEPS_PLAN)
+    boxes = [_extract_box(window, step) for step in ("source", "alembic", "alembic-2")]
+    assert [b.text() for b in boxes] == ["Source", "Alembic (alembic)", "Alembic (alembic-2)"]
+    window.extracts.selectRow(window._extract_row("alembic"))
+    window.form.editors[("step",)][0].setText("0.5")
+    window.extracts.selectRow(window._extract_row("alembic-2"))
+    assert window.form.editors[("step",)][0].text() == ""  # the other step's value is not here
+    window.form.editors[("step",)][0].setText("0.25")
+    boxes[1].setChecked(False)
+    window._finished({"ok": False, "message": "boom"})  # reads the plan again
+    assert _extract_box(window, "alembic-2").isChecked()
+    window.notes.setPlainText("Final")
+    window.publish()
+    sent = next(params for method, params in api.calls if method == "dcc.publish_start")
+    assert sent["skip"] == ["alembic"]
+    assert sent["settings"] == {"alembic": {"step": 0.5}, "alembic-2": {"step": 0.25}}
+    window._show_event(
+        {"step": "alembic-2", "plugin": "alembic", "kind": "extractor", "state": "ok"}
+    )
+    states = [window.extracts.item(row, 2).text() for row in range(3)]
+    assert states == ["Not run", "Not run", "Passed"]
+    window._timer.stop()
+
+
+def test_two_steps_of_one_check_are_run_and_ignored_apart(qtbot):
+    window, api = _publish_window(qtbot, STEPS_PLAN)
+    assert [window.table.item(row, 0).text() for row in range(3)] == [
+        "Naming (naming)",
+        "N-gons",
+        "Naming (naming-2)",
+    ]
+    failed = dict(_check("naming-2", "naming", "Naming"), state="failed", message="Bad name")
+    window._checked({"checks": [failed, dict(failed, step="naming")]})
+    assert window.blocking() == ["Naming (naming)", "Naming (naming-2)"]
+    asked = []
+    window.ask_reason = lambda label: asked.append(label) or "The rig needs it"
+    window.set_ignored("naming-2", True)
+    assert asked == ["Naming (naming-2)"]
+    assert window.blocking() == ["Naming (naming)"]
+    assert window.options()["ignore"] == {"naming-2": "The rig needs it"}
+    window.show_plan(STEPS_PLAN)  # read again: the reason stays
+    assert window.options()["ignore"] == {"naming-2": "The rig needs it"}
+    window.validate("naming-2")
+    window.fix("naming")
+    assert api.calls[-2:] == [
+        ("dcc.validate", {"plugin": "naming-2"}),
+        ("dcc.fix", {"plugin": "naming"}),
+    ]
+    window._show_event({"step": "naming-2", "plugin": "naming", "kind": "validator", "state": "ok"})
+    states = {step: check["state"] for step, check in window.checks.items()}
+    assert states["naming-2"] == "ok" and states["naming"] != "ok"
+
+
+def test_progress_of_a_category_publish_finds_its_rows_by_plugin(qtbot):
+    """A category's checks are named by plugin, while the run names its steps."""
+    plan = dict(PLAN, validations=[_check("AbcCheck", "AbcCheck", "Abc")])
+    window, _api = _publish_window(qtbot, plan)
+    window._show_event(
+        {"step": "abccheck", "plugin": "AbcCheck", "kind": "validator", "state": "ok"}
+    )
+    window._show_event({"step": "source-2", "plugin": "source", "kind": "extractor", "state": "ok"})
+    assert window.checks["AbcCheck"]["state"] == "ok"
+    assert window.extracts.item(0, 2).text() == "Passed"

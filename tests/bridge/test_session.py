@@ -1177,8 +1177,12 @@ def _recorded_steps(result):
 def test_the_publish_window_follows_the_workflow_file(file_session):
     plan = file_session.publish_plan()
     assert plan["ok"], plan["message"]
-    # The file's run order, each plugin once, no package check and none of the category's.
-    assert [v["plugin"] for v in plan["validations"]] == ["strict", "ngons"]
+    # The file's run order, a row per step, no package check and none of the category's.
+    assert [(v["step"], v["plugin"]) for v in plan["validations"]] == [
+        ("strict", "strict"),
+        ("mesh", "ngons"),
+        ("strict_again", "strict"),
+    ]
     assert [(e["plugin"], e["step"]) for e in plan["extracts"]] == [
         ("source", "source"),
         ("alembic", "abc"),
@@ -1204,6 +1208,7 @@ def test_the_publish_window_shows_a_workflow_check_this_dcc_does_not_have(file_s
         ("gone_check", "unavailable"),
         ("strict", "idle"),
         ("ngons", "idle"),
+        ("strict", "idle"),
     ]
 
 
@@ -1342,6 +1347,81 @@ def test_a_plugin_name_switches_off_every_step_of_it_and_an_id_only_one(file_ses
     assert (steps["abc"]["state"], steps["abc_two"]["state"]) == ("ok", "skipped")
     steps = _recorded_steps(file_session.publish(notes="n", skip=["alembic"]))
     assert (steps["abc"]["state"], steps["abc_two"]["state"]) == ("skipped", "skipped")
+
+
+def test_a_step_named_after_its_plugin_is_still_one_step(file_session, project):
+    """The graph names the first step of a plugin after it (``alembic``, ``alembic-2``), so a
+    choice that is a step's id is never read as every step of that plugin."""
+    from tik_manager5.workflows import Step
+
+    def two(steps):
+        first = dataclasses.replace(steps[4], id="alembic")
+        check = dataclasses.replace(steps[5], after=("alembic",))
+        second = Step(
+            "alembic-2",
+            "alembic",
+            kind="extractor",
+            produces=("alembic_two",),
+            settings={"suffix": "_two"},
+        )
+        return [*steps[:4], first, check, second]
+
+    _rewrite_workflow(project, two)
+    steps = _recorded_steps(file_session.publish(notes="n", skip=["alembic"]))
+    assert (steps["alembic"]["state"], steps["alembic-2"]["state"]) == ("skipped", "ok")
+    result = file_session.publish(notes="n", settings={"alembic": {"sub_steps": 4}})
+    steps = _recorded_steps(result)
+    assert steps["alembic"]["settings"]["sub_steps"] == {"value": 4, "source": "artist"}
+    assert "sub_steps" not in steps["alembic-2"]["settings"]
+
+
+def test_a_categorys_extract_can_be_named_by_its_step(file_session, project):
+    """Without a workflow file the window sends the steps the plan gave it too."""
+    project["engine"].set_metadata(project["shot"].id, "publish_workflow", "default")
+
+    class Abc(file_session._runner.registry.get("extractor", "alembic", "maya").plugin):
+        name = "AbcExport"
+
+    file_session._runner.registry.register(Abc)
+    project["engine"].set_setting(
+        "categories", "Animation", {"validations": ["ngons"], "extracts": ["source", "AbcExport"]}
+    )
+    extracts = file_session.publish_plan()["extracts"]
+    assert [(e["step"], e["plugin"]) for e in extracts][1] == ("abcexport", "AbcExport")
+    result = file_session.publish(notes="n", settings={"abcexport": {"sub_steps": 4}})
+    recorded = _recorded_steps(result)["abcexport"]
+    assert recorded["settings"]["sub_steps"] == {"value": 4, "source": "artist"}
+    assert "abcexport" not in _recorded_steps(file_session.publish(notes="n", skip=["abcexport"]))
+
+
+def _failing_strict(file_session):
+    """``strict`` fails in every step that runs it, and may be ignored."""
+    from tik_manager5 import plugins
+
+    registry = file_session._runner.registry
+    strict, ngons = (registry.get("validator", n, "maya").plugin for n in ("strict", "ngons"))
+    ngons.check = strict.check  # the other checks are made from Strict
+    strict.check = lambda self, context: plugins.ValidationResult.failed("Not strict.")
+
+
+def test_ignoring_a_step_ignores_no_other_step_of_its_plugin(file_session):
+    _failing_strict(file_session)
+    result = file_session.publish(notes="n", ignore={"strict": "Known"})
+    assert not result.ok and result.message == "Validation failed; nothing was published."
+    states = {e["step"]: e.get("ignored") for e in file_session.progress if "ignored" in e}
+    assert states["strict"] is True and states["strict_again"] is False
+
+
+def test_an_ignored_step_keeps_its_reason_on_the_publish_version(file_session):
+    _failing_strict(file_session)
+    result = file_session.publish(
+        notes="n", ignore={"strict": "Known", "strict_again": "Fixed on the farm"}
+    )
+    assert result.ok, (result.message, result.details)
+    (strict,) = [
+        v for v in result.publish_version.body["validations"] if v["plugin"] == "strict"
+    ]  # one result per validator, with what was said about each of its steps
+    assert strict["ignored"] and strict["reason"] == "Known; Fixed on the farm"
 
 
 def test_a_required_extract_of_a_workflow_file_cannot_be_switched_off(file_session):

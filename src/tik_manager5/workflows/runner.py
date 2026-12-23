@@ -579,11 +579,11 @@ class WorkflowRunner(PublishRunner):
         publish window's live rows; an exception it raises is logged and ignored. It hears
         a left-out step's result once, before the first step runs.
 
-        ``ignore`` holds plugin names or step ids whose ignorable failures the artist
-        chose to ignore. ``run_dir`` turns on resuming; ``scene_hash`` (the saved
-        scene's content hash) lets steps that read the scene be reused, and without
-        it they always run. Never raises for a plugin's sake; raises
-        :class:`WorkflowError` when the workflow cannot run at all.
+        ``ignore`` holds step ids or plugin names (every step of that plugin, unless a check
+        has the name as its id) whose ignorable failures the artist chose to ignore.
+        ``run_dir`` turns on resuming; ``scene_hash`` (the saved scene's content hash) lets
+        steps that read the scene be reused, and without it they always run. Never raises
+        for a plugin's sake; raises :class:`WorkflowError` when the workflow cannot run at all.
         """
         bound = self.bind(workflow)
         if output_dir is None and prepare is None and any(s.needs_output for s in bound.steps):
@@ -774,9 +774,13 @@ class WorkflowRunner(PublishRunner):
         outcome.inputs_hash = inputs_hash
         outcome.settings = resolved.to_dict()
         if outcome.state == "failed" and outcome.validation is not None:
-            outcome.ignored = outcome.validation.ignorable and bool(
-                {step.id, step.info.name} & ignore
+            # A name that is a check's step id means that step only, though the first step of
+            # a plugin usually has the plugin's own name.
+            named = step.id in ignore or (
+                step.info.name in ignore
+                and not any(s.id == step.info.name for s in bound.steps if s.kind == "validator")
             )
+            outcome.ignored = outcome.validation.ignorable and named
         if outcome.kind == "extractor":
             output.written.extend(Path(e.path) for e in outcome.elements)
         if run is not None:

@@ -970,7 +970,7 @@ class DetailsPanel(QFrame):
         rows.setContentsMargins(0, 0, 0, 0)
         rows.setSpacing(4)
         for check in issues:
-            plugin = str(check.get("plugin"))
+            plugin = str(check.get("step") or check.get("plugin"))
             line = QHBoxLayout()
             state = str(check.get("state"))
             name = _label(str(check.get("label") or check.get("plugin")), "", wrap=True)

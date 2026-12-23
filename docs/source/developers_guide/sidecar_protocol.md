@@ -2556,6 +2556,7 @@ publish_version_id?, checks: Check[]}`; a refused action is `ok: false`, not an 
 
 ```ts
 Check = {                               // one validator's result (dcc.validate, fix, select)
+  step: string,                         // its step in the selected workflow file, else the plugin
   plugin: string, label: string, version: string,
   state: "ok" | "warning" | "failed" | "unavailable",
   message: string, items: string[],     // what it found (node names, say)
@@ -2644,7 +2645,9 @@ to with this publish (`""` leaves it; left out, the link's `publish_status`); a 
 studio keeps for supervisors (`publish.tracker_statuses`) is dropped and `details` says so.
 The post carries the publish version's thumbnail and its preview movie. `skip` names optional
 extracts the artist switched off (a required one runs anyway, and says so); `settings` are
-the artist's values per extract for this publish, on top of the category's. Validates,
+the artist's values per extract for this publish, on top of the category's. `ignore`, `skip`
+and `settings` name a step by its id (`step` in the plan), or every step of a plugin by the
+plugin's name; a name that is a step's id means that step only. Validates,
 extracts and publishes the open work version. The publish comes only from a sealed work
 version (TM5-106): unsaved changes, a scene file saved over outside Tik Manager, or a
 scene check's fix are first saved over the open work version, which the engine re-records
@@ -2667,7 +2670,7 @@ PublishPlan = {
   expected_number: integer,              // about which publish version (never reserved)
   modified: boolean, scene_hash: string | null,
   validations: Check[],                  // state "idle" (or "unavailable")
-  extracts: {plugin, label, optional, description, outputs: string[],
+  extracts: {step, plugin, label, optional, description, outputs: string[],
              settings: CatalogPlugin["settings"], values: object,
              sources: {[dotted_key: string]: {source: "studio" | "project" | "workflow"
                        | "category" | "metadata" | "artist", key?: string, from?: string}}}[],
@@ -2697,12 +2700,14 @@ answered while the publish holds the DCC's main thread, so a window can poll it.
 `{handle, plugin?: string | null}` → `DccResult` with `checks` and `scene_hash` (results
 are stale once the saved scene's hash changes). Runs the scene
 validators a publish would (the category's `validations` when it lists them, else
-every validator enabled by default here), or just `plugin`, without publishing.
+every validator enabled by default here), or just `plugin`, without publishing. When a
+workflow file is selected these are its steps, each with its own settings, and `plugin` may
+be a step's id.
 `ok` is false when a check failed. A validator the category lists that is not
 loaded in this DCC is `unavailable`.
 
 #### `dcc.fix`, `dcc.select`
-`{handle, plugin}` → `DccResult`. Runs the validator's Fix on what it last found
+`{handle, plugin}` → `DccResult`, `plugin` as in `dcc.validate`. Runs the validator's Fix on what it last found
 (`checks` holds the new result) or selects those items in the scene. A validator
 without a Fix or Select says so with `ok: false`.
 

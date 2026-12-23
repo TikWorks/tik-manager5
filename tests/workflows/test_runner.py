@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 
 import pytest
@@ -344,6 +345,31 @@ def test_default_workflow_matches_publish_runner(tmp_path, state):
     ]
     assert [(r, p.name) for r, p in new.elements] == [(r, p.name) for r, p in old.elements]
     assert new.ok == old.ok
+
+
+def test_ignoring_a_step_by_its_id_ignores_that_step_only(tmp_path):
+    STATE["ngons_fail"] = True
+    wf = Workflow(
+        name="two",
+        steps=(
+            Step("ngons", "ngons", kind="validator"),
+            Step("ngons-2", "ngons", kind="validator"),
+            Step("source", "source", kind="extractor"),
+        ),
+    )
+
+    def ignored(*names):
+        result = WorkflowRunner(registry(), "maya").run_workflow(
+            wf, output_dir=tmp_path, ignore=names
+        )
+        return [step.ignored for step in result.steps if step.plugin == "ngons"]
+
+    assert ignored("ngons") == [True, False]  # a step's id, though it is the plugin's name too
+    assert ignored("ngons-2") == [False, True]
+    assert ignored("ngons", "ngons-2") == [True, True]
+    renamed = [dataclasses.replace(s, id=s.id.replace("ngons", "mesh")) for s in wf.steps]
+    wf = dataclasses.replace(wf, steps=tuple(renamed))
+    assert ignored("ngons") == [True, True]  # no step is named so: the plugin, everywhere
 
 
 def test_ignored_and_stop_on_failed_match_publish_runner(tmp_path):
