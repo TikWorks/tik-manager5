@@ -918,6 +918,30 @@ class Engine:
         self.authorize("read", version_id)
         return previews_of(self.index, self.index.get(version_id))
 
+    # Artist review (TM5-200) --------------------------------------------------------
+    def send_to_review(
+        self,
+        version_id: str,
+        note: str = "",
+        *,
+        preview: str | None = None,
+        reviewers: Iterable[str] = (),
+        answered: Iterable[str] = (),
+    ) -> Record:
+        """Send a work or publish version for review (``engine.reviews.send``). Returns the
+        ``review`` record: the open one when the version is already in review."""
+        from tik_manager5.engine import reviews
+
+        return reviews.send(
+            self, version_id, note, preview=preview, reviewers=reviewers, answered=answered
+        )
+
+    def withdraw_review(self, version_id: str) -> Record:
+        """Take a version back out of review."""
+        from tik_manager5.engine import reviews
+
+        return reviews.withdraw(self, version_id)
+
     def history(self, record_id: str) -> list[dict[str, Any]]:
         """Who changed what on this record, from which machine, in causal order (TM5-125)."""
         from tik_manager5.engine.history import history

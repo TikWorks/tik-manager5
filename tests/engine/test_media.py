@@ -118,3 +118,43 @@ def test_a_bundled_ffmpeg_is_found(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "executable", str(python))
     monkeypatch.delenv("TIK_FFMPEG", raising=False)
     assert media.find_ffmpeg() == str(bundled)
+
+
+def test_probe_returns_none_without_ffmpeg(tmp_path):
+    movie = tmp_path / "a.mp4"
+    movie.write_bytes(b"mp4")
+    assert media.probe(movie, ffmpeg=str(tmp_path / "no_ffmpeg")) == (None, None)
+
+
+def _movie(folder, frames, fps):
+    """``frames`` numbered images made into a movie at ``fps``."""
+    images = folder / "images"
+    images.mkdir()
+    subprocess.run(
+        [
+            media.find_ffmpeg(None), "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+            "-i", "testsrc=size=64x64:rate=24", "-frames:v", str(frames),
+            "-start_number", "1001", str(images / "cam.%04d.png"),
+        ],
+        check=True,
+    )  # fmt: skip
+    return media.sequence_to_video(
+        {"pattern": "cam.####.png", "first": 1001, "padding": 4},
+        images,
+        folder / "cam.mp4",
+        fps=fps,
+    )
+
+
+@pytest.mark.skipif(not media.find_ffmpeg(None), reason="needs ffmpeg")
+def test_probe_counts_frames_of_a_made_movie(tmp_path):
+    assert media.probe(_movie(tmp_path, 5, 24)) == (5, 24.0)
+
+
+@pytest.mark.skipif(not media.find_ffmpeg(None), reason="needs ffmpeg")
+def test_probe_never_raises_on_what_is_not_a_movie(tmp_path):
+    broken = tmp_path / "broken.mp4"
+    broken.write_bytes(b"mp4")
+    _movie(tmp_path, 1, 24)
+    for path in (broken, tmp_path / "gone.mp4", tmp_path / "images" / "cam.1001.png", "a\0.mp4"):
+        assert media.probe(path) == (None, None)

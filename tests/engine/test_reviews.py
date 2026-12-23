@@ -6,15 +6,18 @@ from __future__ import annotations
 import pytest
 
 from tests.grant_helper import grant
+from tik_manager5 import media
 from tik_manager5.core.annotations import RESERVED_ANNOTATION_FIELDS, is_annotation_field
 from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.core.ids import new_id
 from tik_manager5.core.records import Record
 from tik_manager5.engine import GrantPolicy
 from tik_manager5.engine.auth import capability_for
-from tik_manager5.engine.errors import WrongKind
+from tik_manager5.engine.errors import ReadOnlyProject, WrongKind
+from tik_manager5.engine.tasks import task_status
 
 from .conftest import ADAM
+from .test_publishing import _extract
 
 
 def _note(engine, version, author):
@@ -177,3 +180,282 @@ def test_review_is_only_for_versions_and_has_a_known_state(engine, shot, handler
         write(shot["work"].id, value)
     with pytest.raises(ValueError, match="review must be"):
         write(version.id, {**value, "state": "maybe"})
+
+
+# Sending and withdrawing ------------------------------------------------------------------
+
+
+@pytest.fixture
+def probed(monkeypatch):
+    """Every movie has 10 frames at 24 fps."""
+    monkeypatch.setattr(media, "probe", lambda path, ffmpeg=None, timeout=30: (10, 24.0))
+
+
+def _state(engine, version_id):
+    from tik_manager5.engine.reviews import review_state
+
+    return review_state(engine.index, version_id)
+
+
+def _preview(engine, version_id, movies=("main",), start=1001, end=1010, images=0):
+    """One preview run: a movie per name, and a sequence of ``images`` frames."""
+    folder = engine.new_preview_folder(version_id)
+    elements = []
+    for name in movies:
+        (folder / f"{name}.mp4").write_bytes(name.encode())
+        elements.append(("review", folder / f"{name}.mp4"))
+    if images:
+        (folder / "images").mkdir()
+        for frame in range(1001, 1001 + images):
+            (folder / "images" / f"cam.{frame}.jpg").write_bytes(b"jpg")
+        elements.append(("preview", folder / "images"))
+    settings = {"start_frame": start, "end_frame": end}
+    return engine.record_preview(version_id, folder, elements, settings=settings)
+
+
+def _reviews(engine):
+    return engine.index.records("review")
+
+
+def test_send_writes_one_review_and_the_state(engine, shot, handler, probed):
+    v = engine.new_work_version(shot["work"].id, handler)
+    preview = _preview(engine, v.id)
+    review = engine.send_to_review(v.id, "blocking pass", answered=["n1", "n2", "n1"])
+    assert review.kind == "review" and review.parent_id == v.id
+    assert review.body["media_from"] == "preview" and review.body["note"] == "blocking pass"
+    assert review.body["preview"] == preview.id
+    assert review.body["reviewers"] == [] and review.body["open_notes"] == ["n1", "n2"]
+    (m,) = review.body["media"]
+    assert (m["first_frame"], m["last_frame"], m["frames"], m["fps"]) == (1001, 1010, 10, 24.0)
+    recorded = preview.body["value"]["files"][0]
+    assert {k: m[k] for k in ("path", "role", "sha256", "size")} == recorded
+    assert engine.index.value(v.id, "review") == {
+        "state": "in_review",
+        "review": review.id,
+        "note": "blocking pass",
+    }
+    assert _state(engine, v.id) == "in_review"
+    before = engine.index.count()
+    assert engine.send_to_review(v.id).id == review.id  # not sent twice
+    assert engine.index.count() == before
+
+
+def test_a_version_never_sent_has_no_state(engine, shot, handler):
+    v = engine.new_work_version(shot["work"].id, handler)
+    assert _state(engine, v.id) is None
+
+
+def test_one_media_entry_per_camera(engine, shot, handler, probed):
+    v = engine.new_work_version(shot["work"].id, handler)
+    # The images the movies were made from are not a third thing to watch.
+    _preview(engine, v.id, movies=("camA", "camB"), images=3)
+    entries = engine.send_to_review(v.id).body["media"]
+    assert [m["path"].rsplit("/", 1)[-1] for m in entries] == ["camA.mp4", "camB.mp4"]
+
+
+def test_a_preview_without_a_movie_sends_its_sequence(engine, shot, handler):
+    v = engine.new_work_version(shot["work"].id, handler)
+    _preview(engine, v.id, movies=(), images=3, end=1003)
+    (m,) = engine.send_to_review(v.id).body["media"]
+    assert m["path"].endswith("/images/cam.1001.jpg") and m["role"] == "preview"
+    assert (m["first_frame"], m["last_frame"], m["frames"], m["fps"]) == (1001, 1003, 3, None)
+
+
+def test_frames_without_a_range_count_from_one(engine, shot, handler, probed):
+    v = engine.new_work_version(shot["work"].id, handler)
+    _preview(engine, v.id, start=None, end=None)
+    (m,) = engine.send_to_review(v.id).body["media"]
+    assert (m["first_frame"], m["last_frame"]) == (1, 10)
+
+
+def test_the_chosen_preview_is_sent_else_the_newest(engine, shot, handler, probed):
+    v = engine.new_work_version(shot["work"].id, handler)
+    first, second = _preview(engine, v.id), _preview(engine, v.id)
+    with pytest.raises(WrongKind, match="not a preview of this version"):
+        engine.send_to_review(v.id, preview=v.id)
+    assert _reviews(engine) == []
+    assert engine.send_to_review(v.id, preview=first.id).body["preview"] == first.id
+    engine.withdraw_review(v.id)
+    assert engine.send_to_review(v.id).body["preview"] == second.id
+
+
+def test_send_without_a_preview_sends_the_thumbnail(engine, shot, handler):
+    v = engine.new_work_version(shot["work"].id, handler)
+    review = engine.send_to_review(v.id)
+    assert review.body["media_from"] == "thumbnail" and review.body["preview"] is None
+    (m,) = review.body["media"]
+    assert m["path"] == v.body["thumbnail"] and m["role"] == "thumbnail"
+    assert m["size"] == 3 and len(m["sha256"]) == 64
+    assert m["frames"] is None and m["fps"] is None
+
+
+def test_send_with_nothing_to_watch_still_works(engine, shot, handler):
+    handler.thumbnail_ok = False
+    v = engine.new_work_version(shot["work"].id, handler)
+    review = engine.send_to_review(v.id)
+    assert review.body["media_from"] == "thumbnail" and review.body["media"] == []
+
+
+def test_send_without_ffmpeg_makes_stills(engine, shot, handler, monkeypatch):
+    monkeypatch.setattr(media, "probe", lambda path, ffmpeg=None, timeout=30: (None, None))
+    v = engine.new_work_version(shot["work"].id, handler)
+    _preview(engine, v.id)
+    (m,) = engine.send_to_review(v.id).body["media"]
+    assert m["frames"] is None and m["fps"] is None
+    assert (m["first_frame"], m["last_frame"]) == (1001, 1010)
+    assert _state(engine, v.id) == "in_review"
+
+
+def test_the_configured_ffmpeg_reads_the_movies(engine, shot, handler, monkeypatch, tmp_path):
+    ffmpeg = tmp_path / "my_ffmpeg"
+    ffmpeg.write_text("")
+    engine.set_setting("preview", "ffmpeg_path", str(ffmpeg))
+    used = []
+    monkeypatch.setattr(media, "probe", lambda path, ffmpeg=None: used.append(ffmpeg) or (1, 24.0))
+    v = engine.new_work_version(shot["work"].id, handler)
+    _preview(engine, v.id)
+    engine.send_to_review(v.id)
+    assert used == [str(ffmpeg)]
+
+
+def test_publish_version_uses_its_preview_elements_then_its_work_version(
+    engine, shot, handler, probed
+):
+    v = engine.new_work_version(shot["work"].id, handler)
+    own = _extract({"main": ("a.abc", b"x"), "review": ("shot_review.mp4", b"mp4")})
+    with_movie = engine.publish(v.id, own, "main")
+    without = engine.publish(v.id, _extract({"main": ("a.abc", b"x")}), "main")
+
+    assert engine.send_to_review(without.id).body["media_from"] == "thumbnail"
+    engine.withdraw_review(without.id)
+    preview = _preview(engine, v.id)
+
+    review = engine.send_to_review(with_movie.id)
+    assert review.body["media_from"] == "publish" and review.body["preview"] is None
+    (m,) = review.body["media"]
+    element = with_movie.body["elements"][1]
+    assert {k: m[k] for k in ("path", "role", "sha256", "size")} == {
+        k: element[k] for k in ("path", "role", "sha256", "size")
+    }
+    assert (m["first_frame"], m["last_frame"], m["frames"]) == (1, 10, 10)
+
+    review = engine.send_to_review(without.id)
+    assert review.body["media_from"] == "work_version" and review.body["preview"] == preview.id
+    assert review.body["media"][0]["first_frame"] == 1001
+
+
+def test_a_publish_with_a_folder_of_movies_sends_each(engine, shot, handler, probed):
+    def run(directory):
+        (directory / "a.abc").write_bytes(b"x")
+        folder = directory / "shot_review"
+        folder.mkdir()
+        for camera in ("camA", "camB"):
+            (folder / f"{camera}.mp4").write_bytes(camera.encode())
+        return [("main", directory / "a.abc"), ("review", folder)]
+
+    v = engine.new_work_version(shot["work"].id, handler)
+    published = engine.publish(v.id, run, "main")
+    entries = engine.send_to_review(published.id).body["media"]
+    base = published.body["elements"][1]["path"]
+    assert [m["path"] for m in entries] == [f"{base}/camA.mp4", f"{base}/camB.mp4"]
+    assert [m["size"] for m in entries] == [4, 4]
+
+
+def test_send_moves_the_task_to_review_when_allowed(engine, shot, handler):
+    task = shot["task"].id
+    for before, after in (
+        (None, "review"),
+        ("in_progress", "review"),
+        ("retake", "review"),
+        ("done", "done"),
+    ):
+        engine.set_task_status([task], before)
+        v = engine.new_work_version(shot["work"].id, handler)
+        engine.send_to_review(v.id)
+        assert task_status(engine.index, task) == after
+
+
+def test_send_leaves_the_task_when_the_sender_may_not_move_it(make_engine, engine, shot, handler):
+    adam = _artist(make_engine, engine, shot["project"])  # not assigned to the task
+    his = adam.new_work_version(shot["work"].id, handler)
+    adam.send_to_review(his.id)
+    assert _state(adam, his.id) == "in_review"
+    assert task_status(adam.index, shot["task"].id) == "not_started"
+
+
+def test_send_on_a_tracker_owned_task_works_and_leaves_status(engine, shot, handler):
+    link = {"id": "k1", "entity": "task"}
+    engine.annotate(shot["task"].id, "tracker.kitsu", link)
+    engine.annotate(shot["project"].id, "tracker.kitsu", {"drives_structure": True})
+    v = engine.new_work_version(shot["work"].id, handler)
+    engine.send_to_review(v.id)
+    assert _state(engine, v.id) == "in_review"
+    assert task_status(engine.index, shot["task"].id) == "not_started"
+
+
+def test_someone_elses_version_needs_review(make_engine, engine, shot, handler):
+    adam = _artist(make_engine, engine, shot["project"])
+    hers = engine.new_work_version(shot["work"].id, handler)
+    adam.refresh()
+    with pytest.raises(PermissionDenied, match="review"):
+        adam.send_to_review(hers.id)
+    assert _reviews(adam) == []
+    grant(engine, shot["project"].id, ADAM.id, shot["project"].id, ["review"])
+    adam.refresh()
+    assert adam.send_to_review(hers.id).created_by == ADAM.id
+
+
+def test_send_is_refused_where_the_project_is_read_only(engine, shot, handler):
+    v = engine.new_work_version(shot["work"].id, handler)
+    engine.ctx.read_only = lambda: "locked to another studio"
+    with pytest.raises(ReadOnlyProject, match="another studio"):
+        engine.send_to_review(v.id)
+    assert _reviews(engine) == []
+
+
+def test_reviewers_are_people_of_the_project_named_once(engine, shot, handler):
+    john = engine.create_principal(shot["project"].id, "John Smith")
+    v = engine.new_work_version(shot["work"].id, handler)
+    with pytest.raises(WrongKind, match="nobody"):
+        engine.send_to_review(v.id, reviewers=[john.id, "nobody"])
+    assert _reviews(engine) == [] and _state(engine, v.id) is None
+    review = engine.send_to_review(v.id, reviewers=[john.id, "arda", john.id])
+    assert review.body["reviewers"] == [john.id, "arda"]
+
+
+def test_withdraw_only_from_in_review_and_only_by_author_or_reviewer(
+    make_engine, engine, shot, handler
+):
+    adam = _artist(make_engine, engine, shot["project"])
+    his = adam.new_work_version(shot["work"].id, handler)
+    engine.refresh()
+    hers = engine.new_work_version(shot["work"].id, handler)
+    with pytest.raises(WrongKind, match="not in review"):
+        engine.withdraw_review(hers.id)
+    engine.send_to_review(hers.id)
+    first = adam.send_to_review(his.id)
+    with pytest.raises(PermissionDenied, match="review"):
+        adam.withdraw_review(hers.id)
+    written = adam.withdraw_review(his.id)
+    assert written.body["value"] == {"state": "withdrawn", "review": first.id, "note": ""}
+    assert _state(adam, his.id) == "withdrawn"
+    with pytest.raises(WrongKind, match="not in review"):
+        adam.withdraw_review(his.id)
+    again = adam.send_to_review(his.id)  # sent again: a new review
+    assert again.id != first.id
+    engine.withdraw_review(his.id)  # a reviewer withdraws anyone's
+    assert _state(engine, his.id) == "withdrawn"
+
+
+def test_send_refuses_a_work_or_a_deleted_version(engine, shot, handler):
+    with pytest.raises(WrongKind, match="work"):
+        engine.send_to_review(shot["work"].id)
+    v = engine.new_work_version(shot["work"].id, handler)
+    engine.delete_version(v.id)
+    with pytest.raises(WrongKind, match="deleted"):
+        engine.send_to_review(v.id)
+    under = engine.new_work_version(shot["work"].id, handler)
+    engine.delete(shot["task"].id)
+    with pytest.raises(WrongKind, match="deleted"):
+        engine.send_to_review(under.id)
+    assert _reviews(engine) == []

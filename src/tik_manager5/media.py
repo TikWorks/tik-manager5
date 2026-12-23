@@ -13,6 +13,7 @@ the bridge can call it inside a DCC.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -27,6 +28,7 @@ __all__ = [
     "VIDEO_EXTENSIONS",
     "codec_of",
     "find_ffmpeg",
+    "probe",
     "sequence_to_video",
     "video_extension",
 ]
@@ -161,6 +163,38 @@ def sequence_to_video(
         reason = detail[-1] if detail else "no output"
         raise MediaError(f"ffmpeg could not convert {pattern}: {reason}")
     return target
+
+
+def probe(
+    path: str | os.PathLike[str], ffmpeg: str | None = None, timeout: float = 30
+) -> tuple[int | None, float | None]:
+    """``(frames, fps)`` of a movie (:data:`VIDEO_EXTENSIONS`), its frames counted without
+    decoding them. ``(None, None)`` when ffmpeg is missing or fails, or the file is not a
+    movie. Never raises."""
+    ffmpeg = ffmpeg or find_ffmpeg()
+    if not ffmpeg or not str(path).lower().endswith(VIDEO_EXTENSIONS):
+        return None, None
+    try:
+        done = subprocess.run(
+            [ffmpeg, "-hide_banner", "-nostdin", "-i", str(path)]
+            + ["-map", "0:v:0", "-c", "copy", "-f", "framecrc", "-"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            check=False,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None, None
+    # framecrc writes a line per frame after its "#" header. ffmpeg's own "frame=" count
+    # is not printed for a copied stream since ffmpeg 6.
+    frames = sum(1 for line in done.stdout.splitlines() if line and not line.startswith("#"))
+    rate = re.search(r"Stream #0:.*Video:.*?([\d.]+) fps", done.stderr)
+    if done.returncode != 0 or not frames or rate is None:
+        return None, None
+    return frames, float(rate[1])
 
 
 def _number(value: float) -> str:
