@@ -530,6 +530,7 @@ def test_preview(opened, library, maya_plugin):
     assert got["dccs"] == dccs and list(got["previews"]) == dccs
     assert got["unknown"] == ["typo"]
     assert [(p["code"], p["step"]) for p in got["problems"]] == [("unknown_plugin", "typo")]
+    assert "dccs" not in got["problems"][0]
     assert got["previews"]["maya"]["unavailable"] == ["typo"]
     assert got["previews"]["houdini"]["unavailable"] == ["m", "typo"]
     assert got["previews"]["maya"]["dcc"] == "maya"
@@ -554,6 +555,104 @@ def test_preview_of_a_workflow_for_one_dcc(opened, maya_plugin):
     assert "the workflow is for maya, not houdini" in got["previews"]["houdini"]["error"]
     assert got["unknown"] == ["typo"]
     assert [p["code"] for p in got["problems"]] == ["unknown_plugin"]
+
+
+CACHE_EXTRACTOR = """
+from tik_manager5.plugins import Extractor
+
+class {cls}(Extractor):
+    name = "{name}"
+    dcc = "{dcc}"
+    role = "cache"
+"""
+
+
+@pytest.fixture
+def cache_plugins(tmp_path, monkeypatch):
+    """Two Maya extractors and a Houdini one, all writing the role ``cache``."""
+    commons = tmp_path / "commons"
+    monkeypatch.setenv("TIK_STUDIO", str(commons))
+    for name, dcc in (("m_cache", "maya"), ("m_other", "maya"), ("h_cache", "houdini")):
+        folder = commons / "plugins" / dcc
+        folder.mkdir(parents=True, exist_ok=True)
+        text = CACHE_EXTRACTOR.format(cls=name.title().replace("_", ""), name=name, dcc=dcc)
+        (folder / f"{name}.py").write_text(text)
+
+
+def _extracts(*plugins):
+    steps = [{"id": p, "plugin": p, "kind": "extractor"} for p in plugins]
+    return {"name": "draft", "steps": steps}
+
+
+def test_preview_checks_wiring_per_dcc(opened, cache_plugins):
+    """Extractors of different DCCs never run together, so one role is no collision."""
+    c = opened["call"]
+    dccs = ["maya", "houdini"]
+    got = c("workflows.preview", workflow=_extracts("source", "m_cache", "h_cache"), dccs=dccs)
+    assert got["problems"] == [] and got["unknown"] == []
+    assert got["previews"]["maya"]["unavailable"] == ["h_cache"]
+    assert got["previews"]["houdini"]["unavailable"] == ["m_cache"]
+
+    # Both in Maya: Maya cannot run it, and the problem says where.
+    got = c("workflows.preview", workflow=_extracts("source", "m_cache", "m_other"), dccs=dccs)
+    assert [(p["code"], p["step"], p["dccs"]) for p in got["problems"]] == [
+        ("duplicate_role", "m_other", ["maya"])
+    ]
+    assert list(got["previews"]["maya"]) == ["error"]
+    assert got["previews"]["houdini"]["unavailable"] == ["m_cache", "m_other"]
+
+
+def test_preview_reports_a_problem_of_several_dccs_once(opened, cache_plugins):
+    c = opened["call"]
+    needs = {"id": "v", "plugin": "no_such_check", "kind": "validator", "requires": ["usd"]}
+    draft = {"name": "draft", "steps": [{"id": "source", "plugin": "source"}, needs]}
+    dccs = ["maya", "houdini"]
+    got = c("workflows.preview", workflow=draft, dccs=dccs)
+    assert got["unknown"] == ["v"]
+    unknown, missing = got["problems"]
+    assert unknown["code"] == "unknown_plugin" and "dccs" not in unknown
+    assert missing["code"] == "missing_input" and missing["dccs"] == dccs
+    # A DCC the file is not for says nothing about its wiring.
+    got = c("workflows.preview", workflow=dict(draft, dcc="maya"), dccs=dccs)
+    assert [p.get("dccs") for p in got["problems"]] == [None, ["maya"]]
+
+
+SAME_NAME = """
+from tik_manager5.plugins import Extractor, ValidationResult, Validator
+
+class Same{base}({base}):
+    name = "same"
+    dcc = "{dcc}"
+
+    def check(self, context):
+        return ValidationResult.ok()
+"""
+
+
+def test_preview_ambiguous_plugin(opened, tmp_path, monkeypatch):
+    """A name is ambiguous when one DCC has it as both kinds, not when two DCCs differ."""
+    commons = tmp_path / "commons"
+    monkeypatch.setenv("TIK_STUDIO", str(commons))
+
+    def install(base, dcc):
+        folder = commons / "plugins" / dcc
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"same_{base.lower()}.py").write_text(SAME_NAME.format(base=base, dcc=dcc))
+
+    install("Validator", "maya")
+    install("Extractor", "houdini")
+    c = opened["call"]
+    steps = [{"id": "source", "plugin": "source"}, {"id": "s", "plugin": "same"}]
+    params = {"workflow": {"name": "draft", "steps": steps}, "dccs": ["maya", "houdini"]}
+    assert c("workflows.preview", **params)["problems"] == []
+    install("Extractor", "maya")
+    got = c("workflows.preview", **params)
+    assert [(p["code"], "dccs" in p) for p in got["problems"]] == [("ambiguous_plugin", False)]
+    assert got["unknown"] == []
+    # Maya may have an extractor here: it does not say that no step writes files.
+    params["workflow"]["steps"] = steps[1:]
+    got = c("workflows.preview", **params)
+    assert [p["code"] for p in got["problems"]] == ["ambiguous_plugin"]
 
 
 def test_preview_of_a_broken_workflow(opened):

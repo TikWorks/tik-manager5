@@ -2257,7 +2257,8 @@ WorkflowPreview = {
 WorkflowPreviews = {
   dccs: string[],
   previews: {[dcc: string]: WorkflowPreview | {error: string}},
-  problems: WorkflowProblem[], unknown: string[]   // unknown: ids of steps no DCC has
+  problems: (WorkflowProblem & {dccs?: string[]})[],   // dccs: where a wiring problem is
+  unknown: string[]                      // ids of steps no DCC has
 }
 WorkflowSelection = {
   name: string, reason: string,          // "publish_workflow names it for Model"
@@ -2292,11 +2293,20 @@ of `name` and `workflow`, as for `workflows.check`. The plugins are loaded per D
 Conditions are not evaluated: a step with a `when` counts as running.
 
 A DCC the workflow cannot run in has `{error}` in place of its preview, for example every other
-DCC when the file's own `dcc` is `maya`; the call itself does not fail. `problems` are the file's
-own and those of its plugins, looked up in all of `dccs` together, so `unknown_plugin` (and
-`unknown`) names only the steps none of them can run. A workflow with errors in the file (a
-cycle, a missing file) has them in `problems` and an `error` for every DCC; its plugins are not
-looked up then.
+DCC when the file's own `dcc` is `maya`; the call itself does not fail. A
+workflow with errors in the file (a cycle, a missing file) has them in `problems` and an `error`
+for every DCC; its plugins are not looked up then.
+
+`problems` holds each problem once:
+
+- The file's own problems, and those of finding its plugins, have no `dccs`. `unknown_plugin`
+  (and `unknown`) names only the steps none of `dccs` has a plugin for; a step only some of them
+  lack is in their `unavailable`. `ambiguous_plugin` means one DCC has the name as both a
+  validator and an extractor.
+- Everything else (`duplicate_role`, `missing_input`, `no_extractor`) is checked in each DCC with
+  that DCC's own plugins, and `dccs` lists the DCCs it was found in. Two extractors of different
+  DCCs may write the same role: they never run together. A DCC the file is not for, or
+  where a plugin is ambiguous, is not checked.
 
 #### `workflows.from_category`
 `{handle, category: string, definition?: object | null}` →

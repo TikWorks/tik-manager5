@@ -191,13 +191,44 @@ def _given(
         return library_for(engine).read(p["name"])
 
 
+#: Problems of looking a step's plugin up, not of how the steps are wired.
+_LOOKUP = ("unknown_plugin", "ambiguous_plugin")
+
+
+def _preview_problems(
+    union: list[Problem], checks: dict[str, list[Problem]]
+) -> tuple[list[Problem], list[dict[str, Any]]]:
+    """The lookup problems, from ``union`` (the check with every DCC's plugins), and the
+    wiring problems, from ``checks`` (the check in each DCC), each once with its ``dccs``.
+
+    Plugins of different DCCs never run together, so the union says nothing about wiring,
+    and a name is ambiguous only when a single DCC has it as both kinds.
+    """
+    # A DCC the file is not for would never run these steps.
+    checks = {d: ps for d, ps in checks.items() if not any(x.code == "wrong_dcc" for x in ps)}
+    ambiguous = {x.step for ps in checks.values() for x in ps if x.code == "ambiguous_plugin"}
+    lookup = [
+        x
+        for x in union
+        if x.code == "unknown_plugin" or (x.code == "ambiguous_plugin" and x.step in ambiguous)
+    ]
+    found: dict[Problem, list[str]] = {}
+    for dcc, problems in checks.items():
+        if any(x.code == "ambiguous_plugin" for x in problems):
+            continue  # which plugin runs is not known, so neither is the wiring
+        for problem in problems:
+            if problem.code not in _LOOKUP:
+                found.setdefault(problem, []).append(dcc)
+    return lookup, [dict(problem.to_dict(), dccs=dccs) for problem, dccs in found.items()]
+
+
 @method(
     "workflows.preview",
     "What a workflow does in each DCC without running it: the steps that DCC does not have, "
     "those skipped with them, and the scene file and hooks a publish adds. A saved workflow "
     "by name, or an unsaved document (workflow). A DCC the workflow cannot run in has an "
-    "error instead. Its problems are looked for in all of dccs together: a step is unknown "
-    "only when none of them has its plugin.",
+    "error instead. A step is unknown only when none of dccs has its plugin. The wiring is "
+    "checked in each DCC with that DCC's plugins; a problem found there names its dccs.",
     (
         HANDLE,
         Param("workflow", "object", required=False, nullable=True),
@@ -221,21 +252,27 @@ def _workflows_preview(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     broken = workflow is None or any(x.is_error for x in problems)
     everywhere = PluginRegistry()
     previews: dict[str, Any] = {}
+    checks: dict[str, list[Problem]] = {}
     for dcc, registry in dcc_registries(api, p["handle"], dccs=p["dccs"]):
         everywhere._replay(registry, registry.plugins(dcc=dcc))
+        if not broken:
+            checks[dcc] = check_workflow(workflow, registry, dcc)
         try:
             if broken:
                 raise WorkflowError("the workflow is not valid", problems)
             previews[dcc] = preview_workflow(workflow, registry, dcc).to_dict()
         except WorkflowError as exc:
             previews[dcc] = {"error": str(exc)}
+    wiring: list[dict[str, Any]] = []
     if not broken:
         # For any DCC: a file for one DCC would look its plugins up in that one alone.
-        problems = problems + check_workflow(replace(workflow, dcc="*"), everywhere)
+        union = check_workflow(replace(workflow, dcc="*"), everywhere)
+        lookup, wiring = _preview_problems(union, checks)
+        problems = problems + lookup
     return {
         "dccs": list(previews),
         "previews": previews,
-        "problems": _problems(problems),
+        "problems": _problems(problems) + wiring,
         "unknown": [x.step for x in problems if x.code == "unknown_plugin"],
     }
 

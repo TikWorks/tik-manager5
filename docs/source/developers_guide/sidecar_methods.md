@@ -2360,7 +2360,7 @@ Result: `WorkflowList`
 
 ### `workflows.preview`
 
-What a workflow does in each DCC without running it: the steps that DCC does not have, those skipped with them, and the scene file and hooks a publish adds. A saved workflow by name, or an unsaved document (workflow). A DCC the workflow cannot run in has an error instead. Its problems are looked for in all of dccs together: a step is unknown only when none of them has its plugin.
+What a workflow does in each DCC without running it: the steps that DCC does not have, those skipped with them, and the scene file and hooks a publish adds. A saved workflow by name, or an unsaved document (workflow). A DCC the workflow cannot run in has an error instead. A step is unknown only when none of dccs has its plugin. The wiring is checked in each DCC with that DCC's plugins; a problem found there names its dccs.
 
 Params:
 
