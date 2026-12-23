@@ -286,6 +286,15 @@ def test_a_plan_lists_left_out_steps_as_not_running():
     ]
 
 
+@pytest.mark.parametrize("dcc", ["", "*"])
+def test_a_left_out_step_reads_well_when_no_dcc_is_known(tmp_path, dcc):
+    wf = workflow(Step("gone", "gone", kind="validator"), Step("source", "source"))
+    runner = WorkflowRunner(registry(Source), dcc)
+    result = runner.run_workflow(wf, output_dir=tmp_path)
+    assert result.result("gone").message == "Not available in this DCC."
+    assert runner.plan(wf)[0].reason == "not available in this DCC"
+
+
 # Parity with PublishRunner ------------------------------------------------------------
 
 
@@ -494,7 +503,7 @@ def test_inputs_flow_only_where_required(tmp_path):
     assert CALLS == ["source", "alembic", "usd:source", "abc_check:alembic,source,usd", "count:3"]
 
 
-def test_a_missing_input_at_run_time_fails_the_step(tmp_path):
+def test_a_step_is_skipped_when_the_plugin_it_needs_skipped_itself(tmp_path):
     STATE.update(alembic_skip=True)
     reg = registry(Source, Alembic, AbcCheck)
     wf = workflow(Step("source", "source"), Step("abc", "alembic"), Step("check", "abccheck"))
@@ -502,10 +511,138 @@ def test_a_missing_input_at_run_time_fails_the_step(tmp_path):
     assert [(r.step, r.state) for r in result.steps] == [
         ("source", "ok"),
         ("abc", "skipped"),
-        ("check", "failed"),
+        ("check", "skipped"),
     ]
-    assert "needs 'alembic'" in result.result("check").message
+    assert result.result("check").message == "Skipped: Alembic did not run."
+    assert result.package_report.passed and result.ok
+
+
+# A skip travels down the wire ---------------------------------------------------------
+
+OFF = Condition("metadata", "mode", "equals", "anim")  # the default context has no mode
+
+
+class FromUsd(Extractor):
+    role = "preview"
+    requires = ("usd",)
+
+    def extract(self, output_dir, context):
+        CALLS.append("preview")
+        path = Path(output_dir) / "preview.png"
+        path.write_text("png")
+        return [self.element(path)]
+
+
+class UsdAndAbcCheck(Validator):
+    target = "package"
+    requires = ("usd", "alembic")
+
+    def check(self, context):
+        CALLS.append("both")
+        return ValidationResult.ok()
+
+
+def _chain(alembic_step):
+    return workflow(
+        Step("source", "source", kind="extractor"),
+        alembic_step,
+        Step("abc_check", "abccheck", kind="validator"),
+    )
+
+
+@pytest.mark.parametrize(
+    "alembic_step, plugins, label",
+    [
+        (
+            Step("alembic", "alembic", kind="extractor", when=OFF),
+            (Source, Alembic, AbcCheck),
+            "Alembic",
+        ),
+        (
+            Step("alembic", "alembic", kind="extractor", off=True),
+            (Source, Alembic, AbcCheck),
+            "Alembic",
+        ),
+        (Step("alembic", "alembic", kind="extractor"), (Source, AbcCheck), "alembic"),
+    ],
+    ids=["condition", "switched_off", "not_in_this_dcc"],
+)
+def test_a_step_is_skipped_when_the_file_it_needs_was_skipped(
+    tmp_path, alembic_step, plugins, label
+):
+    runner = WorkflowRunner(registry(*plugins), dcc="maya")
+    result = runner.run_workflow(_chain(alembic_step), output_dir=tmp_path)
+    check = result.result("abc_check")
+    assert (check.state, check.message) == ("skipped", f"Skipped: {label} did not run.")
+    assert check.validation is None
+    assert CALLS == ["source"]
+    assert result.ok
+
+
+def test_a_step_still_fails_when_the_file_it_needs_failed(tmp_path):
+    STATE["alembic_fail"] = True
+    runner = WorkflowRunner(registry(Source, Alembic, AbcCheck), dcc="maya")
+    step = Step("alembic", "alembic", kind="extractor")
+    result = runner.run_workflow(_chain(step), output_dir=tmp_path)
+    check = result.result("abc_check")
+    assert check.state == "failed"
+    assert "which no earlier step wrote in this run" in check.message
     assert not result.package_report.passed and not result.ok
+
+
+def test_a_skip_travels_through_every_step_down_the_wire(tmp_path):
+    wf = workflow(
+        Step("abc", "alembic"),
+        Step("source", "source", when=OFF),
+        Step("usd", "needssource"),
+        Step("preview", "fromusd"),
+    )
+    reg = registry(Source, Alembic, NeedsSource, FromUsd)
+    result = WorkflowRunner(reg, "maya").run_workflow(wf, output_dir=tmp_path)
+    assert [(r.step, r.state) for r in result.steps] == [
+        ("abc", "ok"),
+        ("source", "skipped"),
+        ("usd", "skipped"),
+        ("preview", "skipped"),
+    ]
+    assert result.result("usd").message == "Skipped: Source did not run."
+    assert result.result("preview").message == "Skipped: NeedsSource did not run."
+    assert CALLS == ["alembic"] and result.ok
+
+
+def test_a_package_validator_that_needs_no_role_runs_after_a_skip(tmp_path):
+    wf = workflow(
+        Step("source", "source"), Step("abc", "alembic", when=OFF), Step("count", "packagecount")
+    )
+    reg = registry(Source, Alembic, PackageCount)
+    result = WorkflowRunner(reg, "maya").run_workflow(wf, output_dir=tmp_path)
+    assert [r.state for r in result.steps] == ["ok", "skipped", "ok"]
+    assert CALLS == ["source", "count:1"]
+
+
+def test_a_failed_file_outweighs_a_skipped_one(tmp_path):
+    STATE["alembic_fail"] = True
+    wf = workflow(
+        Step("source", "source"),
+        Step("usd", "needssource", when=OFF),
+        Step("abc", "alembic"),
+        Step("both", "usdandabccheck"),
+    )
+    reg = registry(Source, Alembic, NeedsSource, UsdAndAbcCheck)
+    result = WorkflowRunner(reg, "maya").run_workflow(wf, output_dir=tmp_path)
+    assert result.result("both").state == "failed"
+
+
+def test_an_unavailable_validator_is_never_the_missing_writer(tmp_path):
+    wf = workflow(
+        Step("gone", "gone", kind="validator"),
+        Step("source", "source", produces=("source", "alembic")),  # says more than it writes
+        Step("check", "abccheck"),
+    )
+    reg = registry(Source, AbcCheck)
+    result = WorkflowRunner(reg, "maya").run_workflow(wf, output_dir=tmp_path)
+    assert result.result("gone").state == "unavailable"
+    assert result.result("check").state == "failed"
 
 
 def test_writers_need_an_output_folder():

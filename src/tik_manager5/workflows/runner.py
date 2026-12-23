@@ -20,7 +20,9 @@ Rules, in the order the runner applies them to each step:
    sees every problem at once. A failed extractor blocks nothing; a step that
    requires its role fails instead (rule 4).
 3. **Condition.** A step whose ``when`` does not hold is skipped.
-4. **Inputs.** A step whose required roles no earlier step wrote in this run fails.
+4. **Inputs.** A step whose required role no earlier step wrote in this run is skipped when
+   a step that would have written it was skipped or left out, so a skip travels down to
+   every step that needs the missing file. Otherwise, or when such a step failed, it fails.
 5. **Output.** The first step that writes or reads the package asks for the output
    folder: ``output_dir``, or ``prepare()``, which the bridge uses to claim the
    publish version number only once the scene validators passed.
@@ -371,12 +373,49 @@ def run_action(step: BoundStep, context: PluginContext, dcc: str = "") -> StepRe
     return StepResult(step.id, step.info.name, "action", "", "ok")
 
 
+def _dcc_label(dcc: str) -> str:
+    """The DCC's name for a message, also when none is known (empty or ``*``)."""
+    return dcc if dcc not in ("", "*") else "this DCC"
+
+
 def _left_out_result(left: LeftOut, dcc: str) -> StepResult:
     if left.reason == "off":
         state, message = "skipped", "Switched off for this publish."
     else:
-        state, message = "unavailable", f"Not available in {dcc}."
+        state, message = "unavailable", f"Not available in {_dcc_label(dcc)}."
     return StepResult(left.id, left.step.plugin, left.kind, left.target, state, message)
+
+
+def _skipped_writer(
+    bound: BoundWorkflow,
+    upstream: frozenset[str],
+    missing: Iterable[str],
+    by_id: Mapping[str, StepResult],
+) -> str:
+    """The label of the step whose skip explains the ``missing`` roles, or "" when a skip
+    does not explain every one of them: a step that writes one failed, or none was skipped."""
+    first = ""
+    for role in missing:
+        # What a step that is not loaded would have written may not be known: it may be
+        # this role, unless the step is a validator, which writes nothing.
+        writers = [(s.id, s.info.label) for s in bound.steps if role in s.produces]
+        writers += [
+            (s.id, s.info.label if s.info is not None else s.step.plugin)
+            for s in bound.left_out
+            if (s.kind != "validator" if s.produces is None else role in s.produces)
+        ]
+        writers = [(step_id, label) for step_id, label in writers if step_id in upstream]
+        if any(by_id[step_id].state in ("failed", "blocked") for step_id, _ in writers):
+            return ""
+        skipped = [
+            label
+            for step_id, label in writers
+            if by_id[step_id].state in ("skipped", "unavailable")
+        ]
+        if not skipped:
+            return ""
+        first = first or skipped[0]
+    return first
 
 
 class _Output:
@@ -513,7 +552,9 @@ class WorkflowRunner(PublishRunner):
             produces=left.produces or (),
             condition=left.step.when.describe() if left.step.when is not None else "",
             will_run=False,
-            reason="switched off for this publish" if off else f"not available in {dcc}",
+            reason="switched off for this publish"
+            if off
+            else f"not available in {_dcc_label(dcc)}",
             left_out=left.reason,
         )
 
@@ -685,6 +726,9 @@ class WorkflowRunner(PublishRunner):
         roles = {e.role for e in available}
         missing = [r for r in step.requires if r not in roles]
         if missing:
+            writer = _skipped_writer(bound, upstream, missing, by_id)
+            if writer:
+                return result("skipped", f"Skipped: {writer} did not run.")
             message = "{} needs {}, which no earlier step wrote in this run.".format(
                 step.info.label,
                 ", ".join(repr(r) for r in missing),
