@@ -1452,7 +1452,7 @@ Result: `RelayStatus`
 
 ### `reviews.decide`
 
-Approve a version sent for review, or ask for a retake, which says what to change in note or in a note on the review. Deciding again changes it. Needs review. promoted: this approval made the publish version the promoted one (review.approve_promotes).
+Approve a version sent for review, or ask for a retake, which says what to change in note or in a note on the review. Deciding again changes it. Needs review. promoted: this approval made the publish version the promoted one (review.approve_promotes). promotion: promoted, already (it was before), not_promoted (this person may not promote it, or it is not at the studio yet), or null when nothing was to be promoted.
 
 Params:
 
@@ -1462,7 +1462,7 @@ Params:
 - `note` (string, optional, default `""`)
 - `task_done` (boolean, optional, default `false`): With approved: mark the task done.
 
-Result: `{state: string, promoted: boolean}`
+Result: `{state: string, promoted: boolean, promotion: 'promoted' | 'already' | 'not_promoted' | null}`
 
 ### `reviews.delete_note`
 

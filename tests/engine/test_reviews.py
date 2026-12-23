@@ -17,7 +17,12 @@ from tik_manager5.engine import GrantPolicy, Principal
 from tik_manager5.engine.auth import capability_for
 from tik_manager5.engine.errors import ReadOnlyProject, WrongKind
 from tik_manager5.engine.publishing import promoted_pointer
-from tik_manager5.engine.reviews import frame_label, reviews_folder
+from tik_manager5.engine.reviews import (
+    frame_label,
+    is_promoted,
+    promotion_after,
+    reviews_folder,
+)
 from tik_manager5.engine.tasks import task_status
 
 from .conftest import ADAM
@@ -857,6 +862,34 @@ def test_a_note_is_deleted_by_its_author(engine, his_sent):
     assert not engine.index.is_deleted(review.id)
 
 
+def test_a_reply_to_a_deleted_note_is_refused_before_anything_is_written(
+    engine, his_sent, tmp_path
+):
+    adam, review = his_sent
+    note = engine.add_review_note(review.id, "x")
+    engine.delete_review_note(note.id)
+    picture = tmp_path / "drawn.png"
+    picture.write_bytes(b"png")
+    with pytest.raises(WrongKind, match=r"^That note was deleted\.$"):
+        adam.add_review_note(review.id, "y", reply_to=note.id, image=picture)
+    assert [n.id for n in engine.store.iter_records("review_note")] == [note.id]
+    assert list(reviews_folder(engine, review.parent_id).iterdir()) == []
+
+
+def test_a_deleted_note_is_not_ticked(engine, sent, shot, handler):
+    gone, note = (engine.add_review_note(sent.id, text) for text in "ab")
+    engine.delete_review_note(gone.id)
+    (tick,) = engine.resolve_review_notes([gone.id, note.id])
+    assert tick.parent_id == note.id
+    assert _resolved(engine, gone) is None
+    (again,) = engine.resolve_review_notes([gone.id, note.id], reopen=True)
+    assert again.parent_id == note.id
+    v2 = engine.new_work_version(shot["work"].id, handler)
+    review = engine.send_to_review(v2.id, answered=[gone.id, note.id])
+    assert review.body["open_notes"] == [note.id]  # what it did answer
+    assert _resolved(engine, gone) is None
+
+
 def test_unicode_and_long_text(engine, sent):
     for text in ("El çok hızlı, 手が速い", "ü" * 4000):
         note = engine.add_review_note(sent.id, f" {text} ")
@@ -1109,6 +1142,32 @@ def test_approving_a_publish_version_not_at_the_studio_yet_does_not_promote_it(
     adam_reviews.decide_review(published.id, "approved")
     assert _state(adam_reviews, published.id) == "approved"
     assert engine.store.read_pointer(promoted_pointer(published.parent_id)) is None
+
+
+def test_promotion_after_says_what_an_approval_did(make_engine, engine, shot, handler):
+    lead = make_engine(ADAM)
+
+    def decide(eng, version_id, state="approved"):
+        eng.refresh()
+        before = is_promoted(eng, version_id)
+        eng.decide_review(version_id, state, "x")
+        return promotion_after(eng, version_id, state, before)
+
+    v = engine.new_work_version(shot["work"].id, handler)
+    first, second = (
+        engine.publish(v.id, _extract({"main": ("a.abc", b"x")}), "main") for _ in range(2)
+    )
+    for version in (v, first, second):
+        engine.send_to_review(version.id)
+    assert decide(lead, first.id) is None  # the setting is off
+    engine.set_setting("review", "approve_promotes", True)
+    assert decide(lead, v.id) is None
+    assert decide(lead, first.id, "retake") is None
+    assert decide(lead, first.id) == "promoted"
+    assert decide(lead, first.id) == "already"
+    reviewer = _reviewer(make_engine, engine, shot["project"])  # without ``promote``
+    assert decide(reviewer, second.id) == "not_promoted"
+    assert decide(reviewer, first.id) == "already"
 
 
 def test_two_deciders_conflict_the_existing_way(make_engine, engine, sent, monkeypatch):

@@ -61,9 +61,12 @@ __all__ = [
     "decide",
     "delete_note",
     "frame_label",
+    "is_promoted",
     "may_review",
     "media_for",
+    "note_dict",
     "open_notes",
+    "promotion_after",
     "queue",
     "resolve",
     "review_files",
@@ -149,7 +152,7 @@ def send(
             if person not in known:
                 raise WrongKind(f"{person} is not a person of this project")
     answered = list(dict.fromkeys(str(n) for n in answered if n))
-    _check_resolve(engine, answered, {"by": version_id})  # before anything is written
+    answered = _check_resolve(engine, answered, {"by": version_id})  # before any write
     media_from, preview_id, media = media_for(engine, version, preview)
     note = str(note or "").strip()
     body = {
@@ -257,6 +260,31 @@ def decide(
     return written
 
 
+def is_promoted(engine: Engine, version_id: str) -> bool:
+    """Whether this is the promoted publish version of its publish, from the index as it
+    is; False for a work version."""
+    record = engine.index.find(version_id)
+    if record is None or record.kind != "publish_version":
+        return False
+    promoted = engine.resolve(record.parent_id, via="promoted", refresh=False)
+    return promoted is not None and promoted.id == version_id
+
+
+def promotion_after(engine: Engine, version_id: str, state: str, was_promoted: bool) -> str | None:
+    """What the decision ``state``, just made with :func:`decide`, did about promoting the
+    version; ``was_promoted`` is :func:`is_promoted` from before it. ``promoted``,
+    ``already`` (it was before) or ``not_promoted`` (the reviewer may not, or it is not at
+    the studio yet); None when the decision promotes nothing: a retake, a work version, or
+    ``review.approve_promotes`` off."""
+    if state != "approved" or engine.ctx.get(version_id).kind != "publish_version":
+        return None
+    if not engine.ctx.shared_setting("review", "approve_promotes"):
+        return None
+    if was_promoted:
+        return "already"
+    return "promoted" if is_promoted(engine, version_id) else "not_promoted"
+
+
 def _top_notes(engine: Engine, review_id: str) -> list[Record]:
     """The review's notes that are not deleted, without the replies."""
     notes = engine.index.children(review_id, "review_note")
@@ -338,6 +366,8 @@ def add_note(
             raise WrongKind(f"{reply_to} is a note of another review")
         if answers.body.get("reply_to"):
             raise WrongKind(f"{reply_to} is a reply: reply to the note it answers")
+        if engine.index.is_deleted(reply_to):
+            raise WrongKind("That note was deleted.")
     text = str(text or "").strip()
     if not text and not strokes:
         raise ValueError("a note needs text or a drawing")
@@ -486,11 +516,11 @@ def resolve(
 ) -> list[Record]:
     """Tick notes as answered, by the version ``by`` or by hand (None), or ``reopen`` them;
     all of them or, when one is refused, none. Returns the annotations written: a note
-    already answered (or already open, for ``reopen``) is left as it is."""
+    already answered (or already open, for ``reopen``) is left as it is, and so is a deleted
+    one."""
     engine.refresh()
-    note_ids = list(dict.fromkeys(note_ids))
     value = False if reopen else {"by": by}
-    _check_resolve(engine, note_ids, value)
+    note_ids = _check_resolve(engine, dict.fromkeys(note_ids), value)
     return [
         engine.projects.annotate(engine.principal, note_id, RESOLVED, value)
         for note_id in note_ids
@@ -498,14 +528,20 @@ def resolve(
     ]
 
 
-def _check_resolve(engine: Engine, note_ids: Iterable[str], value: Any) -> None:
-    """Refuse a reply, or a note the principal may not tick."""
+def _check_resolve(engine: Engine, note_ids: Iterable[str], value: Any) -> list[str]:
+    """Refuse a reply, or a note the principal may not tick; returns the notes to tick, the
+    deleted ones left out."""
+    found = []
     for note_id in note_ids:
         note = engine.ctx.get(note_id, "review_note")
         if note.body.get("reply_to"):
             raise WrongKind(f"{note_id} is a reply: only the note it answers is ticked")
+        if engine.index.is_deleted(note_id):
+            continue
         action = engine.projects.plain_action(engine.principal, note_id, RESOLVED, value)
         engine.authorize(action, note_id)
+        found.append(note_id)
+    return found
 
 
 def delete_note(engine: Engine, note_id: str) -> Record:
@@ -527,7 +563,7 @@ def reviews_of(engine: Engine, version_id: str) -> list[dict[str, Any]]:
     media, reviewers, state, decision, notes}``. Each ``media`` entry also has its
     ``abs_path`` and whether it ``exists``; ``state`` is the review's own, which a later
     review of the version leaves alone; ``decision`` is ``{state, by, at, note}`` or None;
-    ``notes`` are :func:`_note_dict` rows, without the deleted ones."""
+    ``notes`` are :func:`note_dict` rows, without the deleted ones."""
     reviews = {r.id: r for r in engine.index.children(version_id, "review")}
     followed = _current_chain(engine.index, version_id)
     latest = _latest_changes(engine.index, version_id)
@@ -539,7 +575,7 @@ def reviews_of(engine: Engine, version_id: str) -> list[dict[str, Any]]:
 
 def open_notes(engine: Engine, work_id: str) -> list[dict[str, Any]]:
     """The notes nobody answered yet on any version of a work and on the publish versions
-    made from it, by version number: :func:`_note_dict` rows with ``version_number`` and
+    made from it, by version number: :func:`note_dict` rows with ``version_number`` and
     ``version_kind``."""
     index = engine.index
     found = []
@@ -551,7 +587,7 @@ def open_notes(engine: Engine, work_id: str) -> list[dict[str, Any]]:
     found.sort(key=lambda f: (*f[0], *_note_order(index, f[1])))
     return [
         {
-            **_note_dict(engine, note, version.id, _replies(engine, review.id)),
+            **note_dict(engine, note, version.id, _replies(engine, review.id)),
             "version_number": number,
             "version_kind": version.kind,
         }
@@ -748,7 +784,7 @@ def _review_dict(engine: Engine, review: Record, change: Record | None) -> dict[
         "reviewers": list(body.get("reviewers") or ()),
         "state": state,
         "decision": decision,
-        "notes": [_note_dict(engine, note, review.parent_id, replies) for note in notes],
+        "notes": [note_dict(engine, note, review.parent_id, replies) for note in notes],
     }
 
 
@@ -778,8 +814,8 @@ def _note_order(index, note: Record) -> tuple:
     )
 
 
-def _note_dict(
-    engine: Engine, note: Record, version_id: str, replies: Mapping[str, list[Record]]
+def note_dict(
+    engine: Engine, note: Record, version_id: str, replies: Mapping[str, list[Record]] = {}
 ) -> dict[str, Any]:
     """``{id, review_id, version_id, by, at, text, media, media_frame, media_frame_to,
     frame, strokes, image, reply_to, resolved, resolved_by, replies}``: ``image`` is the
@@ -801,7 +837,7 @@ def _note_dict(
         "reply_to": body.get("reply_to"),
         "resolved": bool(value),
         "resolved_by": value.get("by") if isinstance(value, dict) else None,
-        "replies": [_note_dict(engine, r, version_id, {}) for r in replies.get(note.id, ())],
+        "replies": [note_dict(engine, r, version_id) for r in replies.get(note.id, ())],
     }
 
 

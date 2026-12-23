@@ -107,7 +107,7 @@ def test_send_then_queue_then_note_then_decide_round_trip(opened, engine, review
     assert (reply["reply_to"], reply["by_name"]) == (note["id"], "arda")
 
     decided = john("reviews.decide", version_id=version.id, state="retake", note="Arms")
-    assert decided == {"state": "retake", "promoted": False}
+    assert decided == {"state": "retake", "promoted": False, "promotion": None}
     assert john("reviews.queue")["count"] == 0
 
     got = arda("reviews.get", version_id=version.id)
@@ -177,11 +177,12 @@ def test_a_publish_version_shows_its_works_notes_and_says_when_it_was_promoted(
 
     arda("reviews.send", version_id=published.id)
     decide = {"version_id": published.id, "state": "approved"}
-    assert john("reviews.decide", **decide) == {"state": "approved", "promoted": False}
+    approved = {"state": "approved", "promoted": False, "promotion": None}
+    assert john("reviews.decide", **decide) == approved
     engine.set_setting("review", "approve_promotes", True)
-    assert john("reviews.decide", **decide) == {"state": "approved", "promoted": True}
-    # It was the promoted one already.
-    assert john("reviews.decide", **decide) == {"state": "approved", "promoted": False}
+    promoted = {**approved, "promoted": True, "promotion": "promoted"}
+    assert john("reviews.decide", **decide) == promoted
+    assert john("reviews.decide", **decide) == {**approved, "promotion": "already"}
 
 
 def test_a_promotion_that_was_refused_is_not_reported(opened, engine, reviewer, monkeypatch):
@@ -197,7 +198,7 @@ def test_a_promotion_that_was_refused_is_not_reported(opened, engine, reviewer, 
 
     monkeypatch.setattr(Engine, "promote_publish_version", refuse)
     decided = reviewer["call"]("reviews.decide", version_id=published.id, state="approved")
-    assert decided == {"state": "approved", "promoted": False}
+    assert decided == {"state": "approved", "promoted": False, "promotion": "not_promoted"}
 
 
 def test_version_dicts_carry_the_review_summary(opened, engine, reviewer):
@@ -258,6 +259,19 @@ def test_note_with_a_picture_path(opened, engine, reviewer, tmp_path):
     )["note"]
     copied = engine.project_root / note["image"]
     assert copied != picture and copied.read_bytes() == b"png"
+
+
+def test_a_reply_to_a_note_deleted_meanwhile_is_refused(opened, engine, reviewer, rpc):
+    version = _version(engine, opened)
+    review = opened["call"]("reviews.send", version_id=version.id)["review"]
+    note = reviewer["call"]("reviews.note", review_id=review["id"], text="Lower the arm")["note"]
+    reviewer["call"]("reviews.delete_note", note_id=note["id"])
+    params = {"review_id": review["id"], "text": "Both?", "reply_to": note["id"]}
+    request = {"jsonrpc": "2.0", "id": 1, "method": "reviews.note"}
+    found = rpc.handle({**request, "params": {"handle": opened["handle"], **params}})["error"]
+    assert found["message"] == "That note was deleted."
+    assert (found["code"], found["data"]["type"]) == (codes.INVALID_VALUE, "WrongKind")
+    assert len(list(engine.store.iter_records("review_note"))) == 1
 
 
 def test_errors_come_back_as_sidecar_errors_not_crashes(opened, engine, reviewer, rpc):

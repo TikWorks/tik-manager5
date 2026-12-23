@@ -11,6 +11,7 @@ from tik_manager5 import media
 from tik_manager5.cli import main
 from tik_manager5.engine import Engine, Principal
 from tik_manager5.engine import identity as identity_module
+from tik_manager5.engine.publishing import Publishing
 
 WORK = "Shots/SH010/anim/Animation/anim_Animation_main"
 
@@ -97,6 +98,29 @@ def test_review_retake_needs_a_message(show, capsys):
     assert (code, err) == (1, "tik: error: You cannot approve your own version.\n")
     code, out, _ = _as(show, "jane", capsys, "retake", version, "-m", "Lower the arm")
     assert code == 0 and "Retake" in out
+
+
+def test_review_approve_says_when_the_version_was_not_promoted(show, capsys, monkeypatch):
+    def extract(folder):
+        (folder / "cache.abc").write_bytes(b"abc")
+        return [("cache", folder / "cache.abc")]
+
+    engine = show["engine"]
+    published = engine.publish(show["version"].id, extract, "cache")
+    assert _as(show, "john", capsys, "send", published.id)[0] == 0
+    approved = "anim_Animation_main publish version v001: Approved\n"
+    refused = "Not promoted: you may not promote here, or the version is not at the studio yet.\n"
+    assert _as(show, "jane", capsys, "approve", published.id) == (0, approved, "")  # it is off
+    engine.refresh()
+    engine.set_setting("review", "approve_promotes", True)
+    with monkeypatch.context() as patch:
+        patch.setattr(Publishing, "unsent", lambda self, record: True)
+        code, out, err = _as(show, "jane", capsys, "approve", published.id)
+        assert (code, out, err) == (0, approved + refused, "")
+        code, out, _ = _as(show, "jane", capsys, "retake", published.id, "-m", "Arms")
+        assert code == 0 and "promoted" not in out
+    for _ in range(2):  # promoted now, then already
+        assert _as(show, "jane", capsys, "approve", published.id) == (0, approved, "")
 
 
 def test_review_list_json_is_the_queue(show, capsys):

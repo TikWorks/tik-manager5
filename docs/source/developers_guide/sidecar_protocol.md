@@ -2441,22 +2441,26 @@ work's versions and the publish versions made from it, by version number.
 `{handle, review_id: Id, text?: string, media?: number | null, media_frame?: number | null,
 media_frame_to?: number | null, strokes?: object[] | null, image_path?: string | null,
 reply_to?: Id | null}` → `{note: ReviewNote}`. It needs text or strokes. `image_path` is a
-PNG on this machine of the frame with the drawing on it; it is copied.
+PNG on this machine of the frame with the drawing on it; it is copied. A reply to a deleted
+note is refused.
 
 #### `reviews.resolve`
 `{handle, note_ids: Id[], by?: Id | null, reopen?: boolean = false}` → `{written: number}`.
 Ticks notes as answered by the version `by` (null: by hand) or reopens them: all of them or,
-when one is refused, none.
+when one is refused, none. A deleted note is skipped.
 
 #### `reviews.delete_note`
 `{handle, note_id: Id}` → `{}`. Your own, or anyone's with `create_structure`.
 
 #### `reviews.decide`
 `{handle, version_id: Id, state: "approved" | "retake", note?: string, task_done?: boolean =
-false}` → `{state, promoted: boolean}`. A retake says what to change, in `note` or in a note
-on the review. Deciding again changes the decision. `promoted` is true when this call made
-the publish version the promoted one (setting `review.approve_promotes`), false when it was
-already or could not be.
+false}` → `{state, promoted: boolean, promotion: "promoted" | "already" | "not_promoted" |
+null}`. A retake says what to change, in `note` or in a note
+on the review. Deciding again changes the decision. `promotion` says what an approval of a
+publish version did with the setting `review.approve_promotes` on: `promoted`, `already` (it
+was the promoted one before) or `not_promoted` (this person may not promote it, or it is not
+at the studio yet; say so). It is null for a retake, a work version, or with the setting off.
+`promoted` is true only for `promoted`.
 
 #### `reviews.send_options`
 `{handle, version_id: Id}` → `{previews: {id, label, movies: number}[], people: {id, name,

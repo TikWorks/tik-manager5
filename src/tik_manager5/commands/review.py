@@ -195,8 +195,15 @@ def run_send(args: argparse.Namespace) -> int:
 
 
 def run_decide(args: argparse.Namespace) -> int:
+    from tik_manager5.engine.reviews import is_promoted, promotion_after
+
     engine, version_id = _version(args)
     with _engine_errors():
+        engine.refresh()
+        before = is_promoted(engine, version_id)
         engine.decide_review(version_id, args.state, args.note, task_done=args.task_done)
+        promotion = promotion_after(engine, version_id, args.state, before)
     print(f"{_label(engine, version_id)}: {STATE_LABELS[args.state]}")
+    if promotion == "not_promoted":
+        print("Not promoted: you may not promote here, or the version is not at the studio yet.")
     return 0

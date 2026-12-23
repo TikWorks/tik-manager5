@@ -71,14 +71,6 @@ def _state(engine: Engine, version_id: str) -> str | None:
     return review_state(engine.index, version_id)
 
 
-def _is_promoted(engine: Engine, version_id: str) -> bool:
-    record = engine.index.find(version_id)
-    if record is None or record.kind != "publish_version":
-        return False
-    promoted = engine.resolve(record.parent_id, via="promoted", refresh=False)
-    return promoted is not None and promoted.id == version_id
-
-
 @method(
     "reviews.send",
     "Send a work version or publish version for review. The task moves to Review where the "
@@ -214,6 +206,8 @@ def _reviews_open_notes(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     result="{note: ReviewNote}",
 )
 def _reviews_note(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.engine.reviews import note_dict
+
     project, engine = _engine(api, p)
     with project.lock:
         written = engine.add_review_note(
@@ -226,10 +220,8 @@ def _reviews_note(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
             image=p["image_path"],
             reply_to=p["reply_to"],
         )
-        reviews = _reviews(engine, engine.index.get(p["review_id"]).parent_id)
-        notes = next(review["notes"] for review in reviews if review["id"] == p["review_id"])
-        notes = notes + [reply for note in notes for reply in note["replies"]]
-        return {"note": next(note for note in notes if note["id"] == written.id)}
+        note = note_dict(engine, written, engine.index.get(p["review_id"]).parent_id)
+        return {"note": _name_note(note, person_namer(engine))}
 
 
 @method(
@@ -268,7 +260,9 @@ def _reviews_delete_note(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     "reviews.decide",
     "Approve a version sent for review, or ask for a retake, which says what to change in "
     "note or in a note on the review. Deciding again changes it. Needs review. promoted: "
-    "this approval made the publish version the promoted one (review.approve_promotes).",
+    "this approval made the publish version the promoted one (review.approve_promotes). "
+    "promotion: promoted, already (it was before), not_promoted (this person may not promote "
+    "it, or it is not at the studio yet), or null when nothing was to be promoted.",
     (
         HANDLE,
         VERSION,
@@ -282,18 +276,23 @@ def _reviews_delete_note(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
             description="With approved: mark the task done.",
         ),
     ),
-    result="{state: string, promoted: boolean}",
+    result="{state: string, promoted: boolean, "
+    "promotion: 'promoted' | 'already' | 'not_promoted' | null}",
 )
 def _reviews_decide(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.engine.reviews import is_promoted, promotion_after
+
     project, engine = _engine(api, p)
     version_id = p["version_id"]
     with project.lock:
         engine.refresh()
-        before = _is_promoted(engine, version_id)
+        before = is_promoted(engine, version_id)
         engine.decide_review(version_id, p["state"], p["note"], task_done=p["task_done"])
+        promotion = promotion_after(engine, version_id, p["state"], before)
         return {
             "state": _state(engine, version_id),
-            "promoted": not before and _is_promoted(engine, version_id),
+            "promoted": promotion == "promoted",
+            "promotion": promotion,
         }
 
 
