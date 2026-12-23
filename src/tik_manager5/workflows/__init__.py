@@ -29,6 +29,7 @@ from tik_manager5.workflows.bind import (
     check_workflow,
     default_workflow,
     with_hooks,
+    with_scene_fallback,
 )
 from tik_manager5.workflows.library import (
     LAYOUT_SUFFIX,
@@ -93,6 +94,7 @@ __all__ = [
     "RunDir",
     "default_runs_root",
     "with_hooks",
+    "with_scene_fallback",
     "run_action",
 ]
 

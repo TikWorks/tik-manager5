@@ -2174,17 +2174,25 @@ class Session:
     def _workflow_for(self, runner, ctx, context, out):
         """The workflow a publish of ``ctx`` runs: one ``publish_workflow`` metadata names,
         else the category's validations and extracts, else every plugin loaded here."""
-        from tik_manager5.workflows import category_workflow, library_for, with_hooks
+        from tik_manager5.workflows import (
+            category_workflow,
+            library_for,
+            with_hooks,
+            with_scene_fallback,
+        )
 
         library = library_for(self.engine)
         named = (self._publish_options or {}).get("workflow")
         selection = library.select(context.metadata, ctx.category)
         if named == "default":
             workflow = runner.default_workflow()
-        elif named:
-            workflow = library.load(named)
-        elif not selection.builtin:
-            workflow = library.load(selection.name)
+        elif named or not selection.builtin:
+            # A workflow file publishes the scene when none of its extracts runs here, as
+            # a category does.
+            workflow, added = with_scene_fallback(
+                library.load(named or selection.name), runner.registry, runner.dcc
+            )
+            out.extend(added)
         else:
             definition = self.engine.category_definition(ctx.work_version_id)
             workflow = category_workflow(runner.registry, runner.dcc, ctx.category, definition)

@@ -39,6 +39,7 @@ __all__ = [
     "bind_workflow",
     "plugin_produces",
     "with_hooks",
+    "with_scene_fallback",
     "registry_kind",
 ]
 
@@ -224,7 +225,8 @@ def default_workflow(registry: PluginRegistry, dcc: str | None) -> Workflow:
 #: The name of a workflow built from a category's definition.
 CATEGORY_WORKFLOW = "category"
 
-#: Extractors a category's publish falls back to when none it lists runs in this DCC.
+#: Extractors a publish falls back to when none its category or workflow file lists runs
+#: in this DCC.
 SCENE_EXTRACTORS = ("source", "scene")
 
 
@@ -416,6 +418,36 @@ def bind_workflow(workflow: Workflow, registry: PluginRegistry, dcc: str | None)
     )
 
 
+def with_scene_fallback(
+    workflow: Workflow, registry: PluginRegistry, dcc: str | None
+) -> tuple[Workflow, list[str]]:
+    """``workflow`` with a step that publishes the scene (``source``, else ``scene``) when
+    it is a workflow file and none of its extracts runs in this DCC, as a category's
+    publish does (:func:`category_workflow`). The step waits for what those extracts
+    waited for.
+
+    Unchanged when the file lists no extract, or no scene extractor is loaded either.
+    Returns the workflow and what was added, for the artist's details.
+    """
+    if workflow.builtin:
+        return workflow, []
+    extracts = [s for s in workflow.steps if _is_extractor(s, registry, dcc)]
+    if not extracts or any(_has_extractor(registry, s.plugin, dcc) for s in extracts):
+        return workflow, []
+    scene = next((n for n in SCENE_EXTRACTORS if _has_extractor(registry, n, dcc)), None)
+    if scene is None:
+        return workflow, []
+    edges = workflow.edges()
+    step = Step(
+        id=step_id_for(scene, [s.id for s in workflow.steps]),
+        plugin=scene,
+        kind="extractor",
+        after=tuple(dict.fromkeys(parent for s in extracts for parent in edges[s.id])),
+    )
+    note = f"None of this workflow's extracts is available in {dcc}: the scene file is published."
+    return replace(workflow, steps=(*workflow.steps, step)), [note]
+
+
 def with_hooks(
     workflow: Workflow, registry: PluginRegistry, dcc: str | None
 ) -> tuple[Workflow, list[str]]:
@@ -475,8 +507,12 @@ def with_hooks(
 def _is_extractor(step: Step, registry: PluginRegistry, dcc: str | None) -> bool:
     if step.kind:
         return step.kind == "extractor"
+    return _has_extractor(registry, step.plugin, dcc)
+
+
+def _has_extractor(registry: PluginRegistry, name: str, dcc: str | None) -> bool:
     try:
-        registry.get("extractor", step.plugin, dcc)
+        registry.get("extractor", name, dcc)
     except KeyError:
         return False
     return True
