@@ -512,3 +512,46 @@ def test_a_partly_failed_purge_keeps_the_name(engine, shot, handler):
     assert not erased(engine.index, shot["work"].id)
     with pytest.raises(NameCollision):
         engine.create_work(shot["category"].id, "main", "maya")
+
+
+@pytest.mark.parametrize("published", [False, True])
+def test_purge_takes_reviews_with_it(engine, make_engine, shot, handler, tmp_path, published):
+    from tik_manager5.engine import Principal
+    from tik_manager5.engine.reviews import reviews_folder
+
+    john = make_engine(Principal("john", "John Smith", "user"))
+    version = engine.new_work_version(shot["work"].id, handler)
+    kept = engine.new_work_version(shot["work"].id, handler)
+    if published:
+        version = engine.publish(version.id, _extract({"main": ("a.abc", b"abc")}), "main")
+    picture = tmp_path / "burnt.png"
+    picture.write_bytes(b"a png")
+    pictures = {}
+    for record in (version, kept):
+        review = engine.send_to_review(record.id)
+        john.refresh()
+        notes = [john.add_review_note(review.id, "x", image=picture) for _ in range(2)]
+        john.delete_review_note(notes[1].id)  # its picture goes too
+        pictures[record.id] = [n.body["image"]["path"] for n in notes]
+    engine.refresh()
+    folder = reviews_folder(engine, version.id)
+    assert len(list(folder.iterdir())) == 2
+
+    result = delete_permanently(engine, [version.id])
+    assert set(pictures[version.id]) <= {f.path for f in result.removed}
+    assert not folder.exists() and not folder.parent.exists()
+    assert all((tmp_path / p).is_file() for p in pictures[kept.id])
+    marker = engine.index.value(version.id, "purged")
+    hashes = {f["path"]: f["sha256"] for f in marker["files"]}
+    assert all(hashes[p] for p in pictures[version.id])
+
+    # The records stay, as every record of a purged version does, but nothing lists them.
+    for rebuild in (engine.index.refresh, engine.index.rebuild):
+        rebuild()
+        assert [n["version_id"] for n in engine.open_review_notes(shot["work"].id)] == [kept.id]
+        john.refresh()
+        assert [row["version_id"] for row in john.review_queue()] == [kept.id]
+    delete_permanently(engine, [shot["work"].id], allow_used=True)
+    john.index.rebuild()
+    assert john.review_queue() == []
+    assert not any((tmp_path / p).exists() for p in pictures[kept.id])

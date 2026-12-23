@@ -20,10 +20,16 @@ ticks them.
 A reviewer decides ``approved``, which ticks the notes left open up to that version, or
 ``retake``, which says what to change; not on their own version unless the project setting
 ``review.self_approve`` allows it. A decision is changed by deciding again.
+
+What waits for a reviewer is :func:`queue`; :func:`reviews_of` is a version's history,
+:func:`open_notes` what is left to do on a work. None orders by time, which is only shown:
+a version's reviews follow the ``supersedes`` of its ``review`` annotations, notes go by
+frame and then by author, the queue by day and then by the tree.
 """
 
 from __future__ import annotations
 
+import heapq
 import json
 import math
 import os
@@ -55,11 +61,17 @@ __all__ = [
     "decide",
     "delete_note",
     "frame_label",
+    "may_review",
     "media_for",
+    "open_notes",
+    "queue",
     "resolve",
+    "review_files",
     "review_state",
     "reviews_folder",
+    "reviews_of",
     "send",
+    "summary",
     "withdraw",
 ]
 
@@ -502,6 +514,279 @@ def delete_note(engine: Engine, note_id: str) -> Record:
     engine.refresh()
     engine.ctx.get(note_id, "review_note")
     return engine.annotate(note_id, "deleted", True)
+
+
+# Reading ----------------------------------------------------------------------------------
+def may_review(engine: Engine, version_id: str) -> bool:
+    """Whether the principal holds ``review`` on the version, whoever made it."""
+    return engine.projects._reviews(engine.principal, version_id)
+
+
+def reviews_of(engine: Engine, version_id: str) -> list[dict[str, Any]]:
+    """The version's reviews, newest first: ``{id, version_id, by, at, note, media_from,
+    media, reviewers, state, decision, notes}``. Each ``media`` entry also has its
+    ``abs_path`` and whether it ``exists``; ``state`` is the review's own, which a later
+    review of the version leaves alone; ``decision`` is ``{state, by, at, note}`` or None;
+    ``notes`` are :func:`_note_dict` rows, without the deleted ones."""
+    reviews = {r.id: r for r in engine.index.children(version_id, "review")}
+    followed, others = _state_changes(engine.index, version_id)
+    latest: dict[str, Record] = {}
+    for change in followed + others:
+        latest.setdefault(change.body["value"].get("review"), change)
+    chain = dict.fromkeys(change.body["value"].get("review") for change in followed)
+    order = [i for i in chain if i in reviews]
+    order += sorted(i for i in reviews if i not in chain)
+    return [_review_dict(engine, reviews[i], latest.get(i)) for i in order]
+
+
+def open_notes(engine: Engine, work_id: str) -> list[dict[str, Any]]:
+    """The notes nobody answered yet on any version of a work and on the publish versions
+    made from it, by version number: :func:`_note_dict` rows with ``version_number`` and
+    ``version_kind``."""
+    index = engine.index
+    found = []
+    for note in _open_note_records(engine, work_id):
+        review = index.get(note.parent_id)
+        version = index.get(review.parent_id)
+        number = int(version.body["number"])
+        found.append(((number, version.kind != "work_version"), note, review, version))
+    found.sort(key=lambda f: (*f[0], *_note_order(index, f[1])))
+    return [
+        {
+            **_note_dict(engine, note, version.id, _replies(engine, review.id)),
+            "version_number": number,
+            "version_kind": version.kind,
+        }
+        for (number, _), note, review, version in found
+    ]
+
+
+def summary(engine: Engine, version_id: str) -> dict[str, Any] | None:
+    """What a version's row says about its review: ``{state, review_id, open_notes,
+    notes}``, the notes of all its reviews counted without the replies; None when it was
+    never sent."""
+    value = engine.index.value(version_id, REVIEW)
+    if not isinstance(value, dict):
+        return None
+    reviews = engine.index.children(version_id, "review")
+    notes = [n for review in reviews for n in _top_notes(engine, review.id)]
+    return {
+        "state": value.get("state"),
+        "review_id": value.get("review"),
+        "open_notes": sum(not engine.index.value(n.id, RESOLVED) for n in notes),
+        "notes": len(notes),
+    }
+
+
+def queue(engine: Engine) -> list[dict[str, Any]]:
+    """What waits for the principal: the versions in review that they may review and did not
+    make (their own too with ``review.self_approve``, marked ``mine``), the newest day
+    first, inside it the ones that name them (``for_me``) and then by the tree. ``day`` is
+    the sender's own; ``path`` is the labels from the project down to the category."""
+    index = engine.index
+    self_approve = engine.ctx.shared_setting("review", "self_approve")
+    found = []
+    for version_id in index.annotation_targets(REVIEW):
+        value = index.value(version_id, REVIEW)
+        if not isinstance(value, dict) or value.get("state") != "in_review":
+            continue
+        version, review = index.find(version_id), index.find(str(value.get("review") or ""))
+        if version is None or review is None:  # not synced here yet
+            continue
+        mine = _action(engine, version) == "review_own"
+        if (mine and not self_approve) or not may_review(engine, version_id):
+            continue
+        lineage = index.lineage(version_id)
+        if any(index.is_deleted(i) for i in lineage):
+            continue
+        found.append((version, review, mine, lineage))
+    if not found:
+        return []
+
+    names = {p["id"]: p["name"] for p in tasks._named(engine)}
+    rows = []
+    for version, review, mine, lineage in found:
+        labels = _tree_labels(index, lineage)
+        thumbnail = current_thumbnail(index, version)
+        image = engine.ctx.abs_path(thumbnail) if thumbnail else None
+        sender = review.created_by
+        row = {
+            "version_id": version.id,
+            "review_id": review.id,
+            "kind": version.kind,
+            "day": review.created_at[:10],
+            "path": "/".join(labels[:-1]),
+            "work": labels[-1] if labels else "",
+            "number": int(version.body["number"]),
+            "sender": names.get(sender) or tasks.login_name(sender),
+            "sender_id": sender,
+            "note": review.body.get("note") or "",
+            "thumbnail": str(image) if image is not None and image.is_file() else None,
+            "for_me": any(engine.principal.is_me(p) for p in review.body.get("reviewers") or ()),
+            "mine": mine,
+        }
+        folded = [label.casefold() for label in labels]
+        place = (folded, row["number"], version.kind != "work_version", version.id)
+        rows.append((row, place))
+    rows.sort(key=lambda r: (not r[0]["for_me"], r[1]))
+    rows.sort(key=lambda r: r[0]["day"], reverse=True)  # stable: a day keeps its order
+    return [row for row, _ in rows]
+
+
+def _tree_labels(index, lineage: list[str]) -> list[str]:
+    """The labels from the top subproject or task down to the work."""
+    records = [index.get(i) for i in reversed(lineage)]
+    skipped = ("project", "publish", *VERSION_KINDS)
+    return [index.label(r.id) for r in records if r.kind not in skipped]
+
+
+def _state_changes(index, version_id: str) -> tuple[list[Record], list[Record]]:
+    """The version's ``review`` annotations, each before the ones it supersedes: those the
+    current one leads back to, then the rest (written by someone who had not seen it)."""
+    changes = {
+        a.id: a
+        for a in index.annotations(version_id, REVIEW)
+        if isinstance(a.body.get("value"), dict)
+    }
+    current = index.current(version_id, REVIEW)
+    reached: set[str] = set()
+    waiting = [current.id] if current is not None else []
+    while waiting:
+        change_id = waiting.pop()
+        if change_id in changes and change_id not in reached:
+            reached.add(change_id)
+            waiting += changes[change_id].body.get("supersedes") or ()
+    return (
+        _superseding_first([changes[i] for i in reached]),
+        _superseding_first([a for i, a in changes.items() if i not in reached]),
+    )
+
+
+def _superseding_first(changes: list[Record]) -> list[Record]:
+    """Each change after every one that supersedes it; the greatest id first between two
+    that had not seen each other, as the index picks the one to show."""
+    found = {c.id: c for c in changes}
+    older = {
+        c.id: {i for i in c.body.get("supersedes") or () if i in found and i != c.id}
+        for c in changes
+    }
+    newer = dict.fromkeys(found, 0)
+    for ids in older.values():
+        for change_id in ids:
+            newer[change_id] += 1
+
+    def place(change_id: str) -> tuple[int, str]:
+        """A UUIDv7 as a number, negated: the greatest id comes off the heap first."""
+        return -int(change_id.replace("-", ""), 16), change_id
+
+    ready = [place(i) for i, count in newer.items() if not count]
+    heapq.heapify(ready)
+    out = []
+    while ready:
+        change_id = heapq.heappop(ready)[1]
+        out.append(found[change_id])
+        for i in older[change_id]:
+            newer[i] -= 1
+            if not newer[i]:
+                heapq.heappush(ready, place(i))
+    return out
+
+
+def _review_dict(engine: Engine, review: Record, change: Record | None) -> dict[str, Any]:
+    """One row of :func:`reviews_of`; ``change`` is the latest annotation naming it."""
+    body = review.body
+    media = []
+    for entry in body.get("media") or ():
+        path = engine.ctx.abs_path(entry["path"])
+        media.append({**entry, "abs_path": str(path), "exists": path.is_file()})
+    state = change.body["value"].get("state") if change is not None else None
+    decision = None
+    if change is not None and state in _DECISIONS:
+        decision = {
+            "state": state,
+            "by": change.created_by,
+            "at": change.created_at,
+            "note": change.body["value"].get("note") or "",
+        }
+    replies = _replies(engine, review.id)
+    notes = sorted(_top_notes(engine, review.id), key=lambda n: _note_order(engine.index, n))
+    return {
+        "id": review.id,
+        "version_id": review.parent_id,
+        "by": review.created_by,
+        "at": review.created_at,
+        "note": body.get("note") or "",
+        "media_from": body.get("media_from"),
+        "media": media,
+        "reviewers": list(body.get("reviewers") or ()),
+        "state": state,
+        "decision": decision,
+        "notes": [_note_dict(engine, note, review.parent_id, replies) for note in notes],
+    }
+
+
+def _replies(engine: Engine, review_id: str) -> dict[str, list[Record]]:
+    """``{note id: its replies}`` of a review, by author and that author's order."""
+    found: dict[str, list[Record]] = {}
+    for note in engine.index.children(review_id, "review_note"):
+        if note.body.get("reply_to"):
+            found.setdefault(note.body["reply_to"], []).append(note)
+    for replies in found.values():
+        replies.sort(key=lambda n: _note_order(engine.index, n))
+    return found
+
+
+def _note_order(index, note: Record) -> tuple:
+    """The whole version first, then by media entry and frame, then by author and that
+    author's own sequence: never by time."""
+    media, frame = note.body.get("media"), note.body.get("media_frame")
+    actor, seq = index.event_of(note.id)
+    return (
+        -1 if media is None else media,
+        -1 if frame is None else frame,
+        actor,
+        seq is None,  # not in its author's log here yet: after the ones that are
+        seq or 0,
+        note.id,
+    )
+
+
+def _note_dict(
+    engine: Engine, note: Record, version_id: str, replies: Mapping[str, list[Record]]
+) -> dict[str, Any]:
+    """``{id, review_id, version_id, by, at, text, media, media_frame, media_frame_to,
+    frame, strokes, image, reply_to, resolved, resolved_by, replies}``: ``image`` is the
+    absolute path of its picture, ``resolved_by`` the version that answered it (None: by
+    hand) and ``replies`` the same dicts."""
+    body = note.body
+    image = body.get("image")
+    value = engine.index.value(note.id, RESOLVED)
+    keys = ("media", "media_frame", "media_frame_to", "frame", "strokes")
+    return {
+        "id": note.id,
+        "review_id": note.parent_id,
+        "version_id": version_id,
+        "by": note.created_by,
+        "at": note.created_at,
+        "text": body.get("text") or "",
+        **{key: body.get(key) for key in keys},
+        "image": str(engine.ctx.abs_path(image["path"])) if image else None,
+        "reply_to": body.get("reply_to"),
+        "resolved": bool(value),
+        "resolved_by": value.get("by") if isinstance(value, dict) else None,
+        "replies": [_note_dict(engine, r, version_id, {}) for r in replies.get(note.id, ())],
+    }
+
+
+def review_files(index, record: Record) -> list[dict[str, Any]]:
+    """The pictures of every note on the version (``{path, sha256, size}``), deleted notes
+    included, for a purge."""
+    return [
+        dict(note.body["image"])
+        for review in index.children(record.id, "review", include_deleted=True)
+        for note in index.children(review.id, "review_note", include_deleted=True)
+        if note.body.get("image")
+    ]
 
 
 # What is sent -----------------------------------------------------------------------------

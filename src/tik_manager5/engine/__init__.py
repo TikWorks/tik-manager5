@@ -992,6 +992,34 @@ class Engine:
 
         return reviews.delete_note(self, note_id)
 
+    def reviews_of(self, version_id: str) -> list[dict[str, Any]]:
+        """The version's reviews with their notes, newest first
+        (``engine.reviews.reviews_of``)."""
+        from tik_manager5.engine import reviews
+
+        self.authorize("read", version_id)
+        return reviews.reviews_of(self, version_id)
+
+    def open_review_notes(self, work_id: str) -> list[dict[str, Any]]:
+        """The review notes nobody answered yet on a work's versions and its publish."""
+        from tik_manager5.engine import reviews
+
+        self.authorize("read", work_id)
+        return reviews.open_notes(self, work_id)
+
+    def review_queue(self) -> list[dict[str, Any]]:
+        """The versions waiting for this person's review (``engine.reviews.queue``)."""
+        from tik_manager5.engine import reviews
+
+        return reviews.queue(self)
+
+    def review_summary(self, version_id: str) -> dict[str, Any] | None:
+        """The version's review state and note counts; None when it was never sent."""
+        from tik_manager5.engine import reviews
+
+        self.authorize("read", version_id)
+        return reviews.summary(self, version_id)
+
     def history(self, record_id: str) -> list[dict[str, Any]]:
         """Who changed what on this record, from which machine, in causal order (TM5-125)."""
         from tik_manager5.engine.history import history

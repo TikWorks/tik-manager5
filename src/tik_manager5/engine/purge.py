@@ -197,6 +197,7 @@ def _version_files(engine, record) -> list[PurgeFile]:
             files.append(PurgeFile(body["thumbnail"], _stat_size(engine, body["thumbnail"]), None))
         files += _replaced_thumbnails(engine, record)
         files += _previews(engine, record)
+        files += _review_pictures(engine, record)
     else:
         for element in body.get("elements") or []:
             if element.get("path"):
@@ -222,6 +223,7 @@ def _version_files(engine, record) -> list[PurgeFile]:
             )
         files += _replaced_thumbnails(engine, record)
         files += _previews(engine, record)
+        files += _review_pictures(engine, record)
     # A path written more than once (a kept conflict re-writes its value) is one file.
     seen: set[str] = set()
     unique: list[PurgeFile] = []
@@ -249,6 +251,16 @@ def _previews(engine, record) -> list[PurgeFile]:
     return [
         PurgeFile(f["path"], f.get("size"), f.get("sha256"))
         for f in preview_files(engine.index, record)
+    ]
+
+
+def _review_pictures(engine, record) -> list[PurgeFile]:
+    """The pictures of the notes on the version (TM5-200) go with it."""
+    from tik_manager5.engine.reviews import review_files
+
+    return [
+        PurgeFile(f["path"], f.get("size"), f.get("sha256"))
+        for f in review_files(engine.index, record)
     ]
 
 
