@@ -808,10 +808,25 @@ class _DefinitionsPage(_Page):
             parent=self,
             api=self.dialog.api,
             background=self.dialog.background,
+            no_advanced=self._no_advanced(key),
         )
+        dialog.advanced_changed.connect(self.dialog.workflows_changed)
         if exec_dialog and dialog.exec() == QDialog.DialogCode.Accepted:
             self.publish_edited(key, dialog.value())
         return dialog
+
+    def _no_advanced(self, key: str) -> str:
+        """Why this page's lists are not the ones the open project publishes with."""
+        if self.scope == "project":
+            return ""
+        pending = self.dialog.pending_value("project", self.section, key)
+        own = "project" in (self.items.get(key, {}).get("scopes") or {})
+        if not own and (pending is _NOTHING or pending is None):
+            return ""
+        return (
+            "The project has its own version of this category. Open it from the project's "
+            "Categories page."
+        )
 
     def edit_profile(self, key: str, exec_dialog: bool = True) -> LaunchProfileDialog | None:
         """Open a launch profile's environment editor; OK stages the new profile."""
@@ -1352,6 +1367,13 @@ class SettingsDialog(QDialog):
     def hub_changed(self) -> None:
         self._hub_dirty = True
         self._update_buttons()
+
+    def workflows_changed(self) -> None:
+        """An advanced publish was saved or chosen in another window: a Publish Workflows
+        page that was filled reads them again."""
+        page = self.pages.get("project/workflows")
+        if page is not None and page.fill_later is None:
+            page.refresh()
 
     def dccs_changed(self) -> None:
         self.hub_changed()

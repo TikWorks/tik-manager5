@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import html
 from collections.abc import Collection, Mapping
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import QEvent, QRect, QSize, Qt, Signal
@@ -53,7 +54,7 @@ from tik_manager5_hub.api import HubApi, HubError
 from tik_manager5_hub.dccs import display_name
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.dcc_icons import dcc_icon, dcc_logo
-from tik_manager5_hub.views.dialogs import confirm
+from tik_manager5_hub.views.dialogs import FormDialog, confirm
 from tik_manager5_hub.views.form_fields import DictEditor, is_visible
 
 if TYPE_CHECKING:
@@ -721,10 +722,69 @@ def _parse(text: str, kind: str | None) -> Any:
     return text
 
 
+#: What a call fails with. In this process a file that cannot be read or written comes as
+#: the ``OSError`` itself; ``select_name`` refuses a value that names no workflow.
+_FAILURES = (HubError, OSError, WorkflowError)
+
+#: Where a choice on the project does not reach.
+_ELSEWHERE = "except where a subproject or task has its own choice"
+
+
+def _reason(error: Exception) -> str:
+    if isinstance(error, HubError):
+        return error.message
+    return getattr(error, "strerror", None) or str(error)
+
+
+@dataclass(frozen=True)
+class _Choice:
+    """What a category publishes with by the project's own metadata, and who may change it."""
+
+    #: Why the person may not save an advanced publish, and why they may not choose one.
+    may_not_save: str
+    may_not_choose: str
+    #: The project's workflows.
+    names: tuple[str, ...]
+    #: The workflow the category publishes with; "" for its lists.
+    name: str = ""
+    #: What the categories without a choice of their own publish with; "" for their lists.
+    others: str = ""
+    #: Whether the project chooses ``others``: it is not just its ``default``.
+    others_chosen: bool = False
+    #: The subprojects and tasks with a choice of their own, a line each. The project's does
+    #: not reach them, whichever categories they name: their value takes its place whole.
+    places: tuple[str, ...] = ()
+
+    @property
+    def exists(self) -> bool:
+        return self.name in self.names
+
+    @property
+    def shared(self) -> bool:
+        """Whether every category without a choice of its own publishes with it too."""
+        return bool(self.name) and self.name == self.others
+
+
+@dataclass
+class _Made:
+    """A workflow this window made from the lists."""
+
+    #: What the category published with when it was opened; "" for its lists.
+    before: str
+    #: The name it was saved under, "" before that.
+    name: str = ""
+    #: The name whose question is settled: the category uses it, or the person kept another.
+    settled: str = ""
+
+
 class CategoryPublishDialog(QDialog):
     """Design one category's publish: pick from the library on the left, order what runs in
     the middle, set the picked plugin's values on the right. ``value()`` is the category
-    definition to stage. With ``api`` the lists also open as a graph, in its project."""
+    definition to stage. With ``api`` the lists also open as a graph, in its project;
+    ``no_advanced`` says why not, when these are not the lists that project uses."""
+
+    #: An advanced publish was saved, or what the category publishes with was changed.
+    advanced_changed = Signal()
 
     def __init__(
         self,
@@ -735,9 +795,14 @@ class CategoryPublishDialog(QDialog):
         *,
         api: HubApi | None = None,
         background: Background | None = None,
+        no_advanced: str = "",
     ):
         super().__init__(parent)
         self.api = api
+        self.no_advanced = no_advanced
+        #: Saved from here, but the category does not publish with it yet.
+        self._waiting: _Made | None = None
+        self._choice: _Choice | None = None
         #: Runs the graph's checks and saves off the UI thread; None: the editor's own.
         self.background = background
         self.setWindowTitle(f"{category} publish")
@@ -827,7 +892,7 @@ class CategoryPublishDialog(QDialog):
         self._show(None)
         (self.validations if self.validations.count() else self.extracts).setCurrentRow(0)
         self._everything_toggled(self.everything.isChecked())
-        self._show_advanced()
+        self._show_advanced(opening=True)
         self.search.setFocus()
 
     # -- the three columns -------------------------------------------------------------------
@@ -1006,7 +1071,8 @@ class CategoryPublishDialog(QDialog):
         self.advanced_text = QLabel("")
         self.advanced_text.setTextFormat(Qt.TextFormat.RichText)
         self.advanced_text.setWordWrap(True)
-        self.open_graph_button = self._door("Open graph", self.open_advanced)
+        self.advanced_text.linkActivated.connect(lambda _link: self.show_places())
+        self.open_graph_button = self._door("Open graph", lambda: self.open_advanced(in_use=True))
         self.use_lists_button = self._door("Use these lists again", self.use_lists_again)
         row = QHBoxLayout(self.advanced_line)
         row.setContentsMargins(10, 6, 6, 6)
@@ -1021,30 +1087,33 @@ class CategoryPublishDialog(QDialog):
             return None
         return ((self.api.project or {}).get("projects") or [{}])[0].get("id")
 
-    def _show_advanced(self) -> None:
-        """What the person may do here, and the line above the lists."""
+    def _show_advanced(self, *, opening: bool = False) -> None:
+        """What the person may do here, and the line above the lists. When it cannot be read
+        the reason is shown; if that is while the window is ``opening``, there is no door."""
         self.advanced_button.setVisible(self.api is not None)
-        self.advanced_button.setEnabled(False)
         self.advanced_line.hide()
-        self._in_use = ""  # the workflow the category publishes with in this project
-        self._use_lists_as: str | None = None  # what to select to publish with the lists
+        self._choice = None
+        why_not = self.no_advanced
         if self._project_id() is None:
-            self.advanced_button.setToolTip(
-                "Open a project first: an advanced publish belongs to a project."
-            )
-            return
-        try:
-            settings, metadata = self._missing_rights()
-            self._read_selection(metadata)
-        except (HubError, WorkflowError) as error:
-            self._show_problem(
-                f"Could not read what {self.category} publishes with in this project: {error}"
-            )
-            return
-        self.advanced_button.setEnabled(not settings)
-        self.open_graph_button.setEnabled(not settings)
-        self.advanced_button.setToolTip(settings or "Edit this category's publish as a graph")
-        self.open_graph_button.setToolTip(settings)
+            why_not = "Open a project first: an advanced publish belongs to a project."
+        else:
+            try:
+                self._choice = self._read_choice()
+            except _FAILURES as error:
+                problem = (
+                    f"Could not read what {self.category} publishes with in this project: "
+                    f"{_reason(error)}"
+                )
+                self._show_problem(problem)
+                why_not = why_not or (problem if opening else "")
+            else:
+                why_not = why_not or self._choice.may_not_save
+        self.advanced_button.setEnabled(not why_not)
+        self.advanced_button.setToolTip(why_not or "Edit this category's publish as a graph")
+        self.open_graph_button.setEnabled(not why_not)
+        self.open_graph_button.setToolTip(why_not)
+        if self._choice is not None and self._choice.name:
+            self._show_line(self._choice)
 
     def _missing_rights(self) -> tuple[str, str]:
         """Why the person may not save an advanced publish, and why they may not choose
@@ -1065,90 +1134,210 @@ class CategoryPublishDialog(QDialog):
             f"project's metadata. {metadata['reason']}",
         )
 
-    def _read_selection(self, may_not_choose: str) -> None:
-        """Read what the category publishes with by the project's own metadata, and say it."""
+    def _read_choice(self) -> _Choice:
+        """Read what the category publishes with by the project's own metadata. Raises one of
+        ``_FAILURES``."""
+        may_not_save, may_not_choose = self._missing_rights()
         values = self.api.call("metadata.get", record_id=self._project_id())["values"]
-        name, _reason = select_name(values, self.category)
+        name, _why = select_name(values, self.category)
         found = self.api.call("workflows.list")
-        shared = not found["default_builtin"]
+        names = tuple(w["name"] for w in found["workflows"])
+        rights = (may_not_save, may_not_choose, names)
+        shared = "" if found["default_builtin"] else DEFAULT_NAME
         if name == DEFAULT_NAME and not shared:
-            return  # its lists
-        self._in_use = name
-        exists = name in [w["name"] for w in found["workflows"]]
-        text = (
-            f"In this project, {html.escape(self.category)} publishes with the advanced "
-            f"publish <i>{html.escape(name)}</i>"
-        )
-        if not exists:
-            text += ", but its file is missing, so it cannot be published until this is changed"
-        elif name == DEFAULT_NAME:
-            text += ", as every category without a choice of its own does"
-        self.advanced_text.setText(text + ".")
-        self.open_graph_button.setVisible(exists)
-        # Without a choice of its own the category would follow the one for every category.
+            return _Choice(*rights)  # its lists
         held = values.get(WORKFLOW_KEY)
         everyone = held.get("*") if isinstance(held, Mapping) else held
-        self._use_lists_as = DEFAULT_NAME if everyone else None
-        why_not = may_not_choose
-        if shared:
-            why_not = (
-                f"This project has an advanced publish called {DEFAULT_NAME}. Every category "
-                "without a choice of its own uses it instead of its lists."
+        return _Choice(
+            *rights,
+            name=name,
+            others=everyone if everyone and everyone != DEFAULT_NAME else shared,
+            others_chosen=bool(everyone),
+            places=self._own_choices(),
+        )
+
+    def _own_choices(self, most: int = 15) -> tuple[str, ...]:
+        """The subprojects and tasks that choose for themselves, a line each. Past ``most``,
+        and for those the person may not see, a count."""
+        found = self.api.call("workflows.users")
+        places = list(
+            dict.fromkeys(
+                f"{user['path']} ({user['kind']})"
+                for user in found["users"]
+                if user["kind"] != "project"
+            )
+        )
+        more, hidden = len(places) - most, found["hidden"]
+        lines = places[:most]
+        if more > 0:
+            lines.append(f"and {more} more")
+        if hidden:
+            lines.append(f"{hidden} choice{'s' * (hidden != 1)} you may not see")
+        return tuple(lines)
+
+    def _show_line(self, choice: _Choice) -> None:
+        """Say what the category publishes with, and offer to open or leave it."""
+        name, others = html.escape(choice.name), html.escape(choice.others)
+        text = (
+            f"In this project, {html.escape(self.category)} publishes with the advanced "
+            f"publish <i>{name}</i>"
+        )
+        if choice.shared:
+            text += ", as every category without a choice of its own does"
+        elif choice.name == DEFAULT_NAME:
+            text += (
+                f", chosen for it by name; the categories without a choice of their own use "
+                f"<i>{others}</i>"
+            )
+        if not choice.exists:
+            text += ", but its file is missing, so it cannot be published until this is changed"
+        if choice.places:
+            colour = theme.current()["accent"]
+            text += f', {_ELSEWHERE}. <a href="where" style="color: {colour}">Where…</a>'
+        else:
+            text += "."
+        self.advanced_text.setText(text)
+        places = "<br>".join(html.escape(place) for place in choice.places)
+        self.advanced_text.setToolTip(f"<qt>{places}</qt>" if places else "")
+        self.open_graph_button.setVisible(choice.exists)
+        why_not = self.no_advanced or choice.may_not_choose
+        if not why_not and DEFAULT_NAME in choice.names:
+            why_not = f"This project has an advanced publish called {DEFAULT_NAME}. " + (
+                "Every category without a choice of its own uses it instead of its lists."
+                if choice.others == DEFAULT_NAME
+                else f"{self.category} would use that one instead of its lists. The categories "
+                f"without a choice of their own use {choice.others}."
             )
         self.use_lists_button.setEnabled(not why_not)
         self.use_lists_button.setToolTip(why_not or f"Publish {self.category} with the lists below")
         self.advanced_line.show()
 
-    def open_advanced(self, exec_dialog: bool = True) -> GraphEditor | None:
+    def show_places(self) -> None:
+        """Name the subprojects and tasks the line above the lists is not about."""
+        if self._choice is None or not self._choice.places:
+            return
+        form = FormDialog(
+            self,
+            "Places with their own choice",
+            "These subprojects and tasks choose their advanced publish themselves. What is "
+            "chosen for the whole project does not reach them.",
+        )
+        form.add_hint("places", "\n".join(self._choice.places))
+        form.cancel_button.hide()
+        form.exec()
+        form.deleteLater()
+
+    def open_advanced(
+        self, exec_dialog: bool = True, *, in_use: bool = False
+    ) -> GraphEditor | None:
         """Open the graph the category publishes with in this project, else its lists as they
-        stand here as a new one. None, with the reason, when it cannot be saved or opened.
+        stand here as a new one. One saved from here that the category does not use yet comes
+        first, unless ``in_use``. None, with the reason, when it cannot be saved or opened.
         Without ``exec_dialog`` the editor is returned and not shown."""
         if self._project_id() is None:
             return None
-        self._show_problem("")
-        problems = self._refused_values()
-        if problems:
-            self._show_problem("The graph was not opened. " + problems)
+        self._show_problem(self.no_advanced)
+        if self.no_advanced:
             return None
         try:
-            settings, metadata = self._missing_rights()
-            found = None
-            if not settings:
-                found = self.api.call(
-                    "workflows.from_category", category=self.category, definition=self.value()
-                )
-            # Said before a graph is built that could not be saved and used. One already in
-            # use needs no choosing.
-            missing = settings or ("" if found["existing"] else metadata)
-            if missing:
-                self._show_problem(missing)
+            choice = self._read_choice()
+            if choice.may_not_save:
+                self._show_problem(choice.may_not_save)
+                return None
+            name = "" if in_use else self._offer_waiting(choice)
+            if not name and choice.exists:
+                name = choice.name
+                if not self._agreed_to_share(choice):
+                    return None
+            found = None if name else self._from_lists(choice)
+            if not name and found is None:
                 return None
             catalog = self.api.call("plugins.catalog", actions=True)
-        except HubError as error:
-            self._show_problem(f"The graph was not opened: {error.message}")
+        except _FAILURES as error:
+            self._show_problem(f"The graph was not opened: {_reason(error)}")
             return None
-        if found["existing"] == DEFAULT_NAME and not confirm(
-            self,
-            f"{DEFAULT_NAME} is shared",
-            f"{self.category} has no advanced publish of its own here. It uses the project's "
-            f"{DEFAULT_NAME}, which every category without a choice of its own shares: what "
-            "you save there changes them all.",
-            action="Open graph",
-        ):
+        return self._open_editor(name, found, catalog, choice, exec_dialog)
+
+    def _from_lists(self, choice: _Choice) -> Mapping[str, Any] | None:
+        """The lists as they stand here as a new workflow. None, with the reason, when the
+        category could not use it or a value in the lists is refused: both are said before a
+        graph is built."""
+        problem = choice.may_not_choose
+        if not problem:
+            refused = self._refused_values()
+            problem = f"The graph was not opened. {refused}" if refused else ""
+        if problem:
+            self._show_problem(problem)
             return None
-        return self._open_editor(found, catalog, exec_dialog)
+        return self.api.call(
+            "workflows.from_category", category=self.category, definition=self.value()
+        )
+
+    def _agreed_to_share(self, choice: _Choice) -> bool:
+        """Whether to open the workflow in use, asked when other categories follow it."""
+        name = choice.name
+        if choice.shared:
+            title = f"{name} is shared"
+            text = (
+                f"{self.category} publishes with the project's {name}, which every category "
+                "without a choice of its own shares: what you save there changes them all."
+            )
+        elif name == DEFAULT_NAME:
+            title = f"{name} may be shared"
+            text = (
+                f"{self.category} was pointed at the project's {name} by name. What you save "
+                "there changes every category pointed at it. The categories without a choice "
+                f"of their own use {choice.others}."
+            )
+        else:
+            return True
+        return confirm(self, title, text, action="Open graph")
+
+    def _offer_waiting(self, choice: _Choice) -> str:
+        """The workflow saved from here that the category does not use yet, after offering to
+        choose it; "" when there is none."""
+        made = self._waiting
+        if made is None:
+            return ""
+        if made.name not in choice.names or made.name == choice.name:
+            self._waiting = None  # deleted, or chosen meanwhile
+            return ""
+        from tik_manager5_hub.views import graph_editor
+
+        text = (
+            f"{made.name} was saved, but {self.category} does not publish with it yet. "
+            f"Choose it for {self.category} now?"
+        )
+        if graph_editor.ask(self, f"Use {made.name}?", text, "Use it", "Not now") == "Use it":
+            self._choose(made, self)
+            self.advanced_changed.emit()
+        return made.name
 
     def _open_editor(
-        self, found: Mapping[str, Any], catalog: Mapping[str, Any], exec_dialog: bool
+        self,
+        name: str,
+        found: Mapping[str, Any] | None,
+        catalog: Mapping[str, Any],
+        choice: _Choice,
+        exec_dialog: bool,
     ) -> GraphEditor | None:
-        """Open ``workflows.from_category``'s answer."""
+        """Open the workflow ``name``, or ``workflows.from_category``'s answer as a new one."""
         from tik_manager5_hub.views.graph_editor import GraphEditor
 
         editor = GraphEditor(self.api, catalog, parent=self, background=self.background)
-        editor.saved.connect(lambda name: self._saved(name, editor))
-        if not found["existing"]:
-            editor.open_document(found["workflow"], name=found["name"])
-        elif not editor.open_workflow(found["existing"]):  # it said why
+        # Only what is made from the lists here is chosen when it is saved.
+        made = None if name else _Made(before=choice.name)
+        editor.saved.connect(lambda saved: self._saved(saved, made, editor))
+        try:
+            if name:
+                opened = editor.open_workflow(name)  # it says why not
+            else:
+                editor.open_document(found["workflow"], name=found["name"])
+                opened = True
+        except (*_FAILURES, ValueError) as error:
+            self._show_problem(f"The graph was not opened: {_reason(error)}")
+            opened = False
+        if not opened:
             editor.done(QDialog.DialogCode.Rejected)
             editor.deleteLater()
             return None
@@ -1157,24 +1346,57 @@ class CategoryPublishDialog(QDialog):
             editor.deleteLater()
         return editor
 
-    def _saved(self, name: str, editor: GraphEditor) -> None:
-        """The graph was saved as ``name``: make the category publish with it, unless it
-        does already."""
+    def _saved(self, name: str, made: _Made | None, editor: GraphEditor) -> None:
+        """The graph was saved as ``name``. One ``made`` here is chosen for the category."""
+        self._show_problem("")
+        if made is None or made.settled == name:
+            self._show_advanced()
+        else:
+            made.name = name
+            self._choose(made, editor)
+        self.advanced_changed.emit()
+
+    def _choose(self, made: _Made, parent: QWidget) -> None:
+        """Make the category publish with a workflow made here. Somebody else's choice is
+        replaced only after asking. A failure is said, and tried again for as long as the
+        person wants; else the door offers it later."""
         from tik_manager5_hub.views import graph_editor
 
+        self._waiting = made
+        while True:
+            try:
+                now = self._read_choice().name
+                if now and now not in (made.name, made.before):
+                    text = (
+                        f"{self.category} publishes with the advanced publish {now} now. That "
+                        "was changed after you opened your graph.\n\n"
+                        f"{made.name} is saved either way, and can be chosen later in "
+                        "Settings > Publish Workflows."
+                    )
+                    keep = f"Keep {now}"
+                    title = f"Replace {now}?"
+                    if graph_editor.ask(parent, title, text, f"Use {made.name}", keep) == keep:
+                        break
+                    made.before = now
+                if now != made.name:
+                    self._select(made.name)
+                break
+            except _FAILURES as error:
+                text = (
+                    f"The advanced publish {made.name} was saved, but {self.category} does not "
+                    f"publish with it yet: {_reason(error)}"
+                )
+                if isinstance(error, HubError) and error.type == "PermissionDenied":
+                    text += (
+                        "\n\nSomeone who may change the project's metadata can choose it in "
+                        "Settings > Publish Workflows, with Used by…."
+                    )
+                title = f"{self.category} does not use {made.name} yet"
+                if graph_editor.ask(parent, title, text, "Try again", "Not now") == "Not now":
+                    self._show_advanced()
+                    return
+        made.settled, self._waiting = made.name, None
         self._show_advanced()
-        if self._in_use == name:
-            return
-        try:
-            self._select(name)
-        except HubError as error:
-            graph_editor.tell(
-                editor,
-                f"{self.category} does not publish with it yet",
-                f"{name} was saved, but it could not be chosen for {self.category}: "
-                f"{error.message}\n\nSomeone who may change the project's metadata can choose "
-                "it in Settings > Publish Workflows, with Used by….",
-            )
 
     def _select(self, name: str | None) -> None:
         """Choose what the category publishes with in the whole project. The other
@@ -1185,25 +1407,39 @@ class CategoryPublishDialog(QDialog):
             name=name,
             categories=[self.category],
         )
-        self._show_advanced()
 
     def use_lists_again(self) -> None:
         """Ask, then publish the category with its lists. The workflow's file is kept."""
-        if not self.use_lists_button.isEnabled() or not self._in_use:
+        self._show_problem("")
+        self._show_advanced()  # what is asked has to be true now
+        choice = self._choice
+        if choice is None or not choice.name or not self.use_lists_button.isEnabled():
             return
-        text = f"In this project, {self.category} publishes with its lists again."
-        if not self.open_graph_button.isHidden():  # there is a file to keep
+        text = f"In this project, {self.category} publishes with its lists again"
+        text += f", {_ELSEWHERE}." if choice.places else "."
+        if choice.exists:
             text += (
-                f" The advanced publish {self._in_use} is kept, and can be chosen again in "
+                f" The advanced publish {choice.name} is kept, and can be chosen again in "
                 "Settings > Publish Workflows."
             )
-        confirm(
+
+        def apply(_form: FormDialog) -> None:
+            try:
+                # Without a choice of its own it would follow the one for every category.
+                self._select(DEFAULT_NAME if choice.others_chosen else None)
+            except OSError as error:  # the question shows a HubError
+                raise HubError(_reason(error)) from error
+
+        if confirm(
             self,
             "Use these lists again?",
             text,
+            "\n".join(choice.places),
             action="Use the lists",
-            apply=lambda _form: self._select(self._use_lists_as),
-        )
+            apply=apply,
+        ):
+            self._show_advanced()
+            self.advanced_changed.emit()
 
 
 #: The parts the publish graph's editor shares (``graph_editor``).
