@@ -304,6 +304,8 @@ def test_open_note_rows(qtbot):
     )
     widget.resize(300, 120)
     widget.show()
+    # Windows lays the rows out after show() returns; the text is cut again on that resize.
+    qtbot.waitUntil(lambda: _box(widget, "a").width() > 200)
     assert _box(widget, "a").text() == "v012 · f1004 · arm pops"
     assert _box(widget, "b").text() == "publish v012 · f0 · fix && go"
     assert _box(widget, "c").text().startswith("v012 · arm pops and the")

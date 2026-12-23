@@ -299,7 +299,7 @@ def test_reviews_sent_on_two_machines_at_once_are_all_listed(
     jane = make_engine(JANE)
     john.refresh()
     for eng in (john, jane):  # they stop catching up: a sync lag
-        monkeypatch.setattr(eng.ctx.index, "refresh", lambda: None)
+        eng.ctx.index.refresh = lambda: None  # on the instance; taken off again below
     sent = [john.send_to_review(version.id), jane.send_to_review(version.id)]
     for eng in (john, jane):
         del eng.ctx.index.refresh
@@ -320,7 +320,7 @@ def test_a_decision_changed_while_the_version_is_sent_again_stands(
     jane = make_engine(JANE)
     engine.refresh()
     for eng in (engine, jane):  # they stop catching up: a sync lag
-        monkeypatch.setattr(eng.ctx.index, "refresh", lambda: None)
+        eng.ctx.index.refresh = lambda: None  # on the instance; taken off again below
     if last == "sent again":
         approved = jane.decide_review(version.id, "approved")
         second = engine.send_to_review(version.id)

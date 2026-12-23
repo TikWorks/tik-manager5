@@ -1175,7 +1175,7 @@ def test_two_deciders_conflict_the_existing_way(make_engine, engine, sent, monke
     jane = make_engine(Principal("jane", "Jane Doe", "user"))
     version_id = sent.parent_id
     for eng in (john, jane):  # they stop catching up: a sync lag
-        monkeypatch.setattr(eng.ctx.index, "refresh", lambda: None)
+        eng.ctx.index.refresh = lambda: None  # on the instance; taken off again below
     decided = [
         john.decide_review(version_id, "approved"),
         jane.decide_review(version_id, "retake", "too fast"),
