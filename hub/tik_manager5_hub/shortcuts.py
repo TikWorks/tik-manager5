@@ -179,7 +179,9 @@ class ShortcutActions:
         """What a keyboard command acts on: the focused pane's selection."""
         focus = QApplication.focusWidget()
         tree = self.tree_panel.tree
-        if focus is tree or (focus is not None and tree.isAncestorOf(focus)):
+        # In To review the row picked is a version, never the category it is in.
+        nodes = self.tree_panel.mode != "review"
+        if nodes and (focus is tree or (focus is not None and tree.isAncestorOf(focus))):
             node = self.tree_panel.selected_node()
             return ("node", node) if node else None
         version = self.works_panel.selected_version()
@@ -190,7 +192,7 @@ class ShortcutActions:
             return ("work", work)
         if version is not None:
             return ("version", version)
-        node = self.tree_panel.selected_node()
+        node = self.tree_panel.selected_node() if nodes else None
         return ("node", node) if node else None
 
     def focus_search(self: MainWindow) -> None:

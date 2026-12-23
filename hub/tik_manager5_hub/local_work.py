@@ -201,7 +201,8 @@ class LocalWorkActions:
 
         def build_tree_menu(node):
             menu = tree_menu(node)
-            if node and self._local_enabled() and node.get("kind") != "project":
+            no_record = ("project", "group", "review")  # the project, a heading, a queue row
+            if node and self._local_enabled() and node.get("kind") not in no_record:
                 menu.addSeparator()
                 menu.addAction(
                     "Make Available Locally", lambda: self.make_available([node["id"]])

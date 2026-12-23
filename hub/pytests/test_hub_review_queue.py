@@ -1,0 +1,380 @@
+"""To review in the hub (TM5-200): the versions waiting for the person's review, by day, in
+the tree pane beside All and My tasks."""
+
+from __future__ import annotations
+
+from datetime import date, timedelta
+
+import pytest
+from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtGui import QImage, QPainter
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QMenu, QStyleOptionViewItem
+
+from tik_manager5.core import records
+from tik_manager5.engine import Engine, Principal
+from tik_manager5.engine import identity as identity_module
+from tik_manager5.engine.settings import UserSettings
+from tik_manager5_hub import theme
+from tik_manager5_hub.views import tree_panel
+from tik_manager5_hub.views.display import day_words
+from tik_manager5_hub.views.tree_panel import NODE_ROLE
+from tik_manager5_hub.views.works_panel import WorksPanel
+
+
+@pytest.fixture
+def jane(project):
+    """Jane Doe sends versions from another machine: her own engine on the same project."""
+    root, info = project
+    arda = Engine.open(root, Principal("arda", "Arda Kutlu", "user"), host="ws-arda")
+    person = arda.create_principal(info["project_id"], "Jane Doe", "user", "")
+    return Engine.open(root, Principal(person.id, "Jane Doe", "user"), host="ws-jane")
+
+
+@pytest.fixture
+def opened(window, project):
+    window.open_project(str(project[0]))
+    window.settle()
+    return window
+
+
+def _latest(engine, work_id, kind="work_version", n=1) -> list[str]:
+    """The ids of a work's newest ``n`` versions, the newest first."""
+    if kind == "publish_version":
+        work_id = engine.children(work_id, "publish")[0].id
+    found = engine.children(work_id, kind)
+    return [v.id for v in sorted(found, key=lambda v: -v.body["number"])[:n]]
+
+
+def _send(jane, monkeypatch, version_id, note="", days_ago=0, reviewers=()):
+    """Send a version as Jane, ``days_ago`` by her clock."""
+    stamp = f"{date.today() - timedelta(days=days_ago)}T10:00:00.000Z"
+    with monkeypatch.context() as clock:
+        clock.setattr(records, "utc_now", lambda: stamp)
+        return jane.send_to_review(version_id, note, reviewers=reviewers)
+
+
+@pytest.fixture
+def queue(opened, jane, project, monkeypatch) -> dict[str, str]:
+    """Four versions Jane sent, on three days, one of them a publish version."""
+    info = project[1]
+    model, earlier = _latest(jane, info["hero_model_work_id"], n=2)
+    anim = _latest(jane, info["anim_work_id"])[0]
+    layout = _latest(jane, info["layout_work_id"], "publish_version")[0]
+    # On a task here, the person is one Jane can ask.
+    task = next(n for n in opened.nodes if n["id"] == info["anim_task_id"])
+    assert opened.assign_people([task], [opened.me_id()])
+    opened.settle()
+    _send(jane, monkeypatch, earlier, "collar", days_ago=5)
+    _send(jane, monkeypatch, layout, "cameras", days_ago=1)
+    _send(jane, monkeypatch, model, "Look at the collar")
+    _send(jane, monkeypatch, anim, "the landing", reviewers=[opened.me_id()])
+    opened.refresh()
+    opened.settle()
+    return {"model": model, "earlier": earlier, "anim": anim, "layout": layout}
+
+
+def _shown(panel) -> list[tuple[str, list[str]]]:
+    """Each day in To review with the ids of the versions under it."""
+    out = []
+    for i in range(panel.tree.topLevelItemCount()):
+        heading = panel.tree.topLevelItem(i)
+        rows = [heading.child(j).data(0, NODE_ROLE)["id"] for j in range(heading.childCount())]
+        out.append((heading.data(0, NODE_ROLE)["label"], rows))
+    return out
+
+
+def _item(panel, version_id):
+    return panel._review_items[version_id]
+
+
+def _pick(window, version_id):
+    """Pick a row as a click does."""
+    window.tree_panel.tree.setCurrentItem(_item(window.tree_panel, version_id))
+    window.settle()
+
+
+def _version_shown(window) -> str | None:
+    return (window.works_panel.selected_version() or {}).get("id")
+
+
+# -- who sees it -------------------------------------------------------------------------
+@pytest.fixture
+def studio_project(tmp_path, monkeypatch, sample_template):
+    """A studio, its access mode and John Smith's role as asked; a call opens the project
+    as him."""
+    from tik_manager5_hub.api import local_api
+
+    login = {"login": "arda"}
+    monkeypatch.setattr(identity_module, "os_login", lambda: login["login"])
+    folder, jobs = tmp_path / "x_common", tmp_path / "jobs"
+    folder.mkdir()
+    jobs.mkdir()
+
+    def make(window, mode, role, on_shots=None):
+        api = local_api(read_max_age=0.0)
+        api.raw("studio.init", folder=str(folder), name="Studio X")
+        UserSettings.load().set("general", "studio_folder", str(folder))
+        root = api.raw("project.create", parent_folder=str(jobs), name="Show")["project_root"]
+        project_id = api.open_project(root)["projects"][0]["id"]
+        shots = api.call(
+            "create.subproject", parent_id=project_id, name="Shots", subproject_type="sequence"
+        )
+        john = api.call("principals.create", name="John Smith", logins=["john"])["id"]
+        api.call("grants.set_role", principal_id=john, role=role)
+        if on_shots:
+            api.call("grants.set_role", principal_id=john, role=on_shots, scope_id=shots["id"])
+        api.call("settings.set", scope="studio", section="access", key="mode", value=mode)
+        api.close_project()
+        login["login"] = "john"
+        window.open_project(root)
+        window.settle()
+
+    return make
+
+
+@pytest.mark.parametrize("mode", ["guardrails", "enforced"])
+def test_to_review_is_hidden_without_review_rights(window, studio_project, mode):
+    studio_project(window, mode, "artist")
+    assert window.api.call("access.whoami")["role"] == "Artist"
+    assert window.tree_panel.mine_button.isVisible()
+    assert not window.tree_panel.review_button.isVisible()
+
+
+def test_to_review_shows_with_review_rights_and_nothing_to_review(window, studio_project):
+    studio_project(window, "guardrails", "lead")
+    button = window.tree_panel.review_button
+    assert button.isVisible() and button.text() == "To review"
+
+
+def test_to_review_shows_for_a_reviewer_of_one_subproject(window, studio_project):
+    studio_project(window, "guardrails", "artist", on_shots="lead")
+    assert window.tree_panel.review_button.isVisible()
+
+
+# -- the list ----------------------------------------------------------------------------
+def test_to_review_lists_days_and_rows_in_queue_order(opened, queue):
+    panel = opened.tree_panel
+    panel.set_mode("review")
+    older = day_words(str(date.today() - timedelta(days=5)))
+    assert _shown(panel) == [
+        ("Today", [queue["anim"], queue["model"]]),  # the one naming the person is first
+        ("Yesterday", [queue["layout"]]),
+        (older, [queue["earlier"]]),
+    ]
+    rows = opened.api.call("reviews.queue")["rows"]
+    assert [i for _day, ids in _shown(panel) for i in ids] == [r["version_id"] for r in rows]
+    assert not panel.buttons_row.isVisible()
+
+
+def test_day_words():
+    today = date(2026, 1, 1)
+    assert day_words("2026-01-01", today) == "Today"
+    assert day_words("2025-12-31", today) == "Yesterday"
+    assert day_words("2025-12-05", today) == "5 Dec 2025"
+    assert day_words("2026-01-02", today) == "2 Jan"  # a clock ahead of this machine's
+    assert day_words("soon", today) == "soon"
+
+
+class _Recorder(QPainter):
+    """Paints, and keeps every text drawn as ``(text, rect, colour)``."""
+
+    def __init__(self, device):
+        super().__init__(device)
+        self.drawn: list[tuple[str, QRect, str]] = []
+
+    def drawText(self, rect, flags, text):  # noqa: N802 - Qt's name
+        self.drawn.append((text, QRect(rect), self.pen().color().name().lower()))
+        super().drawText(rect, flags, text)
+
+
+def _drawn(panel, version_id, width=600):
+    index = panel.tree.indexFromItem(_item(panel, version_id))
+    delegate, option = panel.tree.itemDelegate(), QStyleOptionViewItem()
+    option.font = panel.tree.font()
+    option.rect = QRect(QPoint(0, 0), delegate.sizeHint(option, index))
+    option.rect.setWidth(width)
+    image = QImage(option.rect.size(), QImage.Format.Format_ARGB32)
+    painter = _Recorder(image)
+    delegate.paint(painter, option, index)
+    painter.end()
+    return painter.drawn
+
+
+def test_a_row_says_what_was_sent_by_whom_and_their_line(opened, queue):
+    panel, palette = opened.tree_panel, theme.current()
+    panel.set_mode("review")
+    text, muted = palette.text.lower(), palette.muted.lower()
+    where = opened.api.call("reviews.queue")["rows"][1]
+    drawn = _drawn(panel, queue["model"])
+    assert [(t, c) for t, _r, c in drawn] == [
+        (f"{where['path']} / {where['work']}", text),
+        ("v004", text),
+        ("Jane Doe · Look at the collar", muted),
+    ]
+    assert "publish v001" in [t for t, _r, _c in _drawn(panel, queue["layout"])]
+    # Narrow: the version stays whole and nothing is drawn over it.
+    (what, at, _), (number, beside, _), _line = _drawn(panel, queue["model"], width=230)
+    assert what.startswith("\u2026") and number == "v004" and not at.intersects(beside)
+    opened.set_density("compact", save=False)
+    drawn = _drawn(panel, queue["model"])
+    assert [t for t, _r, _c in drawn] == [where["work"], "v004", "· Jane Doe"]
+    assert len({(r.top(), r.height()) for _t, r, _c in drawn}) == 1
+
+
+def test_count_is_plain_grey_and_hidden_at_zero(opened, queue, jane):
+    button = opened.tree_panel.review_button
+    assert button.text() == "To review  4"
+    for checked in (False, True):
+        button.setChecked(checked)
+        image = button.grab().toImage()
+        for x in range(image.width()):
+            for y in range(image.height()):
+                colour = image.pixelColor(x, y)
+                parts = (colour.red(), colour.green(), colour.blue())
+                assert max(parts) - min(parts) <= 2, parts  # greys only
+    jane.refresh()
+    for version_id in queue.values():
+        jane.withdraw_review(version_id)
+    opened.refresh()
+    opened.settle()
+    assert button.isVisible() and button.text() == "To review"
+    opened.tree_panel.set_mode("review")
+    assert _shown(opened.tree_panel) == [("Nothing to review", [])]
+
+
+# -- picking a row -----------------------------------------------------------------------
+def test_selecting_a_row_selects_the_version(opened, queue, project):
+    panel = opened.tree_panel
+    panel.set_mode("review")
+    _pick(opened, queue["earlier"])  # not the work's newest
+    assert opened.works_panel.selected_work()["id"] == project[1]["hero_model_work_id"]
+    assert _version_shown(opened) == queue["earlier"]
+    assert opened.works_panel.tab == WorksPanel.WORKS
+    _pick(opened, queue["layout"])
+    assert opened.works_panel.tab == WorksPanel.PUBLISH
+    assert _version_shown(opened) == queue["layout"]
+    assert panel.mode == "review" and panel.selected_review()["id"] == queue["layout"]
+
+
+def test_a_refresh_keeps_the_row_and_what_was_picked_beside_it(opened, queue, jane):
+    panel = opened.tree_panel
+    panel.set_mode("review")
+    panel.tree.topLevelItem(2).setExpanded(False)
+    _pick(opened, queue["model"])
+    opened.works_panel.versions.setCurrentRow(2)  # looks at an older version meanwhile
+    opened.settle()
+    older = _version_shown(opened)
+    assert older != queue["model"]
+    jane.refresh()
+    jane.withdraw_review(queue["anim"])
+    opened.refresh()
+    opened.settle()
+    assert panel.review_button.text() == "To review  3"
+    assert panel.selected_review()["id"] == queue["model"]
+    assert _version_shown(opened) == older
+    assert [panel.tree.topLevelItem(i).isExpanded() for i in range(3)] == [True, True, False]
+
+
+def test_withdrawing_in_this_hub_takes_the_row_out(opened, queue):
+    panel = opened.tree_panel
+    panel.set_mode("review")
+    _pick(opened, queue["model"])
+    opened.withdraw_review(opened.works_panel.selected_version())
+    opened.settle()
+    assert panel.review_button.text() == "To review  3"
+    assert queue["model"] not in panel._review_items and panel.selected_review() is None
+
+
+def test_delete_in_to_review_never_means_the_category(opened, queue):
+    panel = opened.tree_panel
+    panel.set_mode("review")
+    opened.activateWindow()
+    panel.tree.setFocus()
+    assert opened._selected_record() is None or opened._selected_record()[0] != "node"
+    _pick(opened, queue["model"])
+    what, record = opened._selected_record()
+    assert (what, record["id"]) == ("version", queue["model"])
+
+
+# -- asking for the window ---------------------------------------------------------------
+def test_enter_asks_for_the_review_window_with_the_days_queue(opened, queue, qtbot):
+    panel, asked = opened.tree_panel, []
+    panel.review_requested.connect(lambda ids, start: asked.append((ids, start)))
+    panel.set_mode("review")
+    _pick(opened, queue["model"])
+    QTest.keyClick(panel.tree, Qt.Key.Key_Return)
+    today = [queue["anim"], queue["model"]]
+    assert asked == [(today, queue["model"])]
+    assert opened.review_request == (today, queue["model"], None)
+    assert opened.status_text.text() == "Review window: not built yet."
+
+    item = _item(panel, queue["anim"])
+    qtbot.waitUntil(lambda: not panel.tree.visualItemRect(item).isEmpty())
+    at = panel.tree.visualItemRect(item).center()
+    viewport = panel.tree.viewport()
+    QTest.mouseClick(viewport, Qt.MouseButton.LeftButton, pos=at)
+    QTest.mouseDClick(viewport, Qt.MouseButton.LeftButton, pos=at)
+    opened.settle()
+    assert asked[1:] == [(today, queue["anim"])]
+
+
+def test_review_all_is_a_days_only_menu_entry(opened, queue, monkeypatch, qtbot):
+    panel, menus = opened.tree_panel, []
+
+    class Menu(QMenu):
+        def exec(self, *_args):
+            menus.append(self)
+
+    monkeypatch.setattr(opened, "_local_enabled", lambda: True)  # it adds to other menus
+    monkeypatch.setattr(tree_panel, "QMenu", Menu)
+    panel.set_mode("review")
+    heading, row = panel.tree.topLevelItem(0), _item(panel, queue["model"])
+    qtbot.waitUntil(lambda: not panel.tree.visualItemRect(row).isEmpty())
+    for item in (row, heading):
+        panel._context_menu(panel.tree.visualItemRect(item).center())
+    (menu,) = menus  # a row has none
+    assert [a.text() for a in menu.actions()] == ["Review all"]
+    menu.actions()[0].trigger()
+    assert opened.review_request == ([queue["anim"], queue["model"]], queue["anim"], None)
+
+
+def test_the_details_review_button_asks_for_the_window(opened, queue):
+    opened.tree_panel.set_mode("review")
+    _pick(opened, queue["model"])
+    opened.details.review_requested.emit(queue["model"], "note-1")
+    assert opened.review_request == ([queue["model"]], queue["model"], "note-1")
+
+
+# -- between the lists -------------------------------------------------------------------
+def test_switching_back_to_all_restores_the_open_nodes(opened, queue, project):
+    panel, info = opened.tree_panel, project[1]
+    panel.select(info["anim_category_id"])
+    closed = next(n["id"] for n in opened.nodes if n["label"] == "Assets")
+    panel._items[closed].setExpanded(False)
+    opened.settle()
+    before = panel.expanded_ids()
+    assert info["anim_task_id"] in before and closed not in before
+    panel.set_mode("review")
+    _pick(opened, queue["model"])
+    assert panel.expanded_ids() == before  # what the project's layout keeps
+    opened.refresh()
+    opened.settle()
+    panel.set_mode("mine")
+    panel.set_mode("review")
+    assert panel.selected_review()["id"] == queue["model"]
+    opened.settle()
+    assert _version_shown(opened) == queue["model"]
+    panel.set_mode("all")
+    assert panel.expanded_ids() == before and not panel._items[closed].isExpanded()
+    assert panel.selected_node()["id"] == info["anim_category_id"]
+    assert panel.all_button.isChecked() and panel.buttons_row.isVisible()
+
+
+def test_opening_a_project_starts_in_all(opened, queue):
+    opened.tree_panel.set_mode("review")
+    opened.open_project(opened.api.project_root)
+    opened.settle()
+    panel = opened.tree_panel
+    assert panel.mode == "all" and panel._items
+    assert panel.review_button.text() == "To review  4"

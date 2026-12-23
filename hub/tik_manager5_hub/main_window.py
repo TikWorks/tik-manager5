@@ -184,6 +184,10 @@ class MainWindow(
         #: does not ask twice.
         self._version_asking: set[tuple[str, str]] = set()
         self._open_token = 0
+        #: What the review window was last asked to show: (version ids, start, note id).
+        self.review_request: tuple[list[str], str | None, str | None] | None = None
+        self._queue_loading = False
+        self._queue_again = False
         #: (work id, version id) ``reveal`` is showing, for the versions read it starts.
         self._reveal_version: tuple[str, str] | None = None
         self._opening = ""  # the project being opened, by name
@@ -445,6 +449,10 @@ class MainWindow(
         self.details.withdraw_review_requested.connect(self.withdraw_review)
         self.details.review_resolve_requested.connect(self.resolve_review_note)
         self.details.review_reply_requested.connect(self.reply_to_review_note)
+        self.details.review_requested.connect(
+            lambda version_id, note_id: self.open_review([version_id], version_id, note_id or None)
+        )
+        self.tree_panel.review_requested.connect(self.open_review)
         # Space shows the selected version's thumbnail in full, as TM4's lightbox.
         space = QShortcut(QKeySequence(Qt.Key.Key_Space), self.works_panel.versions)
         space.setContext(Qt.ShortcutContext.WidgetShortcut)
@@ -823,6 +831,7 @@ class MainWindow(
             if not self.api.is_open or self.api.handle != handle:
                 return  # another project opened meanwhile, and asked for its own
             self.start_live_updates()
+            self.load_review_queue()
             if self.tracker_sync:
                 self.auto_sync_tracker()
 
@@ -946,6 +955,7 @@ class MainWindow(
             self.fail(exc, "Could not read the project")
             return
         self.tree_panel.set_nodes(self.nodes)
+        self.load_review_queue()
         if self.api.dcc:  # someone may have saved a newer version of the open work
             self.refresh_dcc_state_later()
 
@@ -979,6 +989,7 @@ class MainWindow(
                 return
             self.nodes = result["nodes"]
             self.tree_panel.set_nodes(self.nodes)
+            self.load_review_queue()
             if quiet:
                 if self.api.dcc:  # someone may have saved a newer version of the open work
                     self.refresh_dcc_state_later()
@@ -1009,6 +1020,9 @@ class MainWindow(
         self.on_version_selected(self.works_panel.selected_version())
 
     def on_node_selected(self, node: dict[str, Any] | None, select_work: str | None = None) -> None:
+        if node is not None and node["kind"] == "review":  # picked in To review
+            self.show_review_row(node)
+            return
         picked = self.tree_panel.selected_nodes()
         if node is not None and all(n["id"] != node["id"] for n in picked):
             picked = [node]  # selected in code, not yet in the tree
@@ -1025,7 +1039,9 @@ class MainWindow(
         below = self.tree_panel.everything_below.isChecked()
         categories = categories_for(nodes, picked, below) if node else []
         if not categories:
-            if node is None:
+            if node is None and self.tree_panel.mode == "review":
+                hint = "Pick a version to see it."
+            elif node is None:
                 hint = "Pick a subproject, task or category to see its works."
             elif node["kind"] == "task":
                 hint = "This task has no categories yet. Edit it to add some."

@@ -5,7 +5,8 @@ categories, and edit their metadata. ``VersionActions``: open, reveal, notes, li
 works from files, delete and restore. ``DccActions``: the DCC bar and every action that
 runs inside the DCC that opened the hub (Save New Work, New Version, Ingest Version,
 Publish Scene, Load, Import, Reference). ``ReviewActions``, part of ``DccActions``: send a
-version for review, withdraw it, and tick the notes a new version answers.
+version for review, withdraw it, tick the notes a new version answers, and read what waits
+for the person's own review.
 """
 
 from __future__ import annotations
@@ -1796,6 +1797,28 @@ def dcc_gone(api: Any, failures: int) -> bool:
     return not pid_alive(pid) if pid else failures >= 3
 
 
+def _review_queue(
+    api: Any, handle: str, project_id: str | None, scopes: set[str]
+) -> list[dict[str, Any]] | None:
+    """``reviews.queue``'s rows, or None when the person may review nowhere in the project.
+    The queue is empty, not refused, for them, so an empty one asks: on the project, then on
+    the parts of it (``scopes``) someone was given a role on."""
+    rows = api.call("reviews.queue", handle=handle)["rows"]
+    if rows:
+        return rows
+
+    def may_review(ids: list[str]) -> bool:
+        checks = [{"action": "review", "target_id": i} for i in ids]
+        results = api.call("access.can", handle=handle, checks=checks)["results"]
+        return any(result["allowed"] for result in results)
+
+    if may_review([project_id]):
+        return rows
+    grants = api.call("grants.list", handle=handle)["grants"]
+    parts = sorted({g["scope_id"] for g in grants} & scopes)
+    return rows if parts and may_review(parts) else None
+
+
 class ReviewActions:
     """Sending versions for review (TM5-200). ``views.send_review`` is imported only when a
     dialog that needs it opens."""
@@ -1844,6 +1867,7 @@ class ReviewActions:
                 v["id"] == version["id"] for v in self.works_panel._all_versions
             ):
                 self.refresh_versions()
+            self.load_review_queue()
             self.set_status(f"Withdrew {version.get('number_text', '')} from review")
 
         self.background.run(
@@ -1851,6 +1875,81 @@ class ReviewActions:
             done,
             lambda exc: self.fail(exc, "Could not withdraw it"),
         )
+
+    def open_review(
+        self: MainWindow,
+        version_ids: list[str],
+        start: str | None = None,
+        note_id: str | None = None,
+    ) -> None:
+        """Open the review window on ``version_ids``, at ``start`` and its note ``note_id``."""
+        self.review_request = (version_ids, start, note_id)
+        self.set_status("Review window: not built yet.")
+
+    def load_review_queue(self: MainWindow) -> None:
+        """Read what waits for this person's review, off the UI thread, for To review. One
+        read at a time: asked again meanwhile, it reads once more after."""
+        if not self.api.is_open:
+            return
+        if self._queue_loading:
+            self._queue_again = True
+            return
+        self._queue_loading, self._queue_again = True, False
+        api, handle = self.api, self.api.handle
+        project_id, scopes = self.project_id, {n["id"] for n in self.nodes}
+
+        def settled() -> bool:
+            """Read again if asked to; True when the answer is still for the open project."""
+            self._queue_loading = False
+            current = self.api is api and api.handle == handle
+            if self._queue_again or not current:
+                self.load_review_queue()
+            return current
+
+        def show(rows):
+            if settled():
+                self.tree_panel.set_queue(rows)
+
+        def failed(exc):
+            if settled() and getattr(exc, "type", "") == "PermissionDenied":
+                self.tree_panel.set_queue(None)
+
+        self.background.run(lambda: _review_queue(api, handle, project_id, scopes), show, failed)
+
+    def show_review_row(self: MainWindow, row: dict[str, Any]) -> None:
+        """Show the version picked in To review in the works list and the details. The row
+        does not say which work it is in, so its records are asked, off the UI thread."""
+        api, version_id = self.api, row["id"]
+        publish = row["row"]["kind"] == "publish_version"
+
+        def fetch():
+            parent = api.call("records.get", record_id=version_id)["parent_id"]
+            if publish:  # a publish version is in the work's publish
+                parent = api.call("records.get", record_id=parent)["parent_id"]
+            return parent
+
+        def picked() -> bool:
+            shown = self.tree_panel.selected_review()
+            return self.api is api and shown is not None and shown["id"] == version_id
+
+        def show(work_id):
+            if not picked():
+                return
+            work = next((n for n in self.nodes if n["id"] == work_id), None)
+            if work is None:  # made since the tree was read
+                self.reload()
+                work = next((n for n in self.nodes if n["id"] == work_id), None)
+            if work is None:
+                return
+            self.tree_panel.place_review(version_id, work["parent_id"])
+            tab = WorksPanel.PUBLISH if publish else WorksPanel.WORKS
+            self.reveal(work["parent_id"], work_id, version_id, tab)
+
+        def failed(exc):
+            if picked():
+                self.fail(exc, "Could not show the version")
+
+        self.background.run(fetch, show, failed)
 
     def _open_notes_of(self: MainWindow, work_id: str | None) -> list[dict[str, Any]]:
         """The work's open review notes, for the dialogs that make its next version."""

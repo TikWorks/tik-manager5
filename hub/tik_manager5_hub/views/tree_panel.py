@@ -8,7 +8,11 @@ at once.
 
 TM5-176: a task row ends with its people's initials and its status glyph; the menu assigns
 people and sets the status (on several tasks at once); All | My tasks switches the tree to
-a flat list of the tasks the person is on, grouped by status."""
+a flat list of the tasks the person is on, grouped by status.
+
+TM5-200: To review, a third choice, lists the versions waiting for the person's review by day
+(``views.review_queue`` draws them). Its rows are versions, not nodes: what is selected there
+counts as the category the version is in, once the window has said which (``place_review``)."""
 
 from __future__ import annotations
 
@@ -51,6 +55,7 @@ from tik_manager5_hub.views.task_status import (
     status_icon,
     status_of,
 )
+from tik_manager5_hub.views.thumbs import thumbnails
 from tik_manager5_hub.views.trackers import tracker_tooltip
 
 __all__ = ["TreePanel", "NODE_ROLE", "is_omitted", "is_mine"]
@@ -122,13 +127,17 @@ class _NodeDelegate(QStyledItemDelegate):
     compact = False
 
     def sizeHint(self, option, index) -> QSize:  # noqa: N802 - Qt's name
+        if (index.data(NODE_ROLE) or {}).get("kind") == "review":
+            from tik_manager5_hub.views.review_queue import row_size
+
+            return row_size(self.compact)
         size = super().sizeHint(option, index)
         return QSize(size.width() + 60, max(size.height(), 20 if self.compact else 24))
 
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index) -> None:
         node: dict[str, Any] = index.data(NODE_ROLE) or {}
         palette = theme.current()
-        if node.get("kind") == "group":  # a My tasks heading
+        if node.get("kind") == "group":  # a heading in My tasks or To review
             painter.save()
             small = resized(option.font, -2, bold=True)
             painter.setFont(small)
@@ -146,6 +155,12 @@ class _NodeDelegate(QStyledItemDelegate):
             style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if node.get("kind") == "review":
+            from tik_manager5_hub.views.review_queue import paint_row
+
+            paint_row(painter, option, node["row"], self.compact)
+            painter.restore()
+            return
         rect = option.rect
         deleted = bool(node.get("deleted"))
         dimmed = deleted or is_omitted(node)
@@ -236,6 +251,13 @@ class _StructureTree(QTreeWidget):
         self.setDropIndicatorShown(True)
         self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
 
+    def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt's name
+        enter = event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+        if enter and self.panel.ask_for_review(self.currentItem()):
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
     def dropEvent(self, event) -> None:  # noqa: N802 - Qt's name
         source = self.panel.selected_node()
         item = self.itemAt(event.position().toPoint())
@@ -251,9 +273,12 @@ class _StructureTree(QTreeWidget):
 
 
 class TreePanel(QFrame):
-    """``node_selected(node or None)`` fires when the selection changes."""
+    """``node_selected(node or None)`` fires when the selection changes. A version picked in
+    To review is sent as its row, a node of the kind ``review``."""
 
     node_selected = Signal(object)
+    #: Open the review window on these version ids, at that one (TM5-200).
+    review_requested = Signal(list, str)
     #: Open folder or Copy (TM5-159): (node, "open" | "copy_folder" | "copy_id" | ...).
     locate = Signal(object, str)
     new_subproject = Signal(object)
@@ -301,16 +326,26 @@ class TreePanel(QFrame):
         self.restore_expanded: set[str] | None = None
         #: Who "My tasks" and the ring on an avatar mean: the person's principal id.
         self.me = ""
-        #: The tree shows My tasks (a flat list by status), not the project's structure.
-        self.mine = False
-        #: The structure's open nodes while My tasks is shown, for coming back to All.
+        #: What the tree shows: ``all`` (the project's structure), ``mine`` (My tasks, a
+        #: flat list by status) or ``review`` (To review, by day).
+        self.mode = "all"
+        #: The structure's open nodes while another list is shown, for coming back to All.
         self._all_expanded: set[str] | None = None
+        #: ``reviews.queue``'s rows, in its order.
+        self.queue: list[dict[str, Any]] = []
+        self._review_items: dict[str, QTreeWidgetItem] = {}
+        #: The category of each version picked in To review, by version id.
+        self._review_categories: dict[str, str] = {}
+        #: The days closed in To review.
+        self._closed_days: set[str] = set()
+        #: What was selected in each list when it was last left, by mode.
+        self._left_selected: dict[str, str | None] = {}
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 10, 10, 8)
         layout.setSpacing(6)
 
-        # All | My tasks (TM5-176).
+        # All | My tasks (TM5-176) | To review (TM5-200), for those who may review.
         self.scope_bar = QFrame()
         set_role(self.scope_bar, "segmented")
         scope = QHBoxLayout(self.scope_bar)
@@ -318,14 +353,18 @@ class TreePanel(QFrame):
         scope.setSpacing(0)
         self.all_button = QPushButton("All")
         self.mine_button = QPushButton("My tasks")
-        for button in (self.all_button, self.mine_button):
+        self.review_button = QPushButton("To review")
+        for button in (self.all_button, self.mine_button, self.review_button):
             button.setCheckable(True)
             set_role(button, "segment")
             scope.addWidget(button, 1)
         self.all_button.setChecked(True)
         self.mine_button.setToolTip("The tasks you are assigned to, by status")
-        self.all_button.clicked.connect(lambda: self.set_mine(False))
-        self.mine_button.clicked.connect(lambda: self.set_mine(True))
+        self.review_button.setToolTip("The versions waiting for your review, by day")
+        self.review_button.hide()
+        self.all_button.clicked.connect(lambda: self.set_mode("all"))
+        self.mine_button.clicked.connect(lambda: self.set_mode("mine"))
+        self.review_button.clicked.connect(lambda: self.set_mode("review"))
         layout.addWidget(self.scope_bar)
 
         # The filter and one "+" for the structure; edit, delete and the rest are on the
@@ -367,6 +406,8 @@ class TreePanel(QFrame):
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._context_menu)
         self.tree.itemSelectionChanged.connect(self._on_selection)
+        self.tree.itemDoubleClicked.connect(lambda item, _column: self.ask_for_review(item))
+        thumbnails().loaded.connect(self._thumbnail_loaded)
         layout.addWidget(self.tree, 1)
 
         # Rarely wanted, so in the View menu (the window adds them there), not on screen.
@@ -406,6 +447,11 @@ class TreePanel(QFrame):
         self._items = {}
         self._all_expanded = None
         self.nodes = {}
+        self._review_items, self._review_categories = {}, {}
+        self._closed_days, self._left_selected = set(), {}
+        if self.mode == "review":
+            self._enter("all")  # whether this person may review there is not known yet
+        self._show_queue(None)
 
     def set_nodes(self, nodes: list[dict[str, Any]], select: str | None = None) -> None:
         """Show ``nodes`` (``project.tree``), keeping expansion and the selection."""
@@ -417,6 +463,11 @@ class TreePanel(QFrame):
         selected = select or (self.selected_node() or {}).get("id")
         self.nodes = {n["id"]: n for n in nodes}
         self._show_mine_count()
+        if self.mode == "review":  # the queue has its own read (``set_queue``)
+            self._update_buttons()
+            self.node_selected.emit(self.selected_node())
+            self.nodes_changed.emit()
+            return
         if self.mine:
             if first_fill:
                 # The structure is not shown yet: its open nodes are the saved layout (else
@@ -503,23 +554,62 @@ class TreePanel(QFrame):
         open_tasks = [n for n in self.mine_nodes() if status_of(n) != "done"]
         self.mine_button.setText(f"My tasks  {len(open_tasks)}" if open_tasks else "My tasks")
 
+    @property
+    def mine(self) -> bool:
+        """The tree shows My tasks."""
+        return self.mode == "mine"
+
     def set_mine(self, mine: bool) -> None:
         """Show My tasks (a flat list by status) or the whole structure."""
-        self.all_button.setChecked(not mine)
-        self.mine_button.setChecked(mine)
-        if mine == self.mine:
+        self.set_mode("mine" if mine else "all")
+
+    def _enter(self, mode: str) -> None:
+        """Set the tree up for ``mode``, before it is filled."""
+        self.mode = mode
+        for button, name in (
+            (self.all_button, "all"),
+            (self.mine_button, "mine"),
+            (self.review_button, "review"),
+        ):
+            button.setChecked(mode == name)
+        self.buttons_row.setVisible(mode == "all")
+        self.tree.setDragEnabled(mode == "all")
+        self.tree.setAcceptDrops(mode == "all")
+        self.tree.setUniformRowHeights(mode != "review")  # its headings are lower
+        several = QAbstractItemView.SelectionMode.ExtendedSelection
+        one = QAbstractItemView.SelectionMode.SingleSelection
+        self.tree.setSelectionMode(one if mode == "review" else several)
+
+    def set_mode(self, mode: str) -> None:
+        """Show ``all`` (the whole structure), ``mine`` (My tasks) or ``review`` (To review).
+        To review and back finds each list as it was left; All and My tasks hand the
+        selected task on to each other."""
+        left = self.mode
+        if mode == left:
+            self._enter(mode)  # a click on the shown one's button unchecks it
             return
-        selected = (self.selected_node() or {}).get("id")
-        if mine:
-            self._all_expanded = {i for i, item in self._items.items() if item.isExpanded()}
-        self.mine = mine
-        self.buttons_row.setVisible(not mine)
-        self.tree.setDragEnabled(not mine)
-        self.tree.setAcceptDrops(not mine)
-        if mine:
-            self._fill_mine(selected)
+        if left == "review":
+            self._left_selected[left] = (self.selected_review() or {}).get("id")
+            self._note_closed_days()
         else:
-            self.set_nodes(list(self.nodes.values()), select=selected)
+            self._left_selected[left] = (self.selected_node() or {}).get("id")
+        selected = self._left_selected.get(mode if "review" in (left, mode) else left)
+        if left == "all":
+            self._all_expanded = {i for i, item in self._items.items() if item.isExpanded()}
+        self._enter(mode)
+        if mode == "review":
+            self._fill_review(selected)
+            self._on_selection()
+            self.nodes_changed.emit()
+            return
+        self._review_items = {}
+        if mode == "mine":
+            self._fill_mine(selected)
+            return
+        self.tree.blockSignals(True)
+        self.tree.clear()  # nothing selected there counts here
+        self.tree.blockSignals(False)
+        self.set_nodes(list(self.nodes.values()), select=selected)
 
     def _fill_mine(self, selected: str | None) -> None:
         self.tree.blockSignals(True)
@@ -558,6 +648,100 @@ class TreePanel(QFrame):
         self.node_selected.emit(self.selected_node())
         self.nodes_changed.emit()
 
+    # -- To review (TM5-200) -----------------------------------------------------------
+
+    def set_queue(self, rows: list[dict[str, Any]] | None) -> None:
+        """Show ``reviews.queue``'s ``rows``, keeping what is selected; None: the person may
+        not review here, and To review is not offered."""
+        self._show_queue(rows)
+        if self.mode != "review":
+            return
+        if rows is None:
+            self.set_mode("all")
+            return
+        picked = (self.selected_review() or {}).get("id")
+        self._note_closed_days()
+        bar = self.tree.verticalScrollBar()
+        scrolled = bar.value()
+        self._fill_review(picked)
+        self.tree.doItemsLayout()
+        bar.setValue(scrolled)
+        if picked and self.selected_review() is None:  # decided or withdrawn meanwhile
+            self._on_selection()
+
+    def _show_queue(self, rows: list[dict[str, Any]] | None) -> None:
+        self.queue = list(rows or [])
+        count = len(self.queue)
+        self.review_button.setText(f"To review  {count}" if count else "To review")
+        self.review_button.setVisible(rows is not None)
+
+    def _note_closed_days(self) -> None:
+        for i in range(self.tree.topLevelItemCount()):
+            heading = self.tree.topLevelItem(i)
+            day = heading.data(0, NODE_ROLE).get("day")
+            if day and heading.isExpanded():
+                self._closed_days.discard(day)
+            elif day:
+                self._closed_days.add(day)
+
+    def _fill_review(self, selected: str | None) -> None:
+        """The queue under a heading per day, with ``selected`` (a version id) picked."""
+        from tik_manager5_hub.views.review_queue import by_day, row_tip
+
+        self.tree.blockSignals(True)
+        self.tree.clear()
+        self._items, self._review_items = {}, {}
+        for label, rows in by_day(self.queue) or [("Nothing to review", [])]:
+            group: dict[str, Any] = {"kind": "group", "label": label}
+            if rows:
+                group["day"] = rows[0]["day"]
+                group["version_ids"] = [row["version_id"] for row in rows]
+            heading = QTreeWidgetItem([label])
+            heading.setData(0, NODE_ROLE, group)
+            heading.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            self.tree.addTopLevelItem(heading)
+            for row in rows:
+                node = {"kind": "review", "id": row["version_id"], "row": row}
+                item = QTreeWidgetItem([row["work"]])
+                item.setToolTip(0, row_tip(row))
+                item.setData(0, NODE_ROLE, node)
+                item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+                heading.addChild(item)
+                self._review_items[node["id"]] = item
+            heading.setExpanded(group.get("day") not in self._closed_days)
+        if selected in self._review_items:
+            self.tree.setCurrentItem(self._review_items[selected])
+        self.tree.blockSignals(False)
+        self._update_buttons()
+
+    def selected_review(self) -> dict[str, Any] | None:
+        """The row picked in To review, if it is what the tree shows."""
+        if self.mode != "review":
+            return None
+        items = self.tree.selectedItems()
+        return items[0].data(0, NODE_ROLE) if items else None
+
+    def place_review(self, version_id: str, category_id: str) -> None:
+        """Say which category a row's version is in (``selected_node`` answers with it)."""
+        self._review_categories[version_id] = category_id
+
+    def ask_for_review(self, item: QTreeWidgetItem | None) -> bool:
+        """Ask for the review window on a row's day, starting at the row; False when
+        ``item`` is not a row."""
+        node = item.data(0, NODE_ROLE) if item is not None else None
+        if not node or node["kind"] != "review":
+            return False
+        self._review_day(item.parent().data(0, NODE_ROLE), node["id"])
+        return True
+
+    def _review_day(self, group: dict[str, Any], start: str = "") -> None:
+        ids = list(group["version_ids"])
+        self.review_requested.emit(ids, start or ids[0])
+
+    def _thumbnail_loaded(self, _path: str) -> None:
+        if self.mode == "review":
+            self.tree.viewport().update()
+
     def _where(self, node_id: str) -> str:
         """The subprojects above a task: ``SEQ010 › SH0010``."""
         return " \u203a ".join(str(n.get("label", "")) for n in self.path_of(node_id)[:-1])
@@ -589,8 +773,10 @@ class TreePanel(QFrame):
 
     def select(self, node_id: str, emit: bool = True) -> None:
         item = self._items.get(node_id)
-        if item is None and self.mine and node_id in self.nodes:
-            self.set_mine(False)  # not one of My tasks: show it in the structure
+        if self.mode == "review" and node_id == (self.selected_node() or {}).get("id"):
+            return  # the picked version's own category
+        if item is None and self.mode != "all" and node_id in self.nodes:
+            self.set_mode("all")  # not in the list shown: show it in the structure
             item = self._items.get(node_id)
         if item is None:
             return
@@ -607,7 +793,11 @@ class TreePanel(QFrame):
             self._update_buttons()
 
     def selected_node(self) -> dict[str, Any] | None:
-        """The current node (the one clicked last) when it is selected, else the first."""
+        """The current node (the one clicked last) when it is selected, else the first. In
+        To review, the category the picked version is in."""
+        if self.mode == "review":
+            row = self.selected_review() or {}
+            return self.nodes.get(self._review_categories.get(row.get("id"), ""))
         current = self.tree.currentItem()
         if current is not None and current.isSelected():
             return current.data(0, NODE_ROLE)
@@ -616,6 +806,9 @@ class TreePanel(QFrame):
 
     def selected_nodes(self) -> list[dict[str, Any]]:
         """Every selected node, in tree order."""
+        if self.mode == "review":
+            node = self.selected_node()
+            return [node] if node else []
         picked = {id(i) for i in self.tree.selectedItems()}
         return [
             self.nodes.get(item.data(0, NODE_ROLE)["id"], item.data(0, NODE_ROLE))
@@ -647,7 +840,7 @@ class TreePanel(QFrame):
 
     def _on_selection(self) -> None:
         self._update_buttons()
-        self.node_selected.emit(self.selected_node())
+        self.node_selected.emit(self.selected_review() or self.selected_node())
 
     def structure_owner(self) -> str:
         """The tracker that owns this project's structure (TM5-145), or ""."""
@@ -761,8 +954,11 @@ class TreePanel(QFrame):
     def _context_menu(self, pos) -> None:
         item = self.tree.itemAt(pos)
         node = item.data(0, NODE_ROLE) if item else None
-        if node is not None and node.get("kind") == "group":
-            return  # a My tasks heading has no menu
+        if self.mode == "review" or (node is not None and node.get("kind") == "group"):
+            menu = self.build_menu(node) if node is not None else None
+            if menu is not None and not menu.isEmpty():  # a day in To review
+                menu.exec(self.tree.viewport().mapToGlobal(pos))
+            return
         if item is not None and not item.isSelected():
             self.tree.setCurrentItem(item)
         elif item is None:
@@ -815,8 +1011,10 @@ class TreePanel(QFrame):
         """The right-click menu for ``node``, or for the empty space under the tree."""
         menu = QMenu(self)
         kind = node["kind"] if node else None
-        if kind == "group":
-            return menu  # a My tasks heading: nothing to act on
+        if kind in ("group", "review"):
+            if node.get("version_ids"):  # a day in To review; no other heading or row has a menu
+                menu.addAction("Review all", lambda: self._review_day(node))
+            return menu
         if node is not None and node.get("conflicts"):
             menu.addAction("Resolve Conflict...", lambda: self.resolve_conflict.emit(node))
             menu.addSeparator()
