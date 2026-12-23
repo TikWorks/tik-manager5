@@ -172,40 +172,57 @@
 - Consumes: a workflow document (the `workflow` object of `workflows.get`), a layout (`{"positions": {id: [x, y]}}` or None), the catalog's `plugins` list with Task 1's keys. May import `tik_manager5.workflows` (`parse_workflow`, `Workflow.edges`, `order`, `ancestors`, `step_id_for`).
 - Produces:
   ```python
-  BOX = "@scene_checks"          # the id wires use for the scene checks box
+  BOX = "@scene_checks"  # the id wires use for the scene checks box
+
 
   @dataclass
   class Node:
-      id: str; plugin: str; kind: str            # "validator" | "extractor" | "action"
-      label: str; target: str                    # "scene" | "package" | ""
-      row: bool                                  # a row of the scene checks box
-      inputs: tuple[str, ...]                    # named roles it needs: plugin requires + needs
-      needs: tuple[str, ...]                     # the step's own `requires`
-      outputs: tuple[str, ...]                   # roles it writes
-      takes_files: bool                          # a package validator's unnamed "files" input
-      condition: dict | None                     # the step's `when`, as stored
+      id: str
+      plugin: str
+      kind: str  # "validator" | "extractor" | "action"
+      label: str
+      target: str  # "scene" | "package" | ""
+      row: bool  # a row of the scene checks box
+      inputs: tuple[str, ...]  # named roles it needs: plugin requires + needs
+      needs: tuple[str, ...]  # the step's own `requires`
+      outputs: tuple[str, ...]  # roles it writes
+      takes_files: bool  # a package validator's unnamed "files" input
+      condition: dict | None  # the step's `when`, as stored
       settings: dict
-      dccs: tuple[str, ...]; known: bool         # from the catalog; False when it has no entry
+      dccs: tuple[str, ...]
+      known: bool  # from the catalog; False when it has no entry
       pos: tuple[float, float]
-      extra: dict                                # every key of the step the model does not edit
+      extra: dict  # every key of the step the model does not edit
+
 
   @dataclass(frozen=True)
   class Wire:
-      source: str; target: str                   # node ids; source may be BOX
-      role: str                                  # "" for an order wire
-      direct: bool                               # the source is a parent in the file
+      source: str
+      target: str  # node ids; source may be BOX
+      role: str  # "" for an order wire
+      direct: bool  # the source is a parent in the file
+
 
   class Graph:
       @classmethod
-      def from_document(cls, document: Mapping, layout: Mapping | None,
-                        catalog: Sequence[Mapping]) -> Graph: ...
-      name: str; label: str; description: str; version: int; dcc: str
-      nodes: list[Node]          # every step, file order
-      rows: list[Node]           # the scene checks box, row order
+      def from_document(
+          cls, document: Mapping, layout: Mapping | None, catalog: Sequence[Mapping]
+      ) -> Graph: ...
+
+      name: str
+      label: str
+      description: str
+      version: int
+      dcc: str
+      nodes: list[Node]  # every step, file order
+      rows: list[Node]  # the scene checks box, row order
+
       def node(self, node_id: str) -> Node: ...
-      def parents(self, node_id: str) -> tuple[str, ...]: ...   # BOX stands for the box
+      def parents(self, node_id: str) -> tuple[str, ...]: ...  # BOX stands for the box
       def wires(self) -> list[Wire]: ...
-      def missing_inputs(self) -> dict[str, tuple[str, ...]]: ...  # node id -> roles nobody upstream writes
+      def missing_inputs(
+          self,
+      ) -> dict[str, tuple[str, ...]]: ...  # node id -> roles nobody upstream writes
       def to_document(self) -> dict: ...
       def to_layout(self) -> dict: ...
   ```
