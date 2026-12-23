@@ -254,7 +254,7 @@
 - Consumes: Task 5's `Graph`.
 - Produces on `Graph` (every edit is one undo step and returns nothing unless said):
   ```python
-  def add(self, plugin: str, *, pos: tuple[float, float] | None = None,
+  def add(self, plugin: str, *, kind: str | None = None, pos: tuple[float, float] | None = None,
           row: int | None = None) -> str            # new node id (step_id_for); row = index in the box
   def remove(self, node_ids: Iterable[str]) -> None
   def connect(self, source: str, target: str) -> None      # target runs after source; source may be BOX
@@ -273,7 +273,7 @@
   can_undo: bool; can_redo: bool
   dirty: bool            # the document differs from the one opened or last marked saved
   layout_dirty: bool
-  def mark_saved(self, version: int) -> None
+  def mark_saved(self, version: int, document: Mapping | None = None, layout: Mapping | None = None) -> None
   ```
   Rules, each with a test:
   - `add` of a scene validator without `pos` appends a row; with `pos` it is an ordinary node. Any other plugin with `row` raises `ValueError`. A plugin the catalog does not know raises `KeyError`. A new node has no parents and no children.
