@@ -529,6 +529,17 @@ def test_inputs_flow_only_where_required(tmp_path):
     assert CALLS == ["source", "alembic", "usd:source", "abc_check:alembic,source,usd", "count:3"]
 
 
+def test_a_step_named_twice_in_after_runs_its_child_once(tmp_path):
+    wf = workflow(
+        Step("ngons", "ngons"),
+        Step("source", "source", after=("ngons", "ngons")),
+        Step("abc", "alembic", after=("source", "source")),
+    )
+    result = WorkflowRunner(registry(), "maya").run_workflow(wf, output_dir=tmp_path)
+    assert result.ok
+    assert CALLS == ["ngons", "source", "alembic"]
+
+
 def test_a_missing_input_at_run_time_fails_the_step(tmp_path):
     STATE.update(alembic_skip=True)
     reg = registry(Source, Alembic, AbcCheck)

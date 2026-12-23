@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from tik_manager5.engine import Engine, Principal
-from tik_manager5.engine.errors import WrongKind
+from tik_manager5.engine.errors import PermissionDenied, WrongKind
 from tik_manager5.store.memory import MemoryBackend, MemoryStore
 from tik_manager5.workflows import WORKFLOW_KEY
 from tik_manager5.workflows.selection import select_workflow, workflow_users
@@ -44,6 +44,14 @@ def test_select_for_a_category_keeps_the_inherited_others(show):
     select_workflow(engine, project, "all")
     value = select_workflow(engine, assets, "model", ("Model", "Fx"))
     assert value == {"*": "all", "Model": "model", "Fx": "model"}
+
+
+def test_select_replaces_other_spellings_of_the_category(show):
+    engine, project, _assets, _task = show
+    held = {"model": "old", "MODEL": "older", "Rig": "rig", "*": "all"}
+    engine.set_metadata(project, WORKFLOW_KEY, held)
+    value = select_workflow(engine, project, "new", ["Model"])
+    assert value == {"Model": "new", "Rig": "rig", "*": "all"} == _own(engine, project)
 
 
 def test_remove_a_category(show):
@@ -107,3 +115,29 @@ def test_users(show):
     # A deleted subproject and what is in it publish nothing.
     engine.delete(assets)
     assert workflow_users(engine) == [everywhere]
+
+
+def test_users_a_person_may_not_read(show):
+    engine, project, assets, task = show
+    select_workflow(engine, task, "model", ["Rig", "Model"])
+    select_workflow(engine, project, "model")
+    select_workflow(engine, assets, "gone")
+    allowed = engine.authorize
+
+    def authorize(action, target_id):
+        if action == "read" and target_id in (assets, task):
+            raise PermissionDenied("no")
+        return allowed(action, target_id)
+
+    engine.authorize = authorize
+    (everywhere,) = workflow_users(engine, "model")
+    assert everywhere["record_id"] == project
+    # Counted, and nothing that tells which place it is; last.
+    assert workflow_users(engine, "model", hidden=True) == [
+        everywhere,
+        {"hidden": True, "kind": "task", "category": "Model", "name": "model"},
+        {"hidden": True, "kind": "task", "category": "Rig", "name": "model"},
+    ]
+    assert len(workflow_users(engine, hidden=True)) == 4
+    engine.delete(assets)
+    assert workflow_users(engine, hidden=True) == [everywhere]

@@ -40,8 +40,10 @@ def select_workflow(
     value: Any = name
     if categories:
         # The key resolves nearest-wins as a whole, so the other categories must keep what
-        # they had.
-        value = _mapping(item.value if item is not None else None)
+        # they had. A category is found whatever its case, so other spellings of these go.
+        chosen = {category.casefold() for category in categories}
+        held = _mapping(item.value if item is not None else None)
+        value = {k: v for k, v in held.items() if k.casefold() not in chosen}
         value.update({category: name for category in categories})
     engine.set_metadata(record.id, WORKFLOW_KEY, value)
     return value
@@ -71,12 +73,18 @@ def _remove(engine: Any, record_id: str, item: Any, categories: Sequence[str]) -
     return None
 
 
-def workflow_users(engine: Any, name: str | None = None) -> list[dict[str, Any]]:
+def workflow_users(
+    engine: Any, name: str | None = None, *, hidden: bool = False
+) -> list[dict[str, Any]]:
     """Every place whose own ``publish_workflow`` names a workflow (``name``, when given):
     ``{"record_id", "kind", "label", "path", "category", "name"}``, one for each category it
     names, sorted by path then category. ``category`` is ``"*"`` for every (other) category;
     ``path`` is the labels below the project joined with ``/``, "" for the project. Deleted
-    places, and those this person may not read, are left out.
+    places are left out.
+
+    So are places this person may not read, unless ``hidden``: then each is listed, after
+    the others, as ``{"hidden": True, "kind", "category", "name"}``, which does not say
+    where it is.
     """
     engine.refresh_for_read()
     index = engine.index
@@ -89,7 +97,14 @@ def workflow_users(engine: Any, name: str | None = None) -> list[dict[str, Any]]
                 for category, workflow in held.items()
                 if workflow and (name is None or workflow == name)
             }
-            if not named or not _is_live(engine, record.id):
+            if not named or _is_deleted(index, record.id):
+                continue
+            if not _may_read(engine, record.id):
+                if hidden:
+                    users.extend(
+                        {"hidden": True, "kind": kind, "category": category, "name": workflow}
+                        for category, workflow in named.items()
+                    )
                 continue
             label = index.label(record.id)
             above = [index.label(r.id) for r in index.ancestors(record.id) if r.kind != "project"]
@@ -105,15 +120,18 @@ def workflow_users(engine: Any, name: str | None = None) -> list[dict[str, Any]]
                         "name": workflow,
                     }
                 )
-    return sorted(users, key=lambda u: (u["path"], u["category"]))
+    return sorted(users, key=lambda u: ("hidden" in u, u.get("path", ""), u["category"]))
 
 
-def _is_live(engine: Any, record_id: str) -> bool:
-    """Neither the record nor one above it is deleted, and this person may read it."""
+def _may_read(engine: Any, record_id: str) -> bool:
     try:
         engine.authorize("read", record_id)
     except PermissionDenied:
         return False
-    index = engine.index
+    return True
+
+
+def _is_deleted(index: Any, record_id: str) -> bool:
+    """Whether the record or one above it is deleted."""
     chain = [record_id, *(r.id for r in index.ancestors(record_id))]
-    return not any(index.is_deleted(i) for i in chain)
+    return any(index.is_deleted(i) for i in chain)

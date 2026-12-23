@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 
@@ -169,6 +170,60 @@ def test_remove_never_loses_a_different_older_copy(library):
     assert not first.with_name(first.stem + ".layout.json").exists()
     assert first.with_name(first.stem + "-2.json").is_file()
     assert first.with_name(first.stem + "-2.layout.json").is_file()
+
+
+def test_a_file_that_is_not_utf8_is_unreadable_not_a_crash(library):
+    library.directory.mkdir(parents=True)
+    text = '{"name": "model", "label": "caf\u00e9", "steps": []}'
+    for encoding in ("latin-1", "utf-16"):
+        library.path("model").write_bytes(text.encode(encoding))
+        workflow, problems = library.read("model")
+        assert workflow is None
+        assert [(p.code, p.severity) for p in problems] == [("unreadable", "error")]
+        assert "UTF-8" in problems[0].message
+        moved = library.remove("model")
+        assert moved.name == "model-broken.json"
+        assert moved.read_bytes() == text.encode(encoding)
+
+
+def test_remove_moves_the_layout_first(library, monkeypatch):
+    """When the second move fails, no layout is left for the next workflow of that name."""
+    library.write(MODEL)
+    library.write_layout("model", {"positions": {}})
+    replace, done = os.replace, []
+
+    def one_move(source, target):
+        if done:
+            raise PermissionError("the file is open")
+        done.append(source)
+        replace(source, target)
+
+    with monkeypatch.context() as patched:
+        patched.setattr("tik_manager5.workflows.library.os.replace", one_move)
+        with pytest.raises(PermissionError):
+            library.remove("model")
+    assert library.exists("model")
+    assert not library.layout_path("model").exists()
+    # Trying again deletes the workflow, and the layout moved before is still there.
+    moved = library.remove("model")
+    layouts = [p.name for p in moved.parent.iterdir() if p.name.endswith(".layout.json")]
+    assert moved.is_file() and len(layouts) == 1
+
+
+def test_keep_copy_leaves_the_workflow_and_keeps_older_copies(library):
+    library.directory.mkdir(parents=True)
+    library.write_layout("model", {"positions": {}})
+    for text in ("{ one", "{ two", "{ two"):
+        library.path("model").write_text(text)
+        kept = library.keep_copy("model")
+        assert library.path("model").read_text() == kept.read_text() == text
+    assert library.read_layout("model") == {"positions": {}}
+    assert sorted(p.name for p in kept.parent.iterdir()) == [
+        "model-broken-2.json",
+        "model-broken-2.layout.json",
+        "model-broken.json",
+        "model-broken.layout.json",
+    ]
 
 
 def test_names_ignore_the_deleted_folder(library):

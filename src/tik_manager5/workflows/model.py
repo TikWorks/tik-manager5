@@ -89,7 +89,7 @@ def valid_name(name: Any) -> bool:
 
 
 def valid_step_id(step_id: Any) -> bool:
-    return isinstance(step_id, str) and bool(_STEP_ID.match(step_id))
+    return isinstance(step_id, str) and bool(_STEP_ID.fullmatch(step_id))
 
 
 def step_id_for(plugin_name: str, taken: Sequence[str] = ()) -> str:
@@ -130,10 +130,23 @@ class Problem:
 
 
 class WorkflowError(TikError):
-    """A workflow cannot be read, or would not run. ``problems`` says why."""
+    """A workflow cannot be read, or would not run. ``problems`` says why.
 
-    def __init__(self, message: str, problems: Sequence[Problem] = ()):
+    ``reason`` is a fixed word for a caller that handles one refusal apart from the
+    others: ``"deleted"``, ``"exists"``, ``"in_use"`` (``users`` lists the places, see
+    :func:`tik_manager5.workflows.selection.workflow_users`) or ``"conflict"``."""
+
+    def __init__(
+        self,
+        message: str,
+        problems: Sequence[Problem] = (),
+        *,
+        reason: str | None = None,
+        users: Sequence[Mapping[str, Any]] | None = None,
+    ):
         self.problems = list(problems)
+        self.reason = reason
+        self.users = None if users is None else [dict(user) for user in users]
         errors = [p for p in self.problems if p.is_error]
         if errors:
             message = "{}: {}".format(message, "; ".join(str(p) for p in errors))
@@ -145,7 +158,7 @@ class WorkflowConflict(WorkflowError):
     ``hash`` is the content hash of the file as it is now, None when it has errors."""
 
     def __init__(self, message: str, hash: str | None):
-        super().__init__(message)
+        super().__init__(message, reason="conflict")
         self.hash = hash
 
 
@@ -273,12 +286,13 @@ class Workflow:
         raise KeyError(step_id)
 
     def edges(self) -> dict[str, tuple[str, ...]]:
-        """Each step id -> the ids it runs after (its ``after``, else the step before it)."""
+        """Each step id -> the ids it runs after, each once (its ``after``, else the step
+        before it)."""
         out: dict[str, tuple[str, ...]] = {}
         previous: str | None = None
         for s in self.steps:
             if s.after is not None:
-                out[s.id] = tuple(s.after)
+                out[s.id] = tuple(dict.fromkeys(s.after))
             else:
                 out[s.id] = (previous,) if previous is not None else ()
             previous = s.id
