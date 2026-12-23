@@ -37,6 +37,9 @@ them all.
 
 **Run every plugin** is for a category you have not set up yet. Every check and extract the application has runs.
 
+Does one step need the file of another, or should a step run only sometimes? **Advanced publish…** opens these lists
+as a graph: see [Advanced publishes](advanced_publishes.md).
+
 ## Categories in new tasks
 
 The same page decides what the **New Task** window offers.

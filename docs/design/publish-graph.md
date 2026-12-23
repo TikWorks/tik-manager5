@@ -1,7 +1,9 @@
 # Publish graph: a node editor for advanced publishes (TM5-199)
 
-Status: proposed 2026-12-23, waiting for Arda's approval. Nothing is built. Mock-ups were
-kept outside the repository.
+Status: built on 2026-12-23, all of it except what "Problems in the graph" says is missing and
+the try-out in a real DCC. The text was brought in line with what was built, most of it in "Where
+it lives". The rulings are in decision 0019, and the guide is "Advanced publishes" in the studio
+guide.
 
 ## Why
 
@@ -202,11 +204,11 @@ library places it as an ordinary step, and it then runs where it was placed.
 - Opening a file and saving without a change writes nothing. A test loads every example
   and test workflow into the graph model and back and compares steps and edges.
 
-**Problems in the graph.** Every edit re-runs the engine's own check (`workflows.check`
+**Problems in the graph.** Every edit re-runs the engine's own check (`workflows.preview`
 with the unsaved document, against every DCC's plugins) off the UI thread. A node with a
-problem gets a red outline and the message; a missing input is a red port; a cycle marks
-the wires in it. A chip in the top bar counts problems and lists them; picking one
-selects its node. Save is refused while there is an error, as `WorkflowLibrary.write`
+problem gets a red outline and the message; a missing input is a red port. A cycle cannot be
+drawn, and one in a hand-written file does not open (marking its wires is not built). A chip
+in the top bar counts problems and lists them; picking one selects its node. Save is refused while there is an error, as `WorkflowLibrary.write`
 already refuses. Warnings do not block.
 
 **Preview in a DCC.** The row of DCC logos from the category window is reused. Picking a
@@ -229,7 +231,9 @@ mouse pans, F frames everything, and a Tidy button re-runs the automatic layout.
 
 **The door from the category window.** The category window (Settings, a category's
 publish editor, `views/category_publish.py`) gets one button, **Advanced publish…**,
-enabled when a project is open and the person may manage its settings.
+enabled when a project is open and the person may manage its settings. On the studio's
+Categories page it is disabled when the project has its own version of the category, because
+those are not the lists the project publishes with. A disabled button says why.
 
 - If publishes of this category in this project already use a workflow, the button opens
   it.
@@ -240,24 +244,38 @@ enabled when a project is open and the person may manage its settings.
   engine keeps adding them. A category set to "Run every plugin" converts to every
   validator and extract in the catalog. The workflow is named after the
   category (`model`; `model_2` when taken). Nothing is written until Save.
-- Save writes the workflow and its layout and sets the project's `publish_workflow`
-  metadata for that category, keeping other categories' entries.
+- The first Save of a workflow made from the lists writes it and its layout, and sets the
+  project's `publish_workflow` metadata for that category, keeping other categories'
+  entries. If the category's choice changed meanwhile, it asks first. If the choice cannot
+  be written, the window says so and offers to try again. Saving a workflow that was opened
+  never changes who uses it.
 - From then on the category window shows one line above the lists: "In this project,
   Model publishes with the advanced publish *model*", with **Open graph** and **Use these
   lists again**. The second unsets the selection and keeps the file.
+- The line says more when that is not the whole truth:
+  - A subproject or task has its own choice: "…, except where a subproject or task has its own
+    choice. Where…". The link names the places.
+  - Every category shares the workflow: "…, as every category without a choice of its own
+    does". Opening it then asks first.
+  - The category is on `default` by name while the others use another one: the line names
+    that one too.
+  - The file is missing: the line says so, and there is no **Open graph**.
+- **Use these lists again** is disabled, with the reason, when the project has a
+  `default.json`: the category would go to that and not to its lists.
 
 **The Publish Workflows page.** The project's settings get a page that lists every
 workflow: name, number of steps, who uses it, and its check result. Its actions are Open
 graph, New (empty, or from a category), Duplicate, Used by…, and Delete. *Used by…* picks
 the categories and the place (the whole project, or one subproject or task from the
 existing picker) and writes the same `publish_workflow` metadata `tik workflow select`
-writes. Delete asks first, and names the places that still use the workflow.
+writes. Delete asks first, and names the places that still use the workflow. It then moves the file
+to `_deleted/` and removes the choices of it that the person can see.
 
 **Who may edit.** Saving or deleting a workflow needs the right to manage the project's
 settings (`manage_settings`), the right that guards the category definitions; the new
 sidecar methods check it. Choosing who uses a workflow writes metadata and keeps the right
-metadata already needs (`create_structure`), as `tik workflow select` does. The door's
-Save does both, so it checks both rights before it writes anything and says who holds the
+metadata already needs (`create_structure`), as `tik workflow select` does. The door
+does both, so it checks both rights before the graph opens and says who holds the
 missing one. The page can still save a workflow for someone who may not select it. The
 `tik workflow` commands that write files are not changed.
 

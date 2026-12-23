@@ -274,7 +274,9 @@ claims a new number and reuses what still matches.
   - `run --dry-run` prints the plan with conditions evaluated. `run --output DIR` runs the
     workflow outside a publish, for plugins that need no DCC.
 - Sidecar: `workflows.list`, `workflows.get`, `workflows.check` (a saved workflow, or an
-  unsaved document from an editor) and `workflows.selected`. They are read-only, and a
+  unsaved document from an editor) and `workflows.selected` only read. Since 0019
+  `workflows.save`, `workflows.delete` and `workflows.select` write, and `workflows.preview`,
+  `workflows.from_category` and `workflows.users` serve the graph editor. A
   `WorkflowError` is code -32018 with `data.problems`. Running stays in the DCC, which
   holds the scene.
 - Bridge: `Session.publish` runs the selected workflow. A `PublishRunner` passed in is

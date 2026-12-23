@@ -3,6 +3,9 @@
 A category's checks and extracts are enough for most studios. A **workflow** is for when the order matters, or when a step
 should run only sometimes.
 
+In the hub a workflow is called an **advanced publish**, and is built as a graph: see
+[Advanced publishes](../studio_guide/advanced_publishes.md). This page is about the file behind it and the command line.
+
 A workflow is the ordered list of steps a publish runs: validators, extractors and hook
 actions, one JSON file per workflow in `<project>/.tik/workflows/<name>.json` (decision
 0006, [schema.md](schema.md#publish-workflows)). Without one, a publish runs every scene
@@ -34,4 +37,10 @@ of a skip is skipped too. When no extract of the file runs here, because none is
 publish window shows the workflow's own steps, and the publish gate requires its validators. Give
 every step its `kind`: the gate does not require a validator without one, and the scene fallback does
 not count a missing extract without one.
+
+Two steps may run one plugin. The publish window, `tik publish --skip` and `--ignore`, and `dcc.publish` name a step by
+its `id`, or every step of a plugin by the plugin's name. A name that is a step's id means that step only, though the
+first step of a plugin usually has the plugin's own name (`usd`, then `usd-2`). The publish version keeps one result
+per validator, the worst, with the reason given for each step that was ignored.
+
 `workflow_from_category` turns a category's lists into such a workflow.

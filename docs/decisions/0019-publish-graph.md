@@ -23,8 +23,9 @@ The workflow file format does not change. A project with no workflow file publis
 1. **The window follows the workflow.** The publish window, Validate and the checks after a save use
    the selected workflow file's validator and extract steps, in its order.
 2. **The artist's choices apply.** An optional extract can be switched off, and settings can be
-   changed for one publish. A choice names a step by its id, or every step of a plugin by the
-   plugin's name. A step switched off is recorded as `skipped`.
+   changed for one publish. A choice, an ignored check included, names a step by its id, or every
+   step of a plugin by the plugin's name. A name that is a step's id means that step only: the graph
+   names the first step of a plugin after it. The publish window has a row per step and sends the id. A step switched off is recorded as `skipped`.
 3. **A step this DCC cannot run is left out.** When its plugin is not loaded in the running DCC, the
    step does not run and is recorded as `unavailable`. Steps that only run after it still run.
    The artist is told as in a category: a missing validator is a check the window shows as
@@ -66,6 +67,31 @@ Another publishes both from a DCC session and compares what the artist is told.
 publish, and the conversion does not write hooks into the file. Only its place differs. In a workflow
 file it runs at the very start or the very end. In a category it runs just before the first extract
 or just after the last one.
+
+## The editor
+
+The hub edits these files as a graph: `hub/tik_manager5_hub/graph/` is the model without Qt, and
+`views/graph_canvas.py`, `graph_editor.py` and `workflows_page.py` are the windows. Ruled while
+building it:
+
+- **The canvas is the hub's own**, drawn on `QGraphicsView`. No node library, no new dependency.
+  Nothing of it is imported until it is opened; a test starts the hub and looks.
+- **Steps with no wire between them keep the file's order.** Where a node stands never decides what
+  runs first.
+- **Moving a node is not an undo step.** The layout is written only when a node was moved, or with a
+  new file.
+- **A save raises `version` by one**, and one that changes nothing writes nothing.
+- **Checks and saves run off the UI thread**, through the hub's `Background`.
+- **A taken name asks for another one** and never overwrites a file the person has not seen. A file
+  that changed since it was opened offers Reload and Save over it.
+- **`default` and the names Windows reserves are refused** as new names. `default.json` changes every
+  category without a choice of its own.
+- **Delete moves the file to `_deleted/` first**, then removes the selections of it that the person
+  can see, and names the places left over. A failure half way stops publishes there loudly instead of
+  silently changing what they do.
+- **The category window selects only a workflow it made from the lists**, on the project. One that was
+  opened is never selected again by a save. The window says where a subproject or task has its own
+  choice.
 
 ## Consequences
 
