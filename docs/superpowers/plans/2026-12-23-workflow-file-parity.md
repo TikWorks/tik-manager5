@@ -77,7 +77,10 @@ def test_a_step_whose_plugin_is_not_loaded_is_left_out(tmp_path):
     assert CALLS == ["ngons", "source", "alembic"]
     recorded = {s["id"]: s["state"] for s in result.provenance()["steps"]}
     assert recorded == {
-        "ngons": "ok", "houdini_only": "unavailable", "source": "ok", "after_missing": "ok"
+        "ngons": "ok",
+        "houdini_only": "unavailable",
+        "source": "ok",
+        "after_missing": "ok",
     }
 
 
@@ -170,8 +173,14 @@ def _chain(alembic_step):
 @pytest.mark.parametrize(
     "alembic_step, plugins",
     [
-        (Step(id="alembic", plugin="alembic", kind="extractor", when=OFF), (Source, Alembic, AbcCheck)),
-        (Step(id="alembic", plugin="alembic", kind="extractor", off=True), (Source, Alembic, AbcCheck)),
+        (
+            Step(id="alembic", plugin="alembic", kind="extractor", when=OFF),
+            (Source, Alembic, AbcCheck),
+        ),
+        (
+            Step(id="alembic", plugin="alembic", kind="extractor", off=True),
+            (Source, Alembic, AbcCheck),
+        ),
         (Step(id="alembic", plugin="alembic", kind="extractor"), (Source, AbcCheck)),
     ],
     ids=["condition", "switched_off", "not_in_this_dcc"],
@@ -248,14 +257,15 @@ def test_a_workflow_file_publishes_the_scene_when_none_of_its_extracts_is_here()
     )
     reg = registry_with("ngons", "source")  # this module's helper for a registry of named fakes
     out, notes = with_scene_fallback(workflow, reg, "houdini")
-    assert [(s.id, s.kind, s.after) for s in out.steps[-1:]] == [("source", "extractor", ("ngons",))]
+    assert [(s.id, s.kind, s.after) for s in out.steps[-1:]] == [
+        ("source", "extractor", ("ngons",))
+    ]
     assert notes == [
         "None of this workflow's extracts is available in houdini: the scene file is published."
     ]
 
 
-def test_no_fallback_when_one_extract_is_here_or_no_scene_extractor_is():
-    ...  # same workflow: with "archive" loaded -> unchanged, []; with only "ngons" loaded -> unchanged, []
+def test_no_fallback_when_one_extract_is_here_or_no_scene_extractor_is(): ...  # same workflow: with "archive" loaded -> unchanged, []; with only "ngons" loaded -> unchanged, []
 ```
 
 Write the second test out in full with the two assertions its comment names. Use whatever helper the module already has for a registry of fake plugins.
@@ -293,9 +303,12 @@ git commit -am "Workflows: a workflow file publishes the scene when none of its 
 - [ ] **Step 1: Write the failing tests** in `tests/bridge/test_session.py`, using the fixture the existing workflow-file tests use. One test per bullet above, with these assertions:
 
 ```python
-    plan = session.publish_plan()
-    assert [v["name"] for v in plan["validations"]] == ["strict", "ngons"]  # the file's order
-    assert [(e["plugin"], e["step"]) for e in plan["extracts"]] == [("source", "source"), ("alembic", "abc")]
+plan = session.publish_plan()
+assert [v["name"] for v in plan["validations"]] == ["strict", "ngons"]  # the file's order
+assert [(e["plugin"], e["step"]) for e in plan["extracts"]] == [
+    ("source", "source"),
+    ("alembic", "abc"),
+]
 ```
 
 ```python
@@ -453,8 +466,8 @@ def test_a_converted_category_publishes_like_the_category(tmp_path, dcc):
     first = run_and_record(runner, by_category, tmp_path / "a")
     second = run_and_record(runner, by_file, tmp_path / "b")
     assert second.calls == first.calls
-    assert second.elements == first.elements          # (role, file name) pairs
-    assert second.ran_states == first.ran_states      # {plugin: state} for steps that ran
+    assert second.elements == first.elements  # (role, file name) pairs
+    assert second.ran_states == first.ran_states  # {plugin: state} for steps that ran
 ```
 
 `run_and_record` clears the module's call list, runs the workflow and returns the calls, the `(role, file name)` pairs and the states of the steps that were not left out. Also run the comparison once with a failing, ignored validator and once with `stop_on_failed=True`. One more test installs a pre-publish hook and runs both through `with_hooks`: the calls differ only in where the hook's call sits (before the first extract for the category, first of all for the file).
