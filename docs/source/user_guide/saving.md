@@ -94,3 +94,6 @@ once for the whole studio.
 
 What the movie looks like (its size, and the frame number, scene name or gate burnt into it) is on the same
 page. See [Preview settings](settings.md#preview).
+
+Tick **Send to Review** in the Create Preview dialog to send the version to your lead with the movie
+it makes. See [Review](review.md).

@@ -91,6 +91,17 @@ Your scenes can be heavier. In Maya 2027, a plain shaded view took 19 KB at 960 
 A new size counts from the next save. Versions you already have keep their picture. To take one again, open it and
 choose **Re-take** on the picture.
 
+### Review
+
+Who may approve a version sent for [review](review.md), and what an approval does.
+
+```{image} /images/hub/settings-review.webp
+:alt: The Review page, with both settings off
+```
+
+```{tik-settings} review
+```
+
 ### Scene checks
 
 What Tik Manager looks at before a save or an open.

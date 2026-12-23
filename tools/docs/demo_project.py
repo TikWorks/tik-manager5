@@ -7,6 +7,8 @@ cache and hub settings of its own, so nothing on this computer is touched) and p
 environment to run the hub or a DCC with as JSON. You are Jane Doe, the lead.
 
 The scene files are small stand-ins; every record, version and pointer is made by the engine.
+The previews of the versions in review are short movies when ffmpeg is installed, and single
+pictures without it.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ import contextlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -94,6 +97,25 @@ class Scene:
 
     def read_input_stamps(self) -> list[str]:
         return []
+
+
+def _preview(who, version, picture: str, frames: int = 48) -> None:
+    """A preview of ``version``, recorded as Create Preview records one: a slow push in on
+    ``picture``, or the picture alone where there is no ffmpeg."""
+    where = Path(who.new_preview_folder(version.id))
+    where.mkdir(parents=True, exist_ok=True)
+    art, ffmpeg = ART / f"{picture}.jpg", shutil.which("ffmpeg")
+    if ffmpeg:
+        path = where / "shotCam.mp4"
+        push_in = f"scale=2560:1440,zoompan=z='1+0.002*on':d={frames}:s=1280x720:fps=24"
+        made = [ffmpeg, "-y", "-loglevel", "error", "-loop", "1", "-i", str(art), "-vf", push_in]
+        made += ["-frames:v", str(frames), "-c:v", "libx264", "-pix_fmt", "yuv420p", str(path)]
+        subprocess.run(made, check=True)
+    else:
+        path = where / "shotCam.jpg"
+        shutil.copyfile(art, path)
+    settings = {"start_frame": 1001, "end_frame": 1000 + frames, "resolution": [1280, 720]}
+    who.record_preview(version.id, where, [("review", path)], label="shotCam", settings=settings)
 
 
 def _extract(name: str, files: dict[str, str]):
@@ -265,11 +287,11 @@ def build(folder: Path) -> dict[str, str]:
         [("Shape from the concept", "lantern_model"), ("Handle and glass", "lantern_model")],
     )  # fmt: skip
     lamp_1 = john.publish(lamp[0].id, _extract("Lantern", files), "alembic", notes="Stand-in")
-    work(
+    _, lamp_look = work(
         john, "Lantern", "LookDev", "", "blender",
         [("Brass and flame", "lantern_lookdev")],
     )  # fmt: skip
-    work(john, "Boat", "Model", "", "maya", [("First shape", "boat_model")])
+    _, boat = work(john, "Boat", "Model", "", "maya", [("First shape", "boat_model")])
     _, tower_model = work(
         john, "Lighthouse", "Model", "", "maya",
         [("Tower and gallery", "lighthouse_model"), ("Door and windows", "lighthouse_model")],
@@ -303,7 +325,7 @@ def build(folder: Path) -> dict[str, str]:
     alex.publish(anim[2].id, _extract("SH0010", shot), "alembic", notes="For lighting", inputs=shot_inputs)  # fmt: skip  # noqa: E501
     anim_2 = alex.publish(anim[3].id, _extract("SH0010", shot), "alembic", notes="Longer hold", inputs=shot_inputs)  # fmt: skip  # noqa: E501
     light_inputs = [anim_2.id, look_1.id, tower_1.id, lamp_1.id]
-    light_work, _ = work(
+    light_work, light_versions = work(
         jane, "SH0010", "Lighting", "", "houdini",
         [("Moonlight and lamp", "sh0010_light"), ("Warmer beam, darker sea", "sh0010_light")],
         derived=light_inputs,
@@ -312,18 +334,60 @@ def build(folder: Path) -> dict[str, str]:
         jane, "SH0010", "Lighting", "precomp", "nuke",
         [("Glow and grain", "sh0010_light")],
     )  # fmt: skip
-    work(
+    look_work, look_at = work(
         alex, "SH0020", "Animation", "", "maya",
         [("Blocking", "sh0020_anim"), ("Looks at the lantern", "sh0020_anim")],
         derived=[rig_1.id, lamp_1.id],
     )  # fmt: skip
     work(jane, "SH0020", "Lighting", "", "houdini", [("Key and fill", "sh0020_light")])
-    work(jane, "SH0030", "Lighting", "", "blender", [("Dusk test", "sh0030_light")])
+    _, dusk = work(jane, "SH0030", "Lighting", "", "blender", [("Dusk test", "sh0030_light")])
 
     # A newer lantern after it was used: the shots that read v001 are now "behind".
     clock.later(3)
     john.publish(lamp[1].id, _extract("Lantern", files), "alembic", notes="Final shape")
     alex.open_presence(anim_work.id, anim[-1].id, dcc="maya")
+
+    # Reviews. Two days ago Alex sent SH0020's animation; Jane wrote two notes and asked for a
+    # retake. His next version answers both and waits again, with two versions of John's.
+    # Jane's own dusk test came back from Sam with a retake: SH0030 shows Retake in her tasks.
+    def everyone_reads() -> None:
+        for engine in (jane, john, alex, sam):
+            engine.refresh()
+
+    def at(days: float = 0.0, hours: float = 0.0) -> None:
+        clock.now = max(clock.now, datetime.now(timezone.utc) - timedelta(days=days, hours=hours))
+
+    at(days=2, hours=3)
+    _preview(alex, look_at[1], "sh0020_anim")
+    first = alex.send_to_review(look_at[1].id, "Second pass on the look to the lantern")
+    at(days=2)
+    everyone_reads()
+    hand = {"id": "s1", "tool": "circle", "colour": "#e5484d", "width": 0.006}
+    turn = jane.add_review_note(first.id, "The head turn starts too late", media=0, media_frame=12)
+    rail = jane.add_review_note(
+        first.id, "Keep this hand on the rail", media=0, media_frame=30,
+        strokes=[{**hand, "points": [[0.40, 0.52], [0.52, 0.70]]}],
+    )  # fmt: skip
+    jane.decide_review(look_at[1].id, "retake", "Nearly there: see the two notes")
+    _preview(jane, dusk[0], "sh0030_light")
+    early = jane.send_to_review(dusk[0].id, "Dusk test: is it too early in the evening?")
+    everyone_reads()
+    sam.add_review_note(early.id, "The beam should already be on", media=0, media_frame=0)
+    sam.decide_review(dusk[0].id, "retake", "Later in the evening, beam on")
+    at(days=1, hours=2)
+    everyone_reads()
+    _preview(john, boat[0], "boat_model")
+    john.send_to_review(boat[0].id, "Is the hull deep enough?")
+    at(hours=3)
+    look_again = alex.new_work_version(
+        look_work.id, Scene("maya", "sh0020_anim"), "Earlier head turn, the hand stays on the rail"
+    )
+    _preview(alex, look_again, "sh0020_anim")
+    alex.send_to_review(look_again.id, "Both notes are in", answered=[turn.id, rail.id])
+    at(hours=2)
+    _preview(john, lamp_look[0], "lantern_lookdev")
+    john.send_to_review(lamp_look[0].id, "Brass and flame, first look")
+    _preview(jane, light_versions[1], "sh0010_light")  # hers to send: the Send to Review picture
 
     config = Path(env["XDG_CONFIG_HOME"]) / "tik"
     config.mkdir(parents=True, exist_ok=True)
@@ -335,6 +399,9 @@ def build(folder: Path) -> dict[str, str]:
         "light_work": light_work.id,
         "model_work": model[0].parent_id,
         "lookdev_work": look[0].parent_id,
+        "review_work": look_work.id,
+        "review_retake": look_at[1].id,
+        "review_waiting": look_again.id,
         "characters": characters.id,
         "props": props.id,
         **{f"task:{path}": record_id for path, record_id in tasks.items()},

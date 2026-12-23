@@ -45,6 +45,10 @@ animation. Your lead or TD [decides that](../studio_guide/categories.md).
 
 Write what others need to know: what changed, what is still missing. Then click **Publish**.
 
+Tick **Send to Review** to send the publish version to your lead as soon as it is made. If the work
+has review notes that nobody answered yet, they are listed here: tick the ones this publish
+answers. See [Review](review.md).
+
 ## After it
 
 ```{figure} /images/dcc/maya-publish-done.webp

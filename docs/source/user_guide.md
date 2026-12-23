@@ -13,6 +13,7 @@ user_guide/hub
 user_guide/finding_work
 user_guide/saving
 user_guide/publishing
+user_guide/review
 user_guide/using_publishes
 user_guide/local_work
 ```
