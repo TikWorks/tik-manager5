@@ -11,7 +11,7 @@ Python 3.9 syntax: the DCC bridge imports this package.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -225,7 +225,7 @@ def default_workflow(registry: PluginRegistry, dcc: str | None) -> Workflow:
 #: The name of a workflow built from a category's definition.
 CATEGORY_WORKFLOW = "category"
 
-#: Extractors a publish falls back to when none its category or workflow file lists runs
+#: Extractors a publish falls back to when no extract of its category or workflow file runs
 #: in this DCC.
 SCENE_EXTRACTORS = ("source", "scene")
 
@@ -422,46 +422,70 @@ def with_scene_fallback(
     workflow: Workflow, registry: PluginRegistry, dcc: str | None
 ) -> tuple[Workflow, list[str]]:
     """``workflow`` with a step that publishes the scene (``source``, else ``scene``) when
-    it is a workflow file and none of its extracts runs in this DCC, as a category's
-    publish does (:func:`category_workflow`). The step waits for what those extracts
-    waited for, and the steps right after one of them wait for it too, so a package
-    validator sees the scene file. A step that the scene step itself waits for (one between
-    two of the extracts) stays as it is: it cannot wait for it as well.
+    it is a workflow file and no extract step of it runs in this DCC, as a category's
+    publish does (:func:`category_workflow`). Unchanged when no scene extractor is loaded.
 
-    Unchanged when the file lists no extract, or no scene extractor is loaded either.
+    When none of the extracts it lists is loaded, the step waits for what those extracts
+    waited for, and the steps right after one of them wait for it too, so a package
+    validator sees the scene file. When it lists no extract, the step waits for the end of
+    every branch, package validators aside, and every loaded package validator waits for it.
+    A step that the scene step itself waits for (one between two of the extracts, say) stays
+    as it is: it cannot wait for it as well.
+
     Returns the workflow and what was added, for the artist's details.
     """
     if workflow.builtin:
         return workflow, []
     extracts = [s for s in workflow.steps if _is_extractor(s, registry, dcc)]
-    if not extracts or any(_has_extractor(registry, s.plugin, dcc) for s in extracts):
+    if any(_has_extractor(registry, s.plugin, dcc) for s in extracts):
         return workflow, []
     scene = next((n for n in SCENE_EXTRACTORS if _has_extractor(registry, n, dcc)), None)
     if scene is None:
         return workflow, []
     edges = workflow.edges()
+    if extracts:
+        missing = {s.id for s in extracts}
+        after = [parent for s in extracts for parent in edges[s.id]]
+        followers = {s.id for s in workflow.steps if missing.intersection(edges[s.id])} - missing
+        note = (
+            f"None of this workflow's extracts is available in {dcc}: the scene file is published."
+        )
+    else:
+        followers = {s.id for s in workflow.steps if _checks_package(s, registry, dcc)}
+        others = [s.id for s in workflow.steps if s.id not in followers]
+        followed = _upstream(edges, [parent for i in others for parent in edges[i]])
+        after = [i for i in others if i not in followed]
+        note = "This workflow lists no extract: the scene file is published."
     step = Step(
         id=step_id_for(scene, [s.id for s in workflow.steps]),
         plugin=scene,
         kind="extractor",
-        after=tuple(dict.fromkeys(parent for s in extracts for parent in edges[s.id])),
+        after=tuple(dict.fromkeys(after)),
     )
-    missing = {s.id for s in extracts}
-    before: set[str] = set()  # every step the scene step waits for, directly or through others
-    pending = list(step.after or ())
-    while pending:
-        parent = pending.pop()
-        if parent not in before:
-            before.add(parent)
-            pending.extend(edges.get(parent, ()))
+    followers -= _upstream(edges, after)
     steps = [
-        replace(s, after=(*edges[s.id], step.id))
-        if s.id not in missing and s.id not in before and missing.intersection(edges[s.id])
-        else s
+        replace(s, after=(*edges[s.id], step.id)) if s.id in followers else s
         for s in workflow.steps
     ]
-    note = f"None of this workflow's extracts is available in {dcc}: the scene file is published."
     return replace(workflow, steps=(*steps, step)), [note]
+
+
+def _upstream(edges: Mapping[str, tuple[str, ...]], step_ids: Iterable[str]) -> set[str]:
+    """``step_ids`` and every step they run after, directly or through others."""
+    found: set[str] = set()
+    pending = list(step_ids)
+    while pending:
+        step_id = pending.pop()
+        if step_id not in found:
+            found.add(step_id)
+            pending.extend(edges.get(step_id, ()))
+    return found
+
+
+def _checks_package(step: Step, registry: PluginRegistry, dcc: str | None) -> bool:
+    """Whether ``step`` runs a package validator that is loaded for this DCC."""
+    info, _problem = _resolve(step, registry, dcc)
+    return info is not None and _plugin_target(info) == "package"
 
 
 def with_hooks(

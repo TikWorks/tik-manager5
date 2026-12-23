@@ -1,6 +1,7 @@
 # 0012: The publish comes first: category definitions, validators, extracts and ingests
 
 Status: accepted on 2026-10-14.
+Amended by 0019.
 
 ## Context
 

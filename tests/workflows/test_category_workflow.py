@@ -121,12 +121,11 @@ def test_no_fallback_when_one_extract_is_here_or_no_scene_extractor_is():
     assert with_scene_fallback(workflow, _houdini(), "houdini") == (workflow, [])
 
 
-def test_no_fallback_for_a_built_in_workflow_or_one_without_extracts():
+def test_no_fallback_for_a_built_in_workflow():
     registry = _houdini("source")
-    builtin = _look(builtin=True)
-    assert with_scene_fallback(builtin, registry, "houdini") == (builtin, [])
-    checks = _look(steps=(Step(id="ngons", plugin="ngons", kind="validator"),))
-    assert with_scene_fallback(checks, registry, "houdini") == (checks, [])
+    checks = (Step(id="ngons", plugin="ngons", kind="validator"),)
+    for builtin in (_look(builtin=True), _look(builtin=True, steps=checks)):
+        assert with_scene_fallback(builtin, registry, "houdini") == (builtin, [])
 
 
 def test_a_step_without_a_kind_counts_as_an_extract_when_one_by_its_name_is_here():
@@ -179,3 +178,92 @@ def test_a_step_the_scene_step_waits_for_does_not_wait_for_it():
     assert out.steps[:4] == steps[:4]
     assert out.step("package_check").after == ("texture_bundle", "source")
     assert check_structure(out) == []
+
+
+# A workflow file that lists no extract -------------------------------------------------
+
+NO_EXTRACT = ["This workflow lists no extract: the scene file is published."]
+
+
+def _check_step(name, **changes):
+    return Step(**dict({"id": name, "plugin": name, "kind": "validator"}, **changes))
+
+
+def _checks_registry(*more):
+    return _registry(
+        _validator("ngons"),
+        _validator("units"),
+        _validator("package_check", target="package"),
+        _validator("package_size", target="package"),
+        *more,
+    )
+
+
+def _afters(workflow):
+    return [(s.id, s.after) for s in workflow.steps]
+
+
+def test_a_workflow_file_without_an_extract_publishes_the_scene():
+    workflow = _look(steps=(_check_step("ngons"), _check_step("package_check")))
+    out, notes = with_scene_fallback(workflow, _checks_registry(_extractor("source")), "maya")
+    assert _afters(out) == [
+        ("ngons", None),
+        ("package_check", ("ngons", "source")),
+        ("source", ("ngons",)),
+    ]
+    assert (out.steps[-1].plugin, out.steps[-1].kind) == ("source", "extractor")
+    assert [s.id for s in out.order()] == ["ngons", "source", "package_check"]
+    assert notes == NO_EXTRACT
+    assert check_structure(out) == []
+
+
+def test_the_scene_step_waits_for_nothing_when_only_package_validators_are_listed():
+    # Without a kind, the loaded plugin says that it checks the package.
+    workflow = _look(steps=(_check_step("package_check", kind=""), _check_step("package_size")))
+    out, notes = with_scene_fallback(workflow, _checks_registry(_extractor("scene")), "maya")
+    assert _afters(out) == [
+        ("package_check", ("scene",)),
+        ("package_size", ("package_check", "scene")),
+        ("scene", ()),
+    ]
+    assert notes == NO_EXTRACT
+    assert check_structure(out) == []
+
+
+def test_the_scene_step_waits_for_the_end_of_every_branch():
+    steps = (
+        _check_step("ngons"),
+        _check_step("units"),
+        _check_step("todo", after=()),
+        _check_step("package_check", after=("ngons",)),
+    )
+    out, _notes = with_scene_fallback(
+        _look(steps=steps), _checks_registry(_extractor("source")), "maya"
+    )
+    assert out.steps[:3] == steps[:3]
+    assert out.step("package_check").after == ("ngons", "source")
+    assert out.step("source").after == ("units", "todo")
+    assert check_structure(out) == []
+
+
+def test_no_scene_step_when_no_scene_extractor_is_loaded():
+    checks = _look(steps=(_check_step("ngons"), _check_step("package_check")))
+    assert with_scene_fallback(checks, _checks_registry(), "maya") == (checks, [])
+    gone = _look(steps=(_check_step("gone"), Step(id="gone_too", plugin="gone_too")))
+    assert with_scene_fallback(gone, _registry(), "maya") == (gone, [])
+
+
+def test_a_package_validator_before_another_step_runs_before_the_scene_step():
+    """A known limit: the scene step waits for the last step that is not a loaded package
+    validator. A package validator listed before that step stays before the scene step, as
+    waiting for it would be a cycle. A package validator this DCC does not have counts as
+    such a step: what it checks is not known here."""
+    for last in ("units", "other_dcc_package_check"):
+        steps = (_check_step("ngons"), _check_step("package_check"), _check_step(last))
+        out, _notes = with_scene_fallback(
+            _look(steps=steps), _checks_registry(_extractor("source")), "maya"
+        )
+        assert out.steps[:3] == steps
+        assert out.step("source").after == (last,)
+        assert [s.id for s in out.order()] == ["ngons", "package_check", last, "source"]
+        assert check_structure(out) == []

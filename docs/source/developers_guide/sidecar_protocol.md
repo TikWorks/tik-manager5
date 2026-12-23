@@ -2512,7 +2512,8 @@ the publish's notes; the publish version then points at that one. `ignore` names
 artist chose to ignore, each with the reason; an ignore without a reason refuses the
 publish. Every check's result, ignored ones with their reason, is recorded on the
 publish version (`validations`, decision 0012); the engine refuses the commit when a
-check failed and was not ignored, or a validator the category lists did not run.
+check failed and was not ignored, or a required validator did not run: one the category
+lists, or one the selected publish workflow file lists as a validator step (decision 0019).
 
 #### `dcc.publish_plan`
 `{handle}` → `PublishPlan`. What the publish window shows before anything runs:

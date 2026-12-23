@@ -30,7 +30,7 @@ git. `tik publish --workflow NAME` runs one headless.
 
 A workflow file publishes like a category (decision 0019). A step whose plugin the running DCC does
 not have is left out and recorded as `unavailable`, and a step that needs a file nobody wrote because
-of a skip is skipped too. When none of the file's extracts is loaded, the scene file is published. The
+of a skip is skipped too. When no extract of the file runs here, because none is loaded or it lists none, the scene file is published. The
 publish window shows the workflow's own steps, and the publish gate requires its validators. Give
 every step its `kind`: the gate does not require a validator without one, and the scene fallback does
 not count a missing extract without one.

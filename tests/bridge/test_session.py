@@ -965,7 +965,7 @@ def _select_a_workflow_with_no_extract_here(project):
     project["engine"].set_metadata(project["shot"].id, "publish_workflow", {"Animation": "anim"})
 
 
-def test_a_workflow_file_with_no_extract_here_publishes_the_scene(wf_session, project):
+def _load_a_scene_extractor(wf_session):
     from tik_manager5 import plugins
 
     class Source(plugins.Extractor):
@@ -978,6 +978,10 @@ def test_a_workflow_file_with_no_extract_here_publishes_the_scene(wf_session, pr
             return [self.element(path)]
 
     wf_session._plugin_runner().registry.register(Source)
+
+
+def test_a_workflow_file_with_no_extract_here_publishes_the_scene(wf_session, project):
+    _load_a_scene_extractor(wf_session)
     _select_a_workflow_with_no_extract_here(project)
     note = "None of this workflow's extracts is available in maya: the scene file is published."
     plan = wf_session.publish_plan()
@@ -991,6 +995,29 @@ def test_a_workflow_file_with_no_extract_here_publishes_the_scene(wf_session, pr
     assert [(s["id"], s["state"]) for s in body["workflow"]["steps"]] == [
         ("check", "ok"),
         ("abc", "unavailable"),
+        ("source", "ok"),
+    ]
+
+
+def test_a_workflow_file_that_lists_no_extract_publishes_the_scene(wf_session, project):
+    from tik_manager5.workflows import Step, Workflow, library_for
+
+    _load_a_scene_extractor(wf_session)
+    library_for(project["engine"]).write(
+        Workflow(name="anim", version=1, steps=(Step("check", "ngons_wf", kind="validator"),))
+    )
+    project["engine"].set_metadata(project["shot"].id, "publish_workflow", {"Animation": "anim"})
+    note = "This workflow lists no extract: the scene file is published."
+    plan = wf_session.publish_plan()
+    assert [e["plugin"] for e in plan["extracts"]] == ["source"]
+    assert note in plan["details"]
+    result = wf_session.publish()
+    assert result.ok, (result.message, result.details)
+    assert note in result.details
+    body = result.publish_version.body
+    assert [e["role"] for e in body["elements"]] == ["source"]
+    assert [(s["id"], s["state"]) for s in body["workflow"]["steps"]] == [
+        ("check", "ok"),
         ("source", "ok"),
     ]
 

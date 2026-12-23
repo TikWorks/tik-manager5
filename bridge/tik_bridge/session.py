@@ -2229,8 +2229,8 @@ class Session:
 
         selected = self._selected_file(ctx, context.metadata)
         if selected is not None:
-            # A workflow file publishes the scene when none of its extracts runs here, as
-            # a category does.
+            # A workflow file publishes the scene when no extract of it runs here, as a
+            # category does.
             workflow, added = with_scene_fallback(selected, runner.registry, runner.dcc)
             out.extend(added)
         elif (self._publish_options or {}).get("workflow") == "default":

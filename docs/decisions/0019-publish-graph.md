@@ -33,9 +33,11 @@ The workflow file format does not change. A project with no workflow file publis
    a role nobody wrote is `skipped`, with "Skipped: USD did not run.", when a skipped or unavailable
    step explains every missing role. When a step that writes the role failed or was blocked, it fails
    as before.
-5. **The scene is the fallback.** When none of a workflow file's extract steps is loaded in the
-   running DCC, the scene file is published (`source`, else `scene`). Steps that ran after a missing
-   extract also wait for the scene step, so a package validator sees the scene file.
+5. **The scene is the fallback.** When no extract step of a workflow file runs in the running DCC,
+   because none of the ones it lists is loaded or because it lists none, the scene file is published
+   (`source`, else `scene`). Steps that ran after a missing extract also wait for the scene step, so
+   a package validator sees the scene file. In a file that lists no extract, the scene step runs
+   after everything but the package validators, and every package validator waits for it.
 6. **The gate requires the workflow's checks.** When the `publish_workflow` metadata selects a
    workflow file, its steps with `kind` `validator` are required instead of the category's
    `validations`. `skipped` and `unavailable` count as results, as they do for a category. When two
@@ -70,7 +72,6 @@ or just after the last one.
 - When the selected file is missing or broken, the gate falls back to the category's list.
 - The conversion writes the package validators that are on by default as steps, so the gate requires
   them. For the category it requires only the validators the category lists.
-- Two kinds of category do not publish the same once converted. A category that lists validations but no
-  extracts publishes the scene file. Its workflow has no extract step, so there is no fallback and it
-  writes no files. And in a DCC with neither the listed extracts nor a scene extractor, a category
-  runs every extract that is loaded, where a workflow file writes no files.
+- One kind of publish differs once a category is converted. In a DCC with neither the listed
+  extracts nor a scene extractor, a category runs every extract that is loaded. A workflow file never
+  runs an extract it does not list, so it writes no files there.

@@ -610,7 +610,8 @@ version is written, each `{hook, version, sha256, scope, origin, phase}`; what t
 the publish version's `hooks` annotation.
 
 `state` is what the step did (`ok`, `warning`, `failed` but ignored by the artist, `skipped`
-by its condition); `cached` marks a step reused from an earlier, failed attempt (its inputs
+by its condition, by the artist's switch or because a step before it did not run,
+`unavailable` when its plugin is not loaded in the running DCC; decision 0019); `cached` marks a step reused from an earlier, failed attempt (its inputs
 hash matched). Publish versions made before workflows, or without the plugin runner, have no
 `workflow` key.
 

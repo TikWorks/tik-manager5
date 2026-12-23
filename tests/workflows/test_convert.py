@@ -234,6 +234,30 @@ def test_a_converted_category_publishes_like_the_category(tmp_path, dcc, fails, 
     assert second == first
 
 
+@pytest.mark.parametrize("dcc", ["maya", "houdini", "nuke"])
+@pytest.mark.parametrize("extracts", [{"extracts": []}, {}], ids=["empty", "missing"])
+@pytest.mark.parametrize(
+    ("fails", "options"),
+    [((), {}), (("ngons",), {}), (("ngons",), {"stop_on_failed": True})],
+    ids=["passing", "failed", "stopped"],
+)
+def test_a_converted_category_without_extracts_publishes_the_scene_too(
+    tmp_path, dcc, extracts, fails, options
+):
+    FAILS.update(fails)
+    definition = {k: v for k, v in DEFINITION.items() if k != "extracts"}
+    definition.update(extracts)
+    registry = REGISTRIES[dcc]()
+    runner = WorkflowRunner(registry, dcc=dcc)
+    by_category, by_file = _both(dcc, registry, definition)
+    first = run_and_record(runner, by_category, tmp_path / "a", **options)
+    second = run_and_record(runner, by_file, tmp_path / "b", **options)
+    assert second == first
+    if not fails:
+        assert [role for role, _name in first.elements] == ["source"]
+        assert first.ok
+
+
 def test_the_comparison_sees_what_each_dcc_publishes(tmp_path):
     """What the comparison above compares: not two empty runs."""
     wrote = {}
