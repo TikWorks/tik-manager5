@@ -12,6 +12,8 @@ The graph editor is imported when a graph is opened, never with this page.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Qt, Signal
@@ -36,11 +38,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from tik_manager5.core.iters import zip_equal
 from tik_manager5.core.settings import category_names
-from tik_manager5.workflows.model import DEFAULT_NAME
+from tik_manager5.workflows.model import DEFAULT_NAME, valid_name
 from tik_manager5_hub import theme
 from tik_manager5_hub.api import HubApi, HubError
-from tik_manager5_hub.graph.names import NAME_RULE, name_problem
+from tik_manager5_hub.graph.names import NAME_RULE, workflow_name_problem
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.dialogs import FormDialog, confirm
 from tik_manager5_hub.views.node_icons import node_icon
@@ -59,6 +62,25 @@ HELP = (
 #: What the places of ``default`` say after those that name it.
 EVERYWHERE_ELSE = "every category without a choice of its own"
 ID_ROLE = Qt.ItemDataRole.UserRole
+#: What a call fails with. In this process a file that cannot be moved or read (open in
+#: another program, say) comes as the ``OSError`` itself.
+FAILURES = (HubError, OSError)
+
+
+def _reason(error: Exception) -> str:
+    if isinstance(error, HubError):
+        return error.message
+    return getattr(error, "strerror", None) or str(error)
+
+
+def _misnamed(name: str) -> str:
+    """What to do about a file whose name no workflow may have; "" for a good name."""
+    if valid_name(name):
+        return ""
+    return (
+        f"Rename {name}.json in the project's .tik/workflows folder first. {NAME_RULE} "
+        "The first one is a letter or a digit."
+    )
 
 
 # -- saying who uses a workflow ------------------------------------------------------------
@@ -120,6 +142,19 @@ class _KeepColour(QStyledItemDelegate):
             option.palette.setBrush(QPalette.ColorRole.HighlightedText, ink)
 
 
+@dataclass(frozen=True)
+class _DeleteQuestion:
+    """What Delete asks. Two are equal when the same places would be touched."""
+
+    text: str
+    #: The places that use it, a line each.
+    lines: tuple[str, ...] = ()
+    #: The choices to remove once the file is gone, and what each is called.
+    users: tuple[Mapping[str, Any], ...] = ()
+    names: tuple[str, ...] = ()
+    hidden: int = 0
+
+
 # -- the page ------------------------------------------------------------------------------
 
 
@@ -173,6 +208,9 @@ class WorkflowsPage(_Page):
             label.hide()
             self.add(label)
 
+        #: The buttons that need a file with a proper name, and what each says it does.
+        self._tips: dict[QPushButton, str] = {}
+
         def button(text: str, tip: str, act, *, of_row: bool = True) -> QPushButton:
             made = QPushButton(text)
             made.setToolTip(tip if self.can_edit else self.managed.text())
@@ -199,8 +237,18 @@ class WorkflowsPage(_Page):
             "Delete", "Move it to the project's _deleted folder", self.delete
         )
         self.add(holder)
+        for made in (self.open_button, self.duplicate_button, self.delete_button):
+            self._tips[made] = made.toolTip()
         self._picked()
         self.fill_later = self.refresh
+
+    def apply_search(self, words: list[str]) -> int:
+        """A search does not read the workflows: the page fills itself when it is shown."""
+        fill, self.fill_later = self.fill_later, None
+        try:
+            return super().apply_search(words)
+        finally:
+            self.fill_later = fill
 
     # -- reading ---------------------------------------------------------------------------
 
@@ -211,9 +259,9 @@ class WorkflowsPage(_Page):
         self.show_problem("")
         try:
             self._rows, self._problems = self._read()
-        except HubError as error:
+        except FAILURES as error:
             self._rows, self._problems = [], {}
-            self.show_problem(f"Could not read the project's workflows: {error.message}")
+            self.show_problem(f"Could not read the project's workflows: {_reason(error)}")
         self._show_rows()
         self.empty.setVisible(not self._rows and self.problem.isHidden())
         names = [row["name"] for row in self._rows]
@@ -256,10 +304,14 @@ class WorkflowsPage(_Page):
 
     def _why(self, name: str) -> str:
         """The problems reading a file found, a line each."""
+        rename = _misnamed(name)
+        # workflows.get refuses a name that cannot be a workflow's without reading the file.
+        method = "workflows.check" if rename else "workflows.get"
         try:
-            return _problem_lines(self.api.call("workflows.get", name=name)["problems"])
-        except HubError as error:  # a file whose name cannot be a workflow's
-            return error.message
+            found = _problem_lines(self.api.call(method, name=name)["problems"])
+        except FAILURES as error:
+            found = _reason(error)
+        return "\n".join(x for x in (found, rename) if x)
 
     def _show_rows(self) -> None:
         palette = theme.current()
@@ -300,6 +352,11 @@ class WorkflowsPage(_Page):
             self.delete_button,
         ):
             button.setEnabled(self.can_edit and bool(name))
+        rename = _misnamed(name) if name and self.can_edit else ""
+        for button, tip in self._tips.items():
+            button.setToolTip(rename or tip)
+            if rename:
+                button.setEnabled(False)
         self.new_button.setEnabled(self.can_edit)
         why = self._problems.get(name, "")
         self.detail.setText(f"{name}:\n{why}" if why else "")
@@ -312,6 +369,18 @@ class WorkflowsPage(_Page):
     def show_problem(self, text: str) -> None:
         self.problem.setText(text)
         self.problem.setVisible(bool(text))
+
+    def _refresh_and_say(self, text: str) -> None:
+        """Read the workflows again, and say ``text`` after what that had to say."""
+        self.refresh()
+        self.show_problem("\n".join(x for x in (self.problem.text(), text) if x))
+
+    def _refuse_misnamed(self, name: str) -> bool:
+        """Say that the file has to be renamed first, when it has to be."""
+        rename = _misnamed(name)
+        if rename:
+            self.show_problem(rename)
+        return bool(rename)
 
     # -- the graph -------------------------------------------------------------------------
 
@@ -335,7 +404,9 @@ class WorkflowsPage(_Page):
     def open_graph(self, name: str, exec_dialog: bool = True) -> GraphEditor | None:
         """Edit a workflow. None when it cannot be opened: the editor says why. Without
         ``exec_dialog`` the window is returned and not shown."""
-        editor = self._editor() if self.can_edit else None
+        if not self.can_edit or self._refuse_misnamed(name):
+            return None
+        editor = self._editor()
         if editor is None:
             return None
         if not editor.open_workflow(name):
@@ -404,23 +475,24 @@ class WorkflowsPage(_Page):
         return category_names({i["key"]: i["value"] for i in items if i["section"] == "categories"})
 
     def _name_problem(self, text: str) -> str:
-        return name_problem(text.strip(), [row["name"] for row in self._rows])
+        return workflow_name_problem(text.strip(), [row["name"] for row in self._rows])
 
     # -- copying and deleting --------------------------------------------------------------
 
     def duplicate(self, name: str) -> bool:
-        """Save a copy under a name the person gives. Nobody uses the copy yet."""
-        if not self.can_edit:
+        """Save a copy under a name the person gives. Nobody uses the copy yet. After any
+        refusal the page is read again: someone else may have changed the files."""
+        if not self.can_edit or self._refuse_misnamed(name):
             return False
         self.show_problem("")
         try:
             found = self.api.call("workflows.get", name=name)
         except HubError as error:
-            self.show_problem(f"{name} cannot be copied: {error.message}")
+            self._refresh_and_say(f"{name} cannot be copied: {error.message}")
             return False
         if found["hash"] is None:  # a copy would drop the steps that could not be read
             errors = [p for p in found["problems"] if p["severity"] == "error"]
-            self.show_problem(
+            self._refresh_and_say(
                 f"{name} cannot be copied. Its file has errors:\n{_problem_lines(errors)}"
             )
             return False
@@ -442,68 +514,125 @@ class WorkflowsPage(_Page):
             workflow={**found["workflow"], "name": field.text().strip(), "version": 1},
             layout=found["layout"],
         )
+        refused: list[str] = []
+        form.problem_shown.connect(refused.append)
         accepted = form.exec() == QDialog.DialogCode.Accepted
         form.deleteLater()
         if accepted:
             self.refresh(form.result_value["name"])
+        elif refused:
+            self.refresh()
         return accepted
 
     def delete(self, name: str) -> bool:
         """Ask, then move the file to the ``_deleted`` folder. The places that chose it are
-        named first, and their choice is removed with it: a publish does not run while it
+        named first, and their choice is removed after it: a publish does not run while it
         names a file that is gone."""
-        if not self.can_edit:
+        if not self.can_edit or self._refuse_misnamed(name):
             return False
         self.show_problem("")
-        try:
-            everyone = self.api.call("workflows.users")["users"]
-            found = self.api.call("workflows.users", name=name)
-        except HubError as error:
-            self.show_problem(error.message)
-            return False
-        users, hidden = found["users"], found["hidden"]
-        default = name == DEFAULT_NAME
+        news = ""
+        while True:
+            try:
+                asked = self._delete_question(name)
+            except FAILURES as error:
+                self.show_problem(_reason(error))
+                return False
+            outcome: dict[str, Any] = {}
+            accepted = confirm(
+                self,
+                f"Delete {name}?",
+                news + asked.text,
+                "\n".join(asked.lines),
+                action="Delete",
+                danger=True,
+                apply=partial(self._delete, name, asked, outcome),
+            )
+            if not outcome.get("changed"):
+                break
+            news = "The places that use it changed meanwhile, so nothing was deleted yet. "
+        problem = outcome.get("problem", "")
+        self._refresh_and_say(problem)
+        if accepted and problem:
+            self._tell(f"{name} was deleted", problem)
+        return accepted
+
+    def _delete_question(self, name: str) -> _DeleteQuestion:
+        """What to ask before ``name`` is deleted, from who uses it now."""
         kept = "The file is kept in the project's _deleted folder."
-        if default:
-            question = f"{_capital(EVERYWHERE_ELSE)} goes back to its own lists. {kept}"
-        elif users:
-            question = (
-                "It is still used. The places below go back to their category's lists, or to "
-                f"what is chosen for the place above them. {kept}"
+        if name == DEFAULT_NAME:  # the places that name it go on with the built-in one
+            return _DeleteQuestion(
+                f"{_capital(EVERYWHERE_ELSE)} goes back to its own lists. {kept}"
+            )
+        everyone = self.api.call("workflows.users")["users"]
+        found = self.api.call("workflows.users", name=name)
+        users, hidden = found["users"], found["hidden"]
+        if users:
+            builtin = self.api.call("workflows.get", name=DEFAULT_NAME)["builtin"]
+            then = (
+                "go back to their category's lists, or to"
+                if builtin
+                else "then publish with the project's default advanced publish, or with"
+            )
+            text = (
+                f"It is still used. The places below {then} what is chosen for the place "
+                f"above them. {kept}"
             )
         elif hidden:
-            question = f"It is still used. {kept}"
+            text = f"It is still used. {kept}"
         else:
-            question = f"Nobody uses it. {kept}"
-        lines = [_capital(place) for place in _places(users, _split(everyone))]
-        if hidden and not default:
+            text = f"Nobody uses it. {kept}"
+        split = _split(everyone)
+        lines = [_capital(place) for place in _places(users, split)]
+        if hidden:
             lines.append(
                 f"{_hidden(hidden)}: publishes there stop until someone who sees the place "
                 "chooses again."
             )
+        names = tuple(_capital(_places([user], split)[0]) for user in users)
+        return _DeleteQuestion(text, tuple(lines), tuple(users), names, hidden)
 
-        def apply(_form: FormDialog) -> None:
-            if not default:
-                self._forget(users)
-            self.api.call("workflows.delete", name=name, force=bool(users or hidden))
+    def _delete(
+        self, name: str, asked: _DeleteQuestion, outcome: dict[str, Any], _form: FormDialog
+    ) -> None:
+        """Delete ``name`` after the yes to ``asked``. ``outcome`` gets ``changed`` when the
+        places are not the ones asked about (nothing is done then), and the ``problem`` to
+        show. The choices are removed last, so a delete that fails loses none."""
+        outcome.clear()
+        try:
+            if self._delete_question(name) != asked:
+                outcome["changed"] = True
+                return
+            self._check_rights(asked.users)
+            used = bool(asked.users or asked.hidden)
+            self.api.call("workflows.delete", name=name, force=used)
+        except FAILURES as error:
+            still = " The places that use it still do." if asked.users else ""
+            outcome["problem"] = f"{name} was not deleted: {_reason(error)}{still}"
+            raise HubError(outcome["problem"]) from error
+        left = []
+        for user, place in zip_equal(asked.users, asked.names):
+            try:
+                self.api.call(
+                    "workflows.select",
+                    record_id=user["record_id"],
+                    name=None,
+                    categories=[user["category"]],
+                )
+            except FAILURES as error:
+                left.append(f"{place}: {_reason(error)}")
+        if left:
+            outcome["problem"] = "\n".join(
+                [
+                    f"{name} was deleted, but its choice could not be removed everywhere. "
+                    "A publish from a DCC there is refused until someone chooses again:",
+                    *left,
+                ]
+            )
 
-        if not confirm(
-            self,
-            f"Delete {name}?",
-            question,
-            "\n".join(lines),
-            action="Delete",
-            danger=True,
-            apply=apply,
-        ):
-            self.refresh()  # it may have failed half way
-            return False
-        self.refresh()
-        return True
-
-    def _forget(self, users: Sequence[Mapping[str, Any]]) -> None:
-        """Remove these choices, before their workflow is deleted. Nothing is removed when
-        one of them may not be, or the workflow may not be deleted."""
+    def _check_rights(self, users: Sequence[Mapping[str, Any]]) -> None:
+        """Raise when the choice of one of these places may not be removed, or a workflow may
+        not be deleted."""
         if not users:
             return
         checks = [{"action": "annotate.metadata", "target_id": i} for i in _records(users)]
@@ -511,14 +640,14 @@ class WorkflowsPage(_Page):
         checks.append({"action": "manage_settings", "target_id": project.get("id")})
         for answer in self.api.call("access.can", checks=checks)["results"]:
             if not answer["allowed"]:
-                raise HubError(f"Not deleted, and nothing was changed. {answer['reason']}")
-        for user in users:
-            self.api.call(
-                "workflows.select",
-                record_id=user["record_id"],
-                name=None,
-                categories=[user["category"]],
-            )
+                raise HubError(answer["reason"])
+
+    def _tell(self, title: str, text: str) -> None:
+        """A message with only OK."""
+        form = FormDialog(self, title, text)
+        form.cancel_button.hide()
+        form.exec()
+        form.deleteLater()
 
     # -- who uses it -----------------------------------------------------------------------
 

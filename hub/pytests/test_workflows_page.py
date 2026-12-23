@@ -83,6 +83,22 @@ def users(window, name=None):
     return [(u["path"], u["category"], u["name"]) for u in found]
 
 
+def fail(monkeypatch, window, method, error, when=lambda _params: True):
+    """Make the sidecar's ``method`` raise ``error``, for the calls ``when`` picks."""
+    transport = window.api._transport
+
+    def failing(called, params):
+        if called == method and when(params):
+            raise error
+        return transport(called, params)
+
+    monkeypatch.setattr(window.api, "_transport", failing)
+
+
+def texts(dialog):
+    return " ".join(label.text() for label in dialog.findChildren(QLabel))
+
+
 def open_page(qtbot, window):
     dialog = SettingsDialog(window.api, window.settings, parent=window, page="project/workflows")
     qtbot.addWidget(dialog)
@@ -99,7 +115,6 @@ def page(qtbot, opened, library):
 def test_the_page_lists_workflows_with_users_and_check(qtbot, opened, library):
     write(library, document("model", step("ngons"), step("usd")))
     write(library, document("rig", step("source")))
-    write(library, document("spare"))
     odd = library.path("spare")
     odd.write_text(json.dumps(document("spare", step("usd"))), encoding="utf-8")  # one line
     select(opened, place(opened), "model", "Model")
@@ -348,7 +363,12 @@ def test_delete_changes_nothing_when_a_place_may_not_be_changed(
 
     def refusing(method, params):
         if method == "access.can":
-            return {"results": [{"allowed": False, "reason": "Ask Jane Doe."}]}
+            return {
+                "results": [
+                    {"allowed": c["action"] != "annotate.metadata", "reason": "Ask Jane Doe."}
+                    for c in params["checks"]
+                ]
+            }
         return transport(method, params)
 
     monkeypatch.setattr(opened.api, "_transport", refusing)
@@ -378,6 +398,127 @@ def test_delete_keeps_the_choices_when_the_right_was_taken_meanwhile(
     monkeypatch.setattr(opened.api, "_transport", refusing)
     assert page.delete("model") is False
     assert library.names() == ["model"] and len(users(opened, "model")) == 1
+
+
+@pytest.mark.parametrize(
+    ("error", "why"),
+    [
+        (HubError("The project is locked by Jane Doe."), "locked by Jane Doe"),
+        (PermissionError(13, "The file is open in another program"), "open in another program"),
+    ],
+)
+def test_a_delete_that_fails_keeps_every_choice_and_says_why(
+    page, opened, library, dialogs, monkeypatch, error, why
+):
+    select(opened, place(opened), "model", "Model")
+    select(opened, place(opened, "Assets", "Hero"), "model")
+    before = users(opened)
+    fail(monkeypatch, opened, "workflows.delete", error)
+    assert page.delete("model") is False
+    dialog = dialogs.seen[-1]
+    assert "model was not deleted" in dialog.problem.text() and why in dialog.problem.text()
+    assert dialog.ok_button.isEnabled()  # it can be tried again
+    assert "model was not deleted" in page.problem.text() and why in page.problem.text()
+    assert not page.problem.isHidden()
+    assert users(opened) == before and library.names() == ["model"]
+
+
+@pytest.mark.parametrize("error", [HubError("Ask Jane Doe."), OSError(5, "Ask Jane Doe.")])
+def test_a_choice_that_stays_after_the_delete_is_named(
+    page, opened, library, dialogs, monkeypatch, error
+):
+    project = place(opened)
+    select(opened, project, "model", "Model")
+    select(opened, place(opened, "Assets", "Hero"), "model")
+    select(opened, place(opened, "Assets", "Lantern"), "model", "Rig")
+    fail(monkeypatch, opened, "workflows.select", error, lambda p: p["record_id"] == project)
+    assert page.delete("model")
+    assert library.names() == [] and page.rows() == []
+    assert users(opened) == [("", "Model", "model")]  # the others were still removed
+    for said in (page.problem.text(), texts(dialogs.seen[-1])):
+        assert "model was deleted" in said and "Model in the whole project" in said
+        assert "Ask Jane Doe." in said and "Hero" not in said and "Lantern" not in said
+        assert "publish from a DCC there is refused until someone chooses again" in said
+    assert not page.problem.isHidden()
+
+
+def test_a_place_chosen_while_the_question_is_open_is_asked_about(page, opened, library, dialogs):
+    hero = place(opened, "Assets", "Hero")
+    dialogs.answers = [{"_before": lambda _dialog: select(opened, hero, "model", "Rig")}, None]
+    assert page.delete("model") is False
+    first, second = (texts(dialog) for dialog in dialogs.seen)
+    assert "Nobody uses it" in first
+    assert "changed" in second and "Rig in Assets/Hero" in second
+    assert library.names() == ["model"] and len(users(opened, "model")) == 1
+    assert page.rows()[0]["used_by"] == "Rig in Assets/Hero"
+
+    assert page.delete("model")  # asked with the list as it is
+    assert library.names() == [] and users(opened) == []
+
+
+@pytest.mark.parametrize("method", ["workflows.users", "access.can"])
+def test_delete_says_when_the_project_cannot_be_read(
+    page, opened, library, dialogs, monkeypatch, method
+):
+    select(opened, place(opened), "model", "Model")
+    fail(monkeypatch, opened, method, OSError(5, "The disk is gone"))
+    assert page.delete("model") is False
+    assert "The disk is gone" in page.problem.text()
+    assert library.names() == ["model"]
+
+
+def test_delete_says_the_places_go_to_the_projects_default(page, opened, library, dialogs):
+    write(library, document("default", step("usd")))
+    select(opened, place(opened), "model", "Model")
+    dialogs.answers = [None]
+    page.delete("model")
+    asked = texts(dialogs.seen[-1])
+    assert "project's default advanced publish" in asked and "category's lists" not in asked
+
+
+def test_a_misnamed_file_says_it_has_to_be_renamed(qtbot, opened, library, said, dialogs):
+    library.directory.mkdir(parents=True)
+    file = library.directory / "My Flow.json"
+    file.write_text(json.dumps(document("model", step("usd"))), encoding="utf-8")
+    write(library, document("rig", step("usd")))
+    page = open_page(qtbot, opened)
+    assert [(row["name"], row["check"]) for row in page.rows()] == [
+        ("My Flow", "1 error"),
+        ("rig", "OK"),
+    ]
+    refused = (page.open_button, page.duplicate_button, page.delete_button)
+    page.table.selectRow(0)
+    for text in (*(b.toolTip() for b in refused), page.detail.text()):
+        assert "Rename My Flow.json" in text and ".tik/workflows" in text
+        assert "Lowercase letters, digits" in text
+    assert "not a valid workflow file name" in page.detail.text()  # the engine's own words
+    assert not any(button.isEnabled() for button in refused)
+
+    page.table.cellDoubleClicked.emit(0, 0)
+    assert "Rename My Flow.json" in page.problem.text() and not said
+    assert page.duplicate("My Flow") is False and page.delete("My Flow") is False
+    assert not dialogs.seen and file.is_file()
+
+    page.table.selectRow(1)
+    assert all(button.isEnabled() for button in refused)
+    assert not any("Rename" in button.toolTip() for button in refused)
+
+
+def test_duplicate_refused_and_cancelled_lists_what_others_made(page, dialogs, library):
+    def taken_meanwhile(dialog):
+        dialog.fields["name"].setText("client")
+        write(library, document("client", step("usd")))
+
+    dialogs.answers = [{"_before": taken_meanwhile}]
+    assert page.duplicate("model") is False
+    assert "already exists" in dialogs.seen[-1].problem.text()
+    assert [row["name"] for row in page.rows()] == ["client", "model"]
+
+
+def test_duplicate_of_a_file_that_is_gone_refreshes_the_list(page, dialogs, library):
+    library.remove("model")
+    assert page.duplicate("model") is False
+    assert "model cannot be copied" in page.problem.text() and page.rows() == []
 
 
 def test_deleting_the_default_keeps_the_places_that_name_it(page, opened, library, dialogs):
@@ -452,6 +593,26 @@ def test_the_page_reads_nothing_until_it_is_shown(qtbot, opened, library, monkey
     dialog.select_page("project/workflows")
     assert "workflows.list" in calls
     assert not {"workflows.preview", "plugins.catalog"} & set(calls)
+
+
+def test_searching_the_settings_reads_no_workflows(qtbot, opened, library, monkeypatch):
+    write(library, document("model", step("usd")))
+    calls = []
+    transport = opened.api._transport
+
+    def counting(method, params):
+        calls.append(method)
+        return transport(method, params)
+
+    monkeypatch.setattr(opened.api, "_transport", counting)
+    dialog = SettingsDialog(opened.api, opened.settings, parent=opened)
+    qtbot.addWidget(dialog)
+    for text in ("codec", "model", "no such setting", ""):
+        dialog.search.setText(text)
+        dialog.search_settings(text)
+    assert not [c for c in calls if c.startswith("workflows.")]
+    dialog.select_page("project/workflows")  # shown, it still fills itself
+    assert dialog.pages["project/workflows"].rows()
 
 
 def test_opening_the_settings_does_not_load_the_editor(qtbot, opened, library, monkeypatch):

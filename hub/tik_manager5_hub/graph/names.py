@@ -7,12 +7,12 @@ from collections.abc import Collection
 from tik_manager5.engine.naming import RESERVED_NAMES
 from tik_manager5.workflows.model import DEFAULT_NAME, valid_name
 
-__all__ = ["NAME_RULE", "name_problem"]
+__all__ = ["NAME_RULE", "workflow_name_problem"]
 
 NAME_RULE = "Lowercase letters, digits, - and _, up to 64 of them."
 
 
-def name_problem(name: str, taken: Collection[str] = ()) -> str:
+def workflow_name_problem(name: str, taken: Collection[str] = ()) -> str:
     """Why a new workflow cannot be called ``name``; "" when it can. The engine's own
     names (``workflows.from_category``) avoid the same ones."""
     if not name:
