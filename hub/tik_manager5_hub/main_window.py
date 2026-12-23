@@ -657,7 +657,8 @@ class MainWindow(
 
     def open_project(self, root: str, focus: str | None = None) -> bool:
         """Start opening ``root``; it shows where it was left once read. False (and
-        ``last_problem``) when it is plainly not a reachable project; a failure while
+        ``last_problem``) when it is plainly not a reachable project, and when the open one
+        stays open (``close_project``); a failure while
         reading shows on the start page. The project stays in the recent list either way,
         since a share that is slow to connect after login is not a deleted project."""
         self.remember_selection()
@@ -688,9 +689,10 @@ class MainWindow(
             return True
         # Opening reads the project's new events (all of them the first time on this
         # machine), so it runs off the UI thread; the opening page says what is happening.
+        if self.api.is_open and not self.close_project():
+            self.last_problem = "The open review has something that is not saved."
+            return False
         self.stop_live_updates()
-        if self.api.is_open:
-            self.close_project()
         self.ingestors, self._ingestors_for = None, None
         self._open_token += 1
         token = self._open_token
@@ -893,8 +895,12 @@ class MainWindow(
         self.tree_panel.select(node["id"], emit=False)
         self.on_node_selected(node, select_work=saved.get("work_id"))
 
-    def close_project(self) -> None:
-        self.close_review()
+    def close_project(self, *, gone: bool = False) -> bool:
+        """Close the open project; False when it stays open for a review with something not
+        saved. ``gone``: the DCC it is open through has closed, so it closes all the same;
+        that review stays, for the project opened again."""
+        if not self.close_review() and not gone:
+            return False
         self.remember_selection()
         self.stop_live_updates()
         self._tracker_token += 1
@@ -906,6 +912,7 @@ class MainWindow(
         self.nodes, self.works = [], []
         self._update_project_ui()
         self.set_status("Closed the project")
+        return True
 
     def _update_project_ui(self) -> None:
         is_open = self.api.is_open
@@ -1776,6 +1783,9 @@ class MainWindow(
         return dialog
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt's name
+        if not self.close_review():
+            event.ignore()
+            return
         self.remember_selection()
         self.save_window_layout()
         self.stop_live_updates()

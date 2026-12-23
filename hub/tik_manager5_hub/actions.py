@@ -1889,10 +1889,10 @@ class ReviewActions:
     def _review_closed(self: MainWindow) -> None:
         self.review_window = None
 
-    def close_review(self: MainWindow) -> None:
-        """Close the review window: what it shows is the project that is being closed."""
-        if self.review_window is not None:
-            self.review_window.close()
+    def close_review(self: MainWindow) -> bool:
+        """Close the review window: what it shows is the project that is being closed. False
+        when the reviewer keeps it open for what is not saved there."""
+        return self.review_window is None or self.review_window.close()
 
     def review_written(self: MainWindow, version_id: str, decided: bool = False) -> None:
         """The review window wrote to a version's review (a note, a tick, a decision): the

@@ -14,7 +14,7 @@ import uuid
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QEvent, QObject, QPoint, Qt
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QCheckBox, QLabel, QLineEdit
@@ -24,6 +24,8 @@ from tik_manager5.engine import Engine, Principal
 from tik_manager5.engine.tasks import task_status
 from tik_manager5_hub.views import review_window as review_window_module
 from tik_manager5_hub.views.details_parts import FoldSection
+from tik_manager5_hub.views.dialogs import FormDialog
+from tik_manager5_hub.views.review_window import UNSAVED
 
 #: The fake movie: 60 frames shown as scene frames 1001 to 1060, at 24 a second.
 FRAMES = 60
@@ -430,10 +432,26 @@ def test_an_approval_that_could_not_promote_says_so(opened, sent, monkeypatch):
     window.approve_button.click()
     opened.settle()
     assert window.status_text.text() == (
-        "Not promoted: you may not promote here, or the version is not at the studio yet. "
-        "Nothing left to review."
+        f"{_version_name(window, sent['anim'])}: Not promoted: you may not promote here, or the "
+        "version is not at the studio yet. Nothing left to review."
     )
     assert window.status_text.property("role") == "muted"
+
+
+def test_not_promoted_names_the_version_it_is_about(opened, sent, monkeypatch):
+    """The next version shows by then."""
+    window = _open(opened, [sent["anim"], sent["model"]])
+    name, real = _version_name(window, sent["anim"]), opened.api.call
+
+    def not_promoting(method, **params):
+        answer = real(method, **params)
+        return {**answer, "promotion": "not_promoted"} if method == "reviews.decide" else answer
+
+    monkeypatch.setattr(opened.api, "call", not_promoting)
+    window.approve_button.click()
+    opened.settle()
+    assert window.version_id == sent["model"]
+    assert window.status_text.text().startswith(f"{name}: Not promoted: ")
 
 
 def test_task_done_tick_marks_the_task_done(opened, jane, sent, project):
@@ -659,6 +677,156 @@ def test_review_modules_load_only_with_the_window():
     assert done.stdout.strip() == "[]"
 
 
+# -- a note that is not saved yet --------------------------------------------------------
+@pytest.fixture
+def asked(monkeypatch):
+    """The questions asked, each answered with the button named in ``asked.answer``."""
+
+    class Asked(list):
+        answer = "cancel_button"
+
+    questions = Asked()
+
+    def answered(dialog):
+        said = [w.text() for w in dialog.findChildren(QLabel) if w.text()]
+        buttons = (dialog.cancel_button.text(), dialog.ok_button.text())
+        questions.append((said, buttons))
+        getattr(dialog, questions.answer).click()
+        return dialog.result()
+
+    monkeypatch.setattr(FormDialog, "exec", answered)
+    return questions
+
+
+def test_a_retake_takes_the_note_being_written_with_it(opened, jane, sent, qtbot):
+    window = _open(opened, [sent["anim"], sent["model"]])
+    for _ in range(3):
+        QTest.keyClick(window, Qt.Key.Key_Right)
+    drawn = _draw(window, qtbot)
+    window.note_box.setPlainText("Hand pops")
+    window.retake_button.click()
+    assert not window.retake_button.isEnabled()
+    opened.settle()
+    (review,) = _reviews(jane, sent["anim"])
+    (note,) = review["notes"]
+    assert (note["text"], note["media_frame"], note["strokes"]) == ("Hand pops", 3, [drawn])
+    assert review["state"] == "retake"  # with no line: the note says what to change
+    assert window.version_id == sent["model"] and window.note_box.toPlainText() == ""
+    window.previous()
+    opened.settle()
+    assert window.note_box.toPlainText() == "" and window.canvas.strokes() == []
+
+
+def test_a_drawing_alone_goes_with_the_decision_too(opened, jane, sent, qtbot):
+    window = _open(opened, [sent["anim"]])
+    drawn = _draw(window, qtbot)
+    window.approve_button.click()
+    opened.settle()
+    (review,) = _reviews(jane, sent["anim"])
+    assert review["state"] == "approved" and review["notes"][0]["strokes"] == [drawn]
+
+
+def test_nothing_is_decided_when_the_note_cannot_be_saved(opened, jane, sent, hold):
+    window = _open(opened, [sent["anim"], sent["model"]])
+    hold("reviews.note", OSError("the share is gone")).release()
+    window.note_box.setPlainText("Hand pops")
+    window.retake_button.click()
+    opened.settle()
+    assert window.version_id == sent["anim"] and window.note_box.toPlainText() == "Hand pops"
+    assert window.status_text.text() == "Could not save the note: the share is gone"
+    assert window.retake_button.isEnabled()
+    assert _reviews(jane, sent["anim"])[0]["state"] == "in_review"
+
+
+def test_a_decision_waits_for_the_note_on_its_way(opened, jane, sent, hold, qtbot):
+    window = _open(opened, [sent["anim"], sent["model"]])
+    gate = hold("reviews.note")
+    window.note_box.setPlainText("Hand pops")
+    _save(window)
+    qtbot.waitUntil(gate.started.is_set)
+    window.retake_button.click()  # refused if it overtook the note: there is no reason yet
+    window.close()  # and it lands with the window closed
+    gate.release()
+    opened.settle()
+    (review,) = _reviews(jane, sent["anim"])
+    assert review["state"] == "retake" and [n["text"] for n in review["notes"]] == ["Hand pops"]
+
+
+@pytest.mark.parametrize("what", ["text", "drawing", "drawing elsewhere", "line"])
+def test_closing_asks_about_what_is_not_saved(opened, sent, qtbot, asked, what):
+    window = _open(opened, [sent["anim"], sent["model"]])
+    if what == "text":
+        window.note_box.setPlainText("Hand pops")
+    elif what == "line":
+        window.line.setText("Lovely")
+    else:
+        _draw(window, qtbot)
+    if what == "drawing elsewhere":
+        window.next()
+        opened.settle()
+    assert window.close() is False and opened.review_window is window and window.isVisible()
+    ((said, buttons),) = asked
+    assert buttons == ("Keep reviewing", "Close") and UNSAVED in said
+    opened.close_project()  # the same question, and the project stays with the window
+    assert len(asked) == 2 and opened.api.is_open and opened.review_window is window
+    assert opened.open_project(opened.api.project_root) is False
+    assert opened.close() is False and opened.isVisible()
+    asked.answer = "ok_button"
+    assert window.close() is True and opened.review_window is None
+    assert len(asked) == 5
+
+
+def test_closing_with_nothing_unsaved_asks_nothing(opened, sent, asked):
+    window = _open(opened, [sent["anim"]])
+    window.note_box.setPlainText("Hand pops")
+    window.add_note_button.click()
+    assert window.close() is True  # it is on its way
+    opened.settle()
+    assert asked == []
+
+
+def test_add_note_is_a_button_beside_the_box(opened, jane, sent):
+    window = _open(opened, [sent["anim"]])
+    button = window.add_note_button
+    assert button.text() == "Add note" and button.isVisible() and button.isEnabled()
+    assert "Ctrl+Enter" in button.toolTip() and button.property("role") == "small"
+    window.note_box.setPlainText("Hand pops")
+    button.click()
+    opened.settle()
+    assert [n["text"] for n in _reviews(jane, sent["anim"])[0]["notes"]] == ["Hand pops"]
+    assert window.note_box.toPlainText() == ""
+
+
+def test_a_saved_note_takes_say_what_to_change_away(opened, sent):
+    window = _open(opened, [sent["anim"]])
+    window.retake_button.click()
+    opened.settle()
+    assert window.problem_label.text() == "Say what to change."
+    window.note_box.setPlainText("Hand pops")
+    _save(window)
+    opened.settle()
+    assert window.problem_label.isHidden()
+
+
+def test_the_note_boxs_hint_is_painted_for_the_frame_shown(opened, sent, qtbot):
+    """Qt keeps the old hint on the screen when only the placeholder's text changes."""
+    window = _open(opened, [sent["anim"]])
+
+    class Painted(QObject):
+        hints: list[str] = []
+
+        def eventFilter(self, _watched, event):  # noqa: N802 - Qt's name
+            if event.type() == QEvent.Type.Paint:
+                self.hints.append(window.note_box.placeholderText())
+            return False
+
+    painted = Painted()
+    window.note_box.viewport().installEventFilter(painted)
+    QTest.keyClick(window, Qt.Key.Key_Right)
+    hint = "Add a note at frame 1002 (Ctrl+Enter saves)"
+    qtbot.waitUntil(lambda: painted.hints[-1:] == [hint], timeout=3000)
+
+
 # -- while something else is on its way --------------------------------------------------
 class Held:
     """Calls of one kind that wait on their worker thread until ``release``."""
@@ -816,7 +984,8 @@ def test_what_is_typed_stays_with_its_version(opened, jane, sent):
     assert window.note_box.toPlainText() == "Push the arc out"
     QTest.keyClick(window, Qt.Key.Key_N)
     opened.settle()
-    assert window.note_box.toPlainText() == "Collar clips" and window.line.text() == ""
+    assert window.note_box.toPlainText() == "" and window.line.text() == ""  # it went along
+    assert [n["text"] for n in _reviews(jane, sent["model"])[0]["notes"]] == ["Collar clips"]
 
 
 def test_a_note_saved_after_moving_on_leaves_no_text_behind(opened, jane, sent, hold, qtbot):

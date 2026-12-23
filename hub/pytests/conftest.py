@@ -138,7 +138,12 @@ def window(qtbot, settings):
     api = local_api(read_max_age=0.0)  # other "machines" write in tests and are seen at once
     api.hello()
     win = MainWindow(api, settings, live_updates=False)
-    qtbot.addWidget(win)
+
+    def forget_review(win):  # nobody is there to answer about a note not saved
+        if win.review_window is not None:
+            win.review_window.leaving = True
+
+    qtbot.addWidget(win, before_close_func=forget_review)
     win.resize(1440, 880)
     win.show()
     yield win

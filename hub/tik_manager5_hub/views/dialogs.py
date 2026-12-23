@@ -450,11 +450,13 @@ def confirm(
     detail: str = "",
     *,
     action: str = "OK",
+    cancel: str = "Cancel",
     danger: bool = False,
     apply: Callable[[FormDialog], Any] | None = None,
 ) -> bool:
     """Ask a yes/no question; with ``apply`` the action runs inside the dialog."""
     dialog = FormDialog(parent, title, question, action=action, danger=danger)
+    dialog.cancel_button.setText(cancel)
     if detail:
         card = QFrame()
         set_role(card, "card")

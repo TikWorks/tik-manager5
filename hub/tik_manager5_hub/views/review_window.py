@@ -16,7 +16,9 @@ keeps the few frames around the playhead in memory. Without the file, or without
 the window says so and everything else works.
 
 What is drawn or typed is never moved to another frame: a press on the picture and the
-first key in the note box stop playing, and the picture is not changed under a stroke.
+first key in the note box stop playing, and the picture is not changed under a stroke. Nor is
+it lost: a decision saves the note being written first, and closing asks about what is not
+saved.
 
 Nothing here reads a file or asks the engine on the UI thread, a movie's frame out of the
 cache apart, which is a single picture. ``actions.open_review`` imports this, and only when
@@ -29,6 +31,7 @@ import contextlib
 import os
 import tempfile
 from bisect import bisect_left
+from collections.abc import Callable
 from itertools import islice
 from pathlib import Path
 from typing import Any
@@ -66,6 +69,7 @@ from tik_manager5_hub.api import HubError
 from tik_manager5_hub.review_frames import WINDOW, FrameStore, default_root
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.details_parts import FoldSection
+from tik_manager5_hub.views.dialogs import confirm
 from tik_manager5_hub.views.display import resized
 from tik_manager5_hub.views.draw_canvas import DrawCanvas
 from tik_manager5_hub.views.review_block import (
@@ -86,6 +90,7 @@ NO_FFMPEG = "ffmpeg was not found"
 NO_PICTURE = "Nothing was sent to look at."
 UNREADABLE = "This frame cannot be read."
 NOTHING_LEFT = "Nothing left to review."
+UNSAVED = "What you wrote or drew is not saved."
 NOT_IN_REVIEW = "This version is not in review."
 OWN_VERSION = "You cannot approve your own version."
 NOT_PROMOTED = "Not promoted: you may not promote here, or the version is not at the studio yet."
@@ -541,8 +546,15 @@ class ReviewWindow(QWidget):
         self._drawn_on: tuple | None = None
         #: ``(decision line, note)`` typed and not saved yet, by version.
         self._typed: dict[str, tuple[str, str]] = {}
-        self._saving = False
-        self._deciding = False
+        #: The note being saved, as ``(version id, its text, its strokes' ids)``, and the
+        #: decision that waits for it: what to do once it is saved, or refused.
+        self._saving: tuple[str, str, set[str]] | None = None
+        self._after_note: tuple[Callable[[], None], Callable[[], None]] | None = None
+        #: The version a decision is being written on.
+        self._deciding: str | None = None
+        #: Closing asks nothing: it was asked, or nobody is there to answer.
+        self.leaving = False
+        self._asking = False
         #: The window was closed: what comes back later is said in the main window.
         self._gone = False
         #: A movie's frames were pulled into the cache: it is trimmed when the window closes.
@@ -761,9 +773,17 @@ class ReviewWindow(QWidget):
         self.note_box.setObjectName("review_note_box")
         self.note_box.setFixedHeight(72)
         self.note_box.setTabChangesFocus(True)
-        self.note_box.save.connect(self.save_note)
+        self.note_box.save.connect(lambda: self.save_note())
         self.note_box.textChanged.connect(self._stay_here)
-        layout.addWidget(self.note_box)
+        writing = QHBoxLayout()
+        writing.setSpacing(6)
+        writing.addWidget(self.note_box, 1)
+        self.add_note_button = _small_button(
+            "Add note", "Save what is typed and drawn as a note (Ctrl+Enter)", "review_add_note"
+        )
+        self.add_note_button.clicked.connect(lambda: self.save_note())
+        writing.addWidget(self.add_note_button, 0, Qt.AlignmentFlag.AlignBottom)
+        layout.addLayout(writing)
 
         self.line = QLineEdit()
         self.line.setObjectName("review_line")
@@ -985,6 +1005,7 @@ class ReviewWindow(QWidget):
             else:
                 why = OWN_VERSION
         self.note_box.setEnabled(writes)
+        self.add_note_button.setEnabled(writes)
         self.note_box.setToolTip("" if writes or result is None else self._refusal)
         for button in (self.retake_button, self.approve_button):
             button.setEnabled(decides)
@@ -996,7 +1017,10 @@ class ReviewWindow(QWidget):
     def _name_note_box(self) -> None:
         label = self._label(self._shown)
         at = f" at frame {label}" if label is not None else ""
-        self.note_box.setPlaceholderText(f"Add a note{at} (Ctrl+Enter saves)")
+        hint = f"Add a note{at} (Ctrl+Enter saves)"
+        if hint != self.note_box.placeholderText():
+            self.note_box.setPlaceholderText(hint)
+            self.note_box.viewport().update()  # Qt leaves the old one on the screen
 
     # -- the notes -----------------------------------------------------------------------
 
@@ -1553,14 +1577,21 @@ class ReviewWindow(QWidget):
         if drawn_on == self._drawn_on:
             self.canvas.remove_strokes(ids)
 
+    def _has_note(self) -> bool:
+        """Something is typed or drawn on the frame shown that this person may save."""
+        if self._review is None or not self.note_box.isEnabled():
+            return False
+        return bool(self.note_box.toPlainText().strip() or self.canvas.strokes())
+
     def save_note(self) -> None:
         """Save what is typed and drawn as a note on the frame shown. What was typed stays
         when it cannot be saved."""
+        self.canvas.keep_text()
+        if self._saving is not None or not self._has_note():
+            return
         review = self._review
         text = self.note_box.toPlainText().strip()
         strokes = self.canvas.strokes()
-        if review is None or self._saving or not (text or strokes):
-            return
         params: dict[str, Any] = {"review_id": review["id"], "text": text}
         if self._entries():
             params["media"] = self._media
@@ -1571,7 +1602,7 @@ class ReviewWindow(QWidget):
         image = self.canvas.burned() if strokes else None
         api, version_id, drawn_on = self.main.api, self.version_id, self._drawn_on
         name = queue_text(self._rows[version_id])
-        self._saving = True
+        self._saving = (version_id, text, {stroke["id"] for stroke in strokes})
 
         def write():
             path = None
@@ -1589,10 +1620,15 @@ class ReviewWindow(QWidget):
                         os.unlink(path)
 
         def done(note):
-            self._saving = False
+            self._saving = None
             self.main.review_written(version_id)  # first: this window may be closed
-            if self._gone:
-                return
+            if not self._gone:
+                saved(note)
+            waiting, self._after_note = self._after_note, None
+            if waiting is not None:
+                waiting[0]()
+
+        def saved(note):
             self._forget_strokes(drawn_on, {stroke["id"] for stroke in strokes})
             if version_id != self.version_id:
                 line, typed = self._typed.get(version_id, ("", ""))
@@ -1601,14 +1637,18 @@ class ReviewWindow(QWidget):
                 return
             if self.note_box.toPlainText().strip() == text:
                 self._set_note_text("")
+            self.problem_label.hide()  # "Say what to change.": it is said
             if drawn_on == self._drawn_on:
                 self._note_id = note["id"]  # its drawing stays on the picture
             self.set_status("")
             self._load()
 
         def failed(exc):
-            self._saving = False
+            self._saving = None
             self._write_failed(exc, "Could not save the note", version_id, name)
+            waiting, self._after_note = self._after_note, None
+            if waiting is not None:
+                waiting[1]()
 
         self.main.background.run(write, done, failed)
 
@@ -1638,9 +1678,11 @@ class ReviewWindow(QWidget):
 
     def decide(self, state: str) -> None:
         """Approve the version shown or ask for a retake, then move to the next row that
-        waits. A refusal is said under the line and the window stays where it is."""
+        waits. A note being written is saved first, and nothing is decided when it cannot
+        be. A refusal is said under the line and the window stays where it is."""
         if self._deciding or self.version_id is None:
             return
+        self.canvas.keep_text()
         api, version_id = self.main.api, self.version_id
         name = queue_text(self._rows[version_id])
         params = {
@@ -1651,17 +1693,16 @@ class ReviewWindow(QWidget):
             and not self.task_done.isHidden()
             and self.task_done.isChecked(),
         }
-        self._deciding = True
+        self._deciding = version_id
         self.problem_label.hide()
-        self._gate()
 
         def done(result):
-            self._deciding = False
-            said = NOT_PROMOTED if result.get("promotion") == "not_promoted" else ""
+            self._deciding = None
+            said = f"{name}: {NOT_PROMOTED}" if result.get("promotion") == "not_promoted" else ""
             self.main.review_written(version_id, decided=True)
             if self._gone:
                 if said:
-                    self.main.set_status(f"{name}: {said}")
+                    self.main.set_status(said)
                 return
             if version_id in self._rows:  # the queue may be another one by now
                 self._rows[version_id].setdefault("summary", {})["state"] = result["state"]
@@ -1670,7 +1711,7 @@ class ReviewWindow(QWidget):
                 self._typed[version_id] = ("", self._typed.get(version_id, ("", ""))[1])
                 self._gate()
                 if said:
-                    self.set_status(f"{name}: {said}")
+                    self.set_status(said)
                 return
             self.line.clear()
             self.task_done.setChecked(False)
@@ -1683,7 +1724,7 @@ class ReviewWindow(QWidget):
             self.set_status(said)
 
         def failed(exc):
-            self._deciding = False
+            self._deciding = None
             if self._gone:
                 self.main.fail(exc, f"{name} was not decided")
                 return
@@ -1695,7 +1736,26 @@ class ReviewWindow(QWidget):
             self.problem_label.setText(message)
             self.problem_label.show()
 
-        self.main.background.run(lambda: api.call("reviews.decide", **params), done, failed)
+        def write():
+            if not self._gone and version_id == self.version_id and self._has_note():
+                note_first()  # typed while another one was being saved
+                return
+            self.main.background.run(lambda: api.call("reviews.decide", **params), done, failed)
+
+        def not_saved():
+            self._deciding = None
+            if not self._gone:
+                self._gate()
+
+        def note_first():
+            self._after_note = (write, not_saved)
+            self.save_note()
+
+        if self._saving is not None or self._has_note():
+            note_first()
+        else:
+            write()
+        self._gate()  # last: the note is saved from fields it closes
 
     def _next_waiting(self) -> str | None:
         """The next row still in review, looking down from the one shown and then from
@@ -1747,7 +1807,41 @@ class ReviewWindow(QWidget):
         self.setFocus()  # a click beside the fields hands the keys back
         super().mousePressEvent(event)
 
+    def _unsaved(self) -> bool:
+        """Something typed or drawn, on any version, is neither saved nor being saved."""
+        typed, drawn = dict(self._typed), dict(self._drafts)
+        if self.version_id is not None:
+            typed[self.version_id] = (self.line.text(), self.note_box.toPlainText())
+        if self._drawn_on is not None:
+            drawn[self._drawn_on] = self.canvas.strokes()
+        on_its_way, text, ids = self._saving or ("", "", set())
+        for version_id, (line, note) in typed.items():
+            if line.strip() and version_id != self._deciding:
+                return True
+            if note.strip() and (version_id, note.strip()) != (on_its_way, text):
+                return True
+        return any(stroke["id"] not in ids for strokes in drawn.values() for stroke in strokes)
+
+    def may_close(self) -> bool:
+        """Whether the window may close: asks when that loses something typed or drawn."""
+        if self._asking:  # asked again while the question is open
+            return False
+        self.canvas.keep_text()
+        if self.leaving or not self._unsaved():
+            return True
+        self._asking = True
+        try:
+            self.leaving = confirm(
+                self, "Close Review", UNSAVED, action="Close", cancel="Keep reviewing"
+            )
+        finally:
+            self._asking = False
+        return self.leaving
+
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt's name
+        if not self.may_close():
+            event.ignore()
+            return
         self._stop()
         self._gone = True
         self._token += 1
