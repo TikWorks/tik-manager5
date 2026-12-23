@@ -9,33 +9,63 @@ the latest change wins as for any annotation, and a version with none was never 
 The version's author sends and withdraws it with ``write_work_versions`` (``review_own``);
 anyone else needs ``review``. It is refused where the project is read-only (the studio
 lock), never for a task a production tracker owns: only its status is then left alone.
+
+A ``review_note`` record under the review says what to change: text, a drawing or both, on
+one frame of one of the review's ``media``, a range of frames, or the whole version. It is
+never edited. A note is open until its ``resolved`` annotation names what answered it, and
+a reply, one level deep, is never a thing to do. Notes need ``review``; the version's
+author replies to them and ticks them with ``write_work_versions``.
 """
 
 from __future__ import annotations
 
 import json
 import math
+import os
+import re
 from collections.abc import Iterable, Mapping
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from tik_manager5 import media as media_files
 from tik_manager5.core.annotations import REVIEW_STATES
 from tik_manager5.core.errors import PermissionDenied
+from tik_manager5.core.ids import new_id
 from tik_manager5.core.records import Record
 from tik_manager5.engine import tasks
 from tik_manager5.engine.errors import WrongKind
-from tik_manager5.engine.previews import VERSION_KINDS, previews_of
-from tik_manager5.engine.publishing import MANIFEST_NAME, hash_file
+from tik_manager5.engine.previews import VERSION_KINDS, preview_root, previews_of
+from tik_manager5.engine.publishing import MANIFEST_NAME, copy_and_hash_file, hash_file
 from tik_manager5.engine.sequences import find_sequences
 from tik_manager5.engine.thumbnails import current_thumbnail
 
 if TYPE_CHECKING:
     from tik_manager5.engine import Engine
 
-__all__ = ["REVIEW", "STATES", "media_for", "review_state", "send", "withdraw"]
+__all__ = [
+    "REVIEW",
+    "STATES",
+    "TOOLS",
+    "add_note",
+    "delete_note",
+    "frame_label",
+    "media_for",
+    "resolve",
+    "review_state",
+    "reviews_folder",
+    "send",
+    "withdraw",
+]
 
 REVIEW = "review"
+RESOLVED = "resolved"
+#: What a stroke of a drawing is made with.
+TOOLS = ("pen", "arrow", "box", "circle", "text")
+MAX_TEXT = 4000
+MAX_STROKES = 200
+MAX_POINTS = 2000
+#: A stroke's width is a fraction of the picture's height.
+MAX_WIDTH = 0.2
 STATES = REVIEW_STATES
 #: Images a reviewer can be shown; anything else a preview wrote (sound, data) is not sent.
 STILL_EXTENSIONS = (
@@ -83,8 +113,8 @@ def send(
 
     ``preview`` is the id of the ``preview`` annotation to send (the newest by default),
     ``reviewers`` the people asked (none: everyone who may review) and ``answered`` the
-    ids of earlier notes this version answers. The task moves to Review when the sender
-    may move it there."""
+    ids of earlier notes this version answers, which are ticked. The task moves to Review
+    when the sender may move it there."""
     engine.refresh()
     version = _version(engine, version_id)
     action = _action(engine, version)
@@ -98,6 +128,8 @@ def send(
         for person in people:
             if person not in known:
                 raise WrongKind(f"{person} is not a person of this project")
+    answered = list(dict.fromkeys(str(n) for n in answered if n))
+    _check_resolve(engine, answered, {"by": version_id})  # before anything is written
     media_from, preview_id, media = media_for(engine, version, preview)
     note = str(note or "").strip()
     body = {
@@ -106,10 +138,11 @@ def send(
         "preview": preview_id,
         "media": media,
         "reviewers": people,
-        "open_notes": list(dict.fromkeys(str(n) for n in answered if n)),
+        "open_notes": answered,
     }
     review = engine.ctx.write(Record.new("review", version_id, engine.principal.id, body))
     _set_state(engine, version_id, action, "in_review", review.id, note)
+    resolve(engine, answered, by=version_id)
     _task_to_review(engine, version_id)
     return review
 
@@ -147,6 +180,215 @@ def _task_to_review(engine: Engine, version_id: str) -> None:
                 except PermissionDenied:
                     pass
             return
+
+
+# Notes ------------------------------------------------------------------------------------
+def add_note(
+    engine: Engine,
+    review_id: str,
+    text: str = "",
+    *,
+    media: int | None = None,
+    media_frame: int | None = None,
+    media_frame_to: int | None = None,
+    strokes: list[dict] | None = None,
+    image: str | os.PathLike[str] | None = None,
+    reply_to: str | None = None,
+) -> Record:
+    """Write a note on a review; returns its ``review_note`` record. It says something in
+    ``text``, ``strokes`` or both.
+
+    ``media`` is the entry of the review's ``media`` it is about (none: the whole version)
+    and ``media_frame`` the frame inside it, counted from 0, up to ``media_frame_to`` for a
+    range. ``strokes`` is the drawing, each ``{id, tool, colour, width, points}`` with
+    points from 0 to 1 across the picture, and ``image`` a PNG of the frame with the
+    drawing burnt in, which is copied. ``reply_to`` is the note this one answers."""
+    engine.refresh()
+    review = engine.ctx.get(review_id, "review")
+    version = _version(engine, review.parent_id or "")
+    engine.authorize(_note_action(engine, version, reply_to), version.id)
+    if reply_to is not None:
+        answers = engine.ctx.get(reply_to, "review_note")
+        if answers.parent_id != review_id:
+            raise WrongKind(f"{reply_to} is a note of another review")
+        if answers.body.get("reply_to"):
+            raise WrongKind(f"{reply_to} is a reply: reply to the note it answers")
+    text = str(text or "").strip()
+    if not text and not strokes:
+        raise ValueError("a note needs text or a drawing")
+    if len(text) > MAX_TEXT:
+        raise ValueError(f"a note is at most {MAX_TEXT:,} characters, not {len(text):,}")
+    frame = _check_frames(review.body.get("media") or [], media, media_frame, media_frame_to)
+    if strokes:
+        _check_strokes(strokes)
+
+    note_id = new_id()
+    body = {
+        "text": text,
+        "media": media,
+        "media_frame": media_frame,
+        "media_frame_to": media_frame_to,
+        "frame": frame,
+        "strokes": strokes or None,
+        "image": None if image is None else _copy_image(engine, version.id, note_id, image),
+        "reply_to": reply_to,
+    }
+    return engine.ctx.write(
+        Record.new("review_note", review_id, engine.principal.id, body, id=note_id)
+    )
+
+
+def _note_action(engine: Engine, version: Record, reply_to: str | None) -> str:
+    """``review_note_own`` for the version's author replying without ``review``,
+    ``create_review_note`` (review) else."""
+    if reply_to is not None and _action(engine, version) == "review_own":
+        if not engine.projects._reviews(engine.principal, version.id):
+            return "review_note_own"
+    return "create_review_note"
+
+
+def frame_label(entry: Mapping[str, Any], media_frame: int) -> int | None:
+    """The scene frame number shown for frame ``media_frame`` (from 0) of a review's
+    ``media`` entry; None for a still. A movie with another number of frames than its
+    range (made on twos) is spread evenly over it."""
+    frames = entry.get("frames")
+    if frames is None:
+        return None
+    first, last = entry["first_frame"], entry.get("last_frame")
+    if last is None or frames < 2 or frames == last - first + 1:
+        return first + media_frame
+    return round(first + media_frame * (last - first) / (frames - 1))
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _check_frames(
+    entries: list[dict[str, Any]], media: Any, media_frame: Any, media_frame_to: Any
+) -> int | None:
+    """Refuse a place that is not in what was sent; returns the note's scene frame."""
+    if media is None:
+        if media_frame is not None or media_frame_to is not None:
+            raise ValueError("a note on a frame names its media entry")
+        return None
+    if not _is_int(media) or not 0 <= media < len(entries):
+        raise ValueError(f"media must be one of the review's {len(entries)} entries, from 0")
+    if media_frame is None:
+        if media_frame_to is not None:
+            raise ValueError("a range of frames starts at media_frame")
+        return None
+    frames = entries[media].get("frames")
+    if frames is None:
+        raise ValueError(f"media {media} is a still: a note on it has no frame")
+    if not _is_int(media_frame) or not 0 <= media_frame < frames:
+        raise ValueError(f"media_frame must be from 0 to {frames - 1}, not {media_frame}")
+    if media_frame_to is not None:
+        if not _is_int(media_frame_to) or not media_frame <= media_frame_to < frames:
+            raise ValueError(
+                f"media_frame_to must be from {media_frame} to {frames - 1}, not {media_frame_to}"
+            )
+    return frame_label(entries[media], media_frame)
+
+
+def _check_strokes(strokes: list[dict]) -> None:
+    if not isinstance(strokes, (list, tuple)):
+        raise ValueError("strokes must be a list")
+    if len(strokes) > MAX_STROKES:
+        raise ValueError(f"a drawing is at most {MAX_STROKES} strokes, not {len(strokes)}")
+    for number, stroke in enumerate(strokes, 1):
+        problem = _stroke_problem(stroke)
+        if problem:
+            raise ValueError(f"stroke {number}: {problem}")
+
+
+def _stroke_problem(stroke: Any) -> str | None:
+    if not isinstance(stroke, dict):
+        return "it must be {id, tool, colour, width, points}"
+    if not isinstance(stroke.get("id"), str) or not stroke["id"]:
+        return "it needs an id"
+    tool = stroke.get("tool")
+    if tool not in TOOLS:
+        return f"tool must be one of {', '.join(TOOLS)}, not {tool!r}"
+    colour = stroke.get("colour")
+    if not isinstance(colour, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", colour):
+        return f"colour must be #rrggbb, not {colour!r}"
+    width = stroke.get("width")
+    if not _is_number(width) or not 0 < width <= MAX_WIDTH:
+        return f"width must be above 0 and at most {MAX_WIDTH}, not {width!r}"
+    points = stroke.get("points")
+    if not isinstance(points, (list, tuple)) or not points:
+        return "it needs points"
+    if len(points) > MAX_POINTS:
+        return f"it is at most {MAX_POINTS:,} points, not {len(points):,}"
+    for point in points:
+        if (
+            not isinstance(point, (list, tuple))
+            or len(point) != 2
+            or not all(_is_number(p) and 0 <= p <= 1 for p in point)
+        ):
+            return f"a point must be [x, y], each from 0 to 1, not {point!r}"
+    if tool == "text" and not (isinstance(stroke.get("text"), str) and stroke["text"].strip()):
+        return "a text stroke needs text"
+    return None
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def reviews_folder(engine: Engine, version_id: str) -> Path:
+    """The folder of the pictures of a version's notes, beside its preview run folders;
+    made here when it is not there yet."""
+    folder = preview_root(engine, engine.ctx.get(version_id)) / "reviews"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def _copy_image(
+    engine: Engine, version_id: str, note_id: str, image: str | os.PathLike[str]
+) -> dict[str, Any]:
+    source = Path(image)
+    if source.suffix.lower() != ".png" or not source.is_file():
+        raise ValueError(f"a note's picture must be a PNG file: {source}")
+    target = reviews_folder(engine, version_id) / f"{note_id}.png"
+    sha, size = copy_and_hash_file(source, target)
+    return {"path": engine.ctx.rel_path(target), "sha256": sha, "size": size}
+
+
+def resolve(
+    engine: Engine, note_ids: Iterable[str], by: str | None = None, *, reopen: bool = False
+) -> list[Record]:
+    """Tick notes as answered, by the version ``by`` or by hand (None), or ``reopen`` them;
+    all of them or, when one is refused, none. Returns the annotations written: a note
+    already answered (or already open, for ``reopen``) is left as it is."""
+    engine.refresh()
+    note_ids = list(dict.fromkeys(note_ids))
+    value = False if reopen else {"by": by}
+    _check_resolve(engine, note_ids, value)
+    return [
+        engine.projects.annotate(engine.principal, note_id, RESOLVED, value)
+        for note_id in note_ids
+        if bool(engine.index.value(note_id, RESOLVED)) is reopen
+    ]
+
+
+def _check_resolve(engine: Engine, note_ids: Iterable[str], value: Any) -> None:
+    """Refuse a reply, or a note the principal may not tick."""
+    for note_id in note_ids:
+        note = engine.ctx.get(note_id, "review_note")
+        if note.body.get("reply_to"):
+            raise WrongKind(f"{note_id} is a reply: only the note it answers is ticked")
+        action = engine.projects._owner_action(engine.principal, note_id, RESOLVED, value)
+        engine.authorize(action or f"annotate.{RESOLVED}", note_id)
+
+
+def delete_note(engine: Engine, note_id: str) -> Record:
+    """Delete a note (your own, or anyone's with ``create_structure``); returns the
+    annotation."""
+    engine.refresh()
+    engine.ctx.get(note_id, "review_note")
+    return engine.annotate(note_id, "deleted", True)
 
 
 # What is sent -----------------------------------------------------------------------------

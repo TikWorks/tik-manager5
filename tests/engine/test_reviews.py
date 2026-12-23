@@ -3,6 +3,8 @@ the project settings."""
 
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 
 from tests.grant_helper import grant
@@ -14,6 +16,7 @@ from tik_manager5.core.records import Record
 from tik_manager5.engine import GrantPolicy
 from tik_manager5.engine.auth import capability_for
 from tik_manager5.engine.errors import ReadOnlyProject, WrongKind
+from tik_manager5.engine.reviews import frame_label, reviews_folder
 from tik_manager5.engine.tasks import task_status
 
 from .conftest import ADAM
@@ -221,13 +224,17 @@ def _reviews(engine):
 
 
 def test_send_writes_one_review_and_the_state(engine, shot, handler, probed):
+    first = engine.new_work_version(shot["work"].id, handler)
+    n1, n2 = (_note(engine, first, "arda").id for _ in range(2))
+    earlier = {r.id for r in _reviews(engine)}
     v = engine.new_work_version(shot["work"].id, handler)
     preview = _preview(engine, v.id)
-    review = engine.send_to_review(v.id, "blocking pass", answered=["n1", "n2", "n1"])
+    review = engine.send_to_review(v.id, "blocking pass", answered=[n1, n2, n1])
+    assert {r.id for r in _reviews(engine)} == earlier | {review.id}
     assert review.kind == "review" and review.parent_id == v.id
     assert review.body["media_from"] == "preview" and review.body["note"] == "blocking pass"
     assert review.body["preview"] == preview.id
-    assert review.body["reviewers"] == [] and review.body["open_notes"] == ["n1", "n2"]
+    assert review.body["reviewers"] == [] and review.body["open_notes"] == [n1, n2]
     (m,) = review.body["media"]
     assert (m["first_frame"], m["last_frame"], m["frames"], m["fps"]) == (1001, 1010, 10, 24.0)
     recorded = preview.body["value"]["files"][0]
@@ -502,3 +509,323 @@ def test_send_refuses_a_work_or_a_deleted_version(engine, shot, handler):
     with pytest.raises(WrongKind, match="deleted"):
         engine.send_to_review(under.id)
     assert _reviews(engine) == []
+
+
+# Notes, drawings and ticks ----------------------------------------------------------------
+
+
+@pytest.fixture
+def sent(engine, shot, handler, probed):
+    """A work version sent with one 10-frame movie of frames 1001 to 1010: its review."""
+    version = engine.new_work_version(shot["work"].id, handler)
+    _preview(engine, version.id)
+    return engine.send_to_review(version.id)
+
+
+@pytest.fixture
+def his_sent(make_engine, engine, shot, handler, probed):
+    """``(adam, review)``: an artist without ``review`` and the review of his version."""
+    adam = _artist(make_engine, engine, shot["project"])
+    version = adam.new_work_version(shot["work"].id, handler)
+    _preview(adam, version.id)
+    review = adam.send_to_review(version.id)
+    engine.refresh()
+    return adam, review
+
+
+def _stroke(**changes):
+    stroke = {"id": "s1", "tool": "pen", "colour": "#ff0000", "width": 0.01}
+    return {**stroke, "points": [[0, 0.5], [1, 1.0]], **changes}
+
+
+def _notes(engine):
+    return engine.index.records("review_note")
+
+
+def test_frame_label_maps_one_to_one_and_spreads_otherwise():
+    assert frame_label({"first_frame": 1001, "last_frame": 1010, "frames": 10}, 3) == 1004
+    assert frame_label({"first_frame": 1001, "last_frame": 1010, "frames": 5}, 0) == 1001
+    assert frame_label({"first_frame": 1001, "last_frame": 1010, "frames": 5}, 4) == 1010
+    assert frame_label({"first_frame": 1001, "last_frame": 1010, "frames": 5}, 2) == 1006
+    assert frame_label({"first_frame": 1001, "last_frame": 1010, "frames": 1}, 0) == 1001
+    assert frame_label({"first_frame": 1, "last_frame": None, "frames": None}, 0) is None
+
+
+def test_a_note_keeps_its_media_frame_and_label(engine, sent):
+    note = engine.add_review_note(sent.id, "  hand pops ", media=0, media_frame=3, media_frame_to=5)
+    assert note.kind == "review_note" and note.parent_id == sent.id
+    assert note.created_by == "arda"
+    assert note.body == {
+        "text": "hand pops",
+        "media": 0,
+        "media_frame": 3,
+        "media_frame_to": 5,
+        "frame": 1004,
+        "strokes": None,
+        "image": None,
+        "reply_to": None,
+    }
+    assert engine.index.get(note.id).body == note.body
+
+
+def test_a_note_on_the_whole_version_has_no_frame(engine, sent):
+    body = engine.add_review_note(sent.id, "nice").body
+    assert (body["media"], body["media_frame"], body["frame"]) == (None, None, None)
+    with pytest.raises(ValueError, match="media"):
+        engine.add_review_note(sent.id, "x", media_frame=3)
+
+
+def test_a_note_on_a_sequence_has_a_frame(engine, shot, handler):
+    v = engine.new_work_version(shot["work"].id, handler)
+    _preview(engine, v.id, movies=(), images=3, end=1003)
+    review = engine.send_to_review(v.id)
+    assert engine.add_review_note(review.id, "x", media=0, media_frame=2).body["frame"] == 1003
+    with pytest.raises(ValueError, match="frame"):
+        engine.add_review_note(review.id, "x", media=0, media_frame=3)
+
+
+def test_a_note_on_a_still_has_no_frame(engine, shot, handler):
+    v = engine.new_work_version(shot["work"].id, handler)
+    review = engine.send_to_review(v.id)  # the thumbnail
+    note = engine.add_review_note(review.id, "x", media=0, strokes=[_stroke()])
+    assert note.body["media"] == 0 and note.body["frame"] is None
+    with pytest.raises(ValueError, match="still"):
+        engine.add_review_note(review.id, "x", media=0, media_frame=0)
+
+
+def test_a_note_needs_text_or_a_drawing(engine, sent):
+    for text, strokes in (("", None), ("  \n", []), (None, None)):
+        with pytest.raises(ValueError, match="text or a drawing"):
+            engine.add_review_note(sent.id, text, strokes=strokes)
+    assert _notes(engine) == []
+    drawn = [_stroke()]
+    note = engine.add_review_note(sent.id, media=0, media_frame=0, strokes=drawn)
+    assert note.body["text"] == "" and note.body["strokes"] == drawn
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        {"media": 0, "media_frame": 10},
+        {"media": 0, "media_frame": -1},
+        {"media": 0, "media_frame": 1.5},
+        {"media": 0, "media_frame": True},
+        {"media": 0, "media_frame": 3, "media_frame_to": 2},
+        {"media": 0, "media_frame": 3, "media_frame_to": 10},
+        {"media": 0, "media_frame_to": 2},
+        {"media": 1},
+        {"media": -1},
+        {"media": False},
+    ],
+    ids=str,
+)
+def test_a_frame_outside_the_movie_is_refused(engine, sent, where):
+    with pytest.raises(ValueError, match="media|frame"):
+        engine.add_review_note(sent.id, "x", **where)
+    assert _notes(engine) == []
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"points": [[0.5, 1.2]]},
+        {"points": [[-0.1, 0.5]]},
+        {"points": [[float("nan"), 0.5]]},
+        {"points": [[0.5]]},
+        {"points": [["a", 0.5]]},
+        {"points": []},
+        {"points": None},
+        {"points": [[0.5, 0.5]] * 2001},
+        {"tool": "spray"},
+        {"tool": ["pen"]},
+        {"tool": "text"},
+        {"tool": "text", "text": "  "},
+        {"colour": "red"},
+        {"colour": "#ff00zz"},
+        {"width": 0},
+        {"width": 0.21},
+        {"width": "0.1"},
+        {"id": None},
+    ],
+    ids=lambda changes: str(changes)[:40],
+)
+def test_strokes_are_checked(engine, sent, changes):
+    with pytest.raises(ValueError, match="stroke 2"):
+        engine.add_review_note(
+            sent.id, "x", media=0, media_frame=0, strokes=[_stroke(), _stroke(**changes)]
+        )
+    assert _notes(engine) == []
+
+
+def test_every_tool_draws_up_to_the_limits(engine, sent):
+    strokes = [_stroke(id=tool, tool=tool) for tool in ("pen", "arrow", "box", "circle")]
+    strokes.append(_stroke(id="text", tool="text", text="here", points=[[0.5, 0.5]], width=0.2))
+    strokes.append(_stroke(id="long", points=[[0.5, 0.5]] * 2000))
+    note = engine.add_review_note(sent.id, media=0, media_frame=0, strokes=strokes)
+    assert engine.index.get(note.id).body["strokes"] == strokes
+    engine.add_review_note(sent.id, strokes=[_stroke()] * 200)
+    with pytest.raises(ValueError, match="200 strokes"):
+        engine.add_review_note(sent.id, strokes=[_stroke()] * 201)
+    with pytest.raises(ValueError, match="stroke 1"):
+        engine.add_review_note(sent.id, strokes=["pen"])
+
+
+def test_the_picture_is_copied_once_with_its_hash(engine, sent, tmp_path):
+    source = tmp_path / "burnt.png"
+    source.write_bytes(b"a png")
+    note = engine.add_review_note(sent.id, "x", media=0, media_frame=0, image=source)
+    image = note.body["image"]
+    assert image["sha256"] == hashlib.sha256(b"a png").hexdigest() and image["size"] == 5
+    run = engine.previews_of(sent.parent_id)[0]["folder"]
+    folder = f"{run.rpartition('/')[0]}/reviews"  # beside the preview run folders
+    assert image["path"] == f"{folder}/{note.id}.png"
+    assert engine.ctx.abs_path(image["path"]).read_bytes() == b"a png"
+    assert source.read_bytes() == b"a png"
+    assert reviews_folder(engine, sent.parent_id) == engine.ctx.abs_path(folder)
+
+
+def test_a_picture_that_is_not_a_png_or_not_there_is_refused(engine, sent, tmp_path):
+    (tmp_path / "burnt.jpg").write_bytes(b"jpg")
+    (tmp_path / "folder.png").mkdir()
+    for name in ("burnt.jpg", "missing.png", "folder.png"):
+        with pytest.raises(ValueError, match="PNG"):
+            engine.add_review_note(sent.id, "x", image=tmp_path / name)
+    assert _notes(engine) == []
+
+
+def test_a_publish_version_keeps_its_pictures_apart(engine, shot, handler):
+    v = engine.new_work_version(shot["work"].id, handler)
+    published = engine.publish(v.id, _extract({"main": ("a.abc", b"x")}), "main")
+    folder = reviews_folder(engine, published.id)
+    assert folder.is_dir() and folder == engine.new_preview_folder(published.id).parent / "reviews"
+    assert folder != reviews_folder(engine, v.id)
+
+
+def test_an_author_may_reply_but_not_open_a_note(engine, his_sent, shot, handler):
+    adam, review = his_sent
+    with pytest.raises(PermissionDenied, match="review"):
+        adam.add_review_note(review.id, "my own note")
+    note = engine.add_review_note(review.id, "fix the hand")
+    adam.refresh()
+    reply = adam.add_review_note(review.id, "done", reply_to=note.id)
+    assert reply.body["reply_to"] == note.id and reply.created_by == ADAM.id
+
+    hers = engine.send_to_review(engine.new_work_version(shot["work"].id, handler).id)
+    on_hers = engine.add_review_note(hers.id, "x")
+    adam.refresh()
+    with pytest.raises(PermissionDenied, match="review"):
+        adam.add_review_note(hers.id, "me too", reply_to=on_hers.id)
+
+
+def test_a_reviewer_who_no_longer_saves_versions_replies_on_their_own_version(
+    make_engine, engine, shot, handler
+):
+    his = make_engine(ADAM).new_work_version(shot["work"].id, handler)
+    adam = _reviewer(make_engine, engine, shot["project"])
+    engine.refresh()
+    review = engine.send_to_review(his.id)
+    note = engine.add_review_note(review.id, "x")
+    adam.refresh()
+    assert adam.add_review_note(review.id, "y", reply_to=note.id).created_by == ADAM.id
+
+
+def test_replies_are_one_level(engine, sent, shot, handler):
+    note = engine.add_review_note(sent.id, "x")
+    reply = engine.add_review_note(sent.id, "y", reply_to=note.id)
+    with pytest.raises(WrongKind, match="reply"):
+        engine.add_review_note(sent.id, "z", reply_to=reply.id)
+    other = engine.send_to_review(engine.new_work_version(shot["work"].id, handler).id)
+    with pytest.raises(WrongKind, match="another review"):
+        engine.add_review_note(other.id, "z", reply_to=note.id)
+    with pytest.raises(WrongKind, match="expected a review_note"):
+        engine.add_review_note(sent.id, "z", reply_to=sent.id)
+
+
+def test_a_note_goes_on_a_review_of_a_version_that_is_there(engine, sent):
+    with pytest.raises(WrongKind, match="expected a review"):
+        engine.add_review_note(sent.parent_id, "x")
+    engine.delete_version(sent.parent_id)
+    with pytest.raises(WrongKind, match="deleted"):
+        engine.add_review_note(sent.id, "x")
+
+
+def test_tick_and_reopen(engine, sent, shot, handler):
+    v2 = engine.new_work_version(shot["work"].id, handler)
+    a, b = (engine.add_review_note(sent.id, text) for text in "ab")
+    reply = engine.add_review_note(sent.id, "c", reply_to=a.id)
+    with pytest.raises(WrongKind, match="reply"):
+        engine.resolve_review_notes([b.id, reply.id], v2.id)
+    assert engine.index.value(b.id, "resolved") is None  # all of them or none
+
+    assert engine.resolve_review_notes([a.id], reopen=True) == []  # already open
+    (tick,) = engine.resolve_review_notes([a.id, a.id], v2.id)
+    assert tick.body["value"] == {"by": v2.id}
+    (by_hand,) = engine.resolve_review_notes([a.id, b.id])  # a is already answered
+    assert by_hand.parent_id == b.id and by_hand.body["value"] == {"by": None}
+    assert engine.index.value(a.id, "resolved") == {"by": v2.id}
+    (again,) = engine.resolve_review_notes([a.id], reopen=True)
+    assert again.body["value"] is False
+    assert engine.resolve_review_notes([a.id], reopen=True) == []
+    assert len(engine.resolve_review_notes([a.id], v2.id)) == 1
+
+
+def test_an_artist_ticks_notes_on_their_own_work_only(engine, his_sent, shot, handler):
+    adam, review = his_sent
+    on_his = engine.add_review_note(review.id, "x")
+    hers = engine.send_to_review(engine.new_work_version(shot["work"].id, handler).id)
+    on_hers = engine.add_review_note(hers.id, "x")
+    adam.refresh()
+    with pytest.raises(PermissionDenied, match="review"):
+        adam.resolve_review_notes([on_his.id, on_hers.id])
+    assert adam.index.value(on_his.id, "resolved") is None
+    (tick,) = adam.resolve_review_notes([on_his.id])
+    assert tick.body["value"] == {"by": None}
+
+
+def test_send_ticks_the_notes_it_answers(engine, sent, shot, handler):
+    note, left = (engine.add_review_note(sent.id, text) for text in "ab")
+    v2 = engine.new_work_version(shot["work"].id, handler)
+    review = engine.send_to_review(v2.id, answered=[note.id])
+    assert review.body["open_notes"] == [note.id]
+    assert engine.index.value(note.id, "resolved") == {"by": v2.id}
+    assert engine.index.value(left.id, "resolved") is None
+
+
+def test_send_writes_nothing_when_a_note_it_answers_cannot_be_ticked(
+    engine, his_sent, shot, handler
+):
+    adam, _ = his_sent
+    hers = engine.send_to_review(engine.new_work_version(shot["work"].id, handler).id)
+    note = engine.add_review_note(hers.id, "x")
+    adam.refresh()
+    v2 = adam.new_work_version(shot["work"].id, handler)
+    before = len(_reviews(adam))
+    with pytest.raises(PermissionDenied, match="review"):
+        adam.send_to_review(v2.id, answered=[note.id])
+    with pytest.raises(WrongKind, match="expected a review_note"):
+        adam.send_to_review(v2.id, answered=[hers.id])
+    assert len(_reviews(adam)) == before and _state(adam, v2.id) is None
+
+
+def test_a_note_is_deleted_by_its_author(engine, his_sent):
+    adam, review = his_sent
+    note = engine.add_review_note(review.id, "x")
+    adam.refresh()
+    reply = adam.add_review_note(review.id, "y", reply_to=note.id)
+    with pytest.raises(PermissionDenied, match="create_structure"):
+        adam.delete_review_note(note.id)
+    adam.delete_review_note(reply.id)
+    assert adam.index.is_deleted(reply.id)
+    engine.delete_review_note(note.id)
+    assert engine.index.is_deleted(note.id)
+    with pytest.raises(WrongKind, match="expected a review_note"):
+        engine.delete_review_note(review.id)
+    assert not engine.index.is_deleted(review.id)
+
+
+def test_unicode_and_long_text(engine, sent):
+    for text in ("El çok hızlı, 手が速い", "ü" * 4000):
+        note = engine.add_review_note(sent.id, f" {text} ")
+        assert engine.index.get(note.id).body["text"] == text
+    with pytest.raises(ValueError, match="4,000"):
+        engine.add_review_note(sent.id, "ü" * 4001)

@@ -942,6 +942,47 @@ class Engine:
 
         return reviews.withdraw(self, version_id)
 
+    def add_review_note(
+        self,
+        review_id: str,
+        text: str = "",
+        *,
+        media: int | None = None,
+        media_frame: int | None = None,
+        media_frame_to: int | None = None,
+        strokes: list[dict] | None = None,
+        image: str | os.PathLike[str] | None = None,
+        reply_to: str | None = None,
+    ) -> Record:
+        """Write a note, a drawing or a reply on a review (``engine.reviews.add_note``)."""
+        from tik_manager5.engine import reviews
+
+        return reviews.add_note(
+            self,
+            review_id,
+            text,
+            media=media,
+            media_frame=media_frame,
+            media_frame_to=media_frame_to,
+            strokes=strokes,
+            image=image,
+            reply_to=reply_to,
+        )
+
+    def resolve_review_notes(
+        self, note_ids: Iterable[str], by: str | None = None, *, reopen: bool = False
+    ) -> list[Record]:
+        """Tick notes as answered by the version ``by`` (None: by hand), or reopen them."""
+        from tik_manager5.engine import reviews
+
+        return reviews.resolve(self, note_ids, by, reopen=reopen)
+
+    def delete_review_note(self, note_id: str) -> Record:
+        """Delete a note on a review: its author, or anyone with ``create_structure``."""
+        from tik_manager5.engine import reviews
+
+        return reviews.delete_note(self, note_id)
+
     def history(self, record_id: str) -> list[dict[str, Any]]:
         """Who changed what on this record, from which machine, in causal order (TM5-125)."""
         from tik_manager5.engine.history import history
