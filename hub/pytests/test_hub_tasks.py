@@ -205,3 +205,59 @@ def test_pickers_and_menus_opened_again_and_again_do_not_pile_up(window, project
     # The picker still follows the tasks after the old one went.
     assert window.assign_people(tasks, ["adam"]) and window.people_picker is last
     last.close()
+
+
+def test_review_words():
+    from tik_manager5_hub.views.task_status import review_words
+
+    def words(state, open_notes=0):
+        return review_words({"state": state, "open_notes": open_notes, "notes": 2})
+
+    assert review_words(None) == ("", "")
+    assert words("in_review") == ("In review", "task_review")
+    assert words("approved") == ("Approved", "task_done")
+    assert words("retake", 2) == ("↩ 2 notes", "task_retake")
+    assert words("retake", 1) == ("↩ 1 note", "task_retake")
+    assert words("retake", 0) == ("↩ answered", "muted")  # nothing is left to do
+    # Said in the decision's own line, with no note to answer: still to do.
+    assert review_words({"state": "retake", "open_notes": 0, "notes": 0})[1] == "task_retake"
+    assert words("withdrawn") == ("", "")
+
+
+def test_retake_is_a_status_with_its_own_shape_and_colour(qtbot):
+    from tik_manager5.core.annotations import TASK_STATUSES
+    from tik_manager5_hub import theme
+    from tik_manager5_hub.views.task_status import STATUS_LABELS, STATUSES, status_icon, status_of
+
+    assert STATUSES == TASK_STATUSES and STATUS_LABELS["retake"] == "Retake"
+    assert status_of({"task_status": "retake"}) == "retake"
+    for palette in (theme.DARK, theme.LIGHT):
+        used = [palette[k] for k in palette if k != "task_retake"]
+        assert palette["task_retake"] not in used
+
+    def shape(status):  # which pixels are painted, whatever their colour
+        image = status_icon(status).pixmap(14, 14).toImage()
+        return {
+            (x, y)
+            for x in range(image.width())
+            for y in range(image.height())
+            if image.pixelColor(x, y).alpha() > 127
+        }
+
+    for other in ("not_started", "in_progress", "review"):
+        assert len(shape("retake") ^ shape(other)) > 10
+
+
+def test_my_tasks_lists_retake_first(window, project):
+    me = _open(window, project)
+    panel = window.tree_panel
+    model = _node(window, "task", "model", "Assets / Hero")
+    rig = _node(window, "task", "rig", "Assets / Hero")
+    anim = next(n for n in window.nodes if n["kind"] == "task" and n["label"] == "anim")
+    window.assign_people([model, rig, anim], [me])
+    window.set_task_status([anim], "in_progress")
+    window.set_task_status([rig], "retake")
+    window.settle()
+    panel.set_mine(True)
+    headings = [panel.tree.topLevelItem(i).text(0) for i in range(panel.tree.topLevelItemCount())]
+    assert headings == ["Retake", "In progress", "Not started"]

@@ -332,8 +332,8 @@ def launch_hub(
     """Start the hub, on ``project_root`` when given (focused on ``focus_id``), else on its
     own project picker. ``TIK_HUB_COMMAND`` (or ``hub_command``) wins over ``hub_finder``.
     ``runtime_dir`` is where a DCC host's discovery file is: the hub attaches to that DCC.
-    ``dialog`` (``publish``, ``increment``) shows only that dialog of the hub for the DCC's
-    open scene (``tik-hub --dialog``)."""
+    ``dialog`` (``publish``, ``increment``, ``review``) shows only that dialog of the hub
+    for the DCC's open scene (``tik-hub --dialog``)."""
     command = hub_command if hub_command is not None else os.environ.get(HUB_ENV)
     if command:
         args = split_command(command)
@@ -570,6 +570,8 @@ class ActionResult:
     scene_hash: Optional[str] = None
     #: For ``ingest``: the ingestor that ran, and the element's role and path.
     ingested: Optional[dict] = None
+    #: For ``create_preview``: the ``preview`` annotation written on the work version.
+    preview: Any = None
 
     @property
     def fell_back(self) -> bool:
@@ -1452,7 +1454,7 @@ class Session:
             elements = [(e.role, e.path) for e in outcome.elements]
             settings = {k: values.get(k) for k in ("cameras", "start_frame", "end_frame")}
             settings["resolution"] = values.get("resolution")
-            self.engine.record_preview(
+            preview = self.engine.record_preview(
                 ctx.work_version_id,
                 folder,
                 elements,
@@ -1474,7 +1476,7 @@ class Session:
             message += " " + " ".join(warned)
         if modified:
             message += " The scene has unsaved changes: the preview shows them."
-        return ActionResult(action, True, message)
+        return ActionResult(action, True, message, preview=preview)
 
     # -- metadata -------------------------------------------------------------------------
 

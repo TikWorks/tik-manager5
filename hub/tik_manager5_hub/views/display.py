@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from PySide6.QtGui import QFont
@@ -10,9 +10,11 @@ from PySide6.QtGui import QFont
 from tik_manager5_hub.dccs import display_name
 
 __all__ = [
+    "day_words",
     "dcc_badge",
     "human_size",
     "initials",
+    "local_day",
     "local_time",
     "omitted_text",
     "deleted_text",
@@ -84,6 +86,29 @@ def local_time(iso: str | None, *, now: datetime | None = None) -> str:
     if when.year == now.year:
         return when.strftime("%d %b %H:%M").lstrip("0")
     return when.strftime("%d %b %Y").lstrip("0")
+
+
+def local_day(iso: str) -> str:
+    """The day of a UTC time on this machine: ``2026-12-23``."""
+    try:
+        return str(datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone().date())
+    except ValueError:
+        return iso[:10]
+
+
+def day_words(day: str, today: date | None = None) -> str:
+    """``Today``, ``Yesterday``, ``12 Oct`` this year, else ``12 Oct 2025``, for a
+    ``YYYY-MM-DD``: the days as ``local_time`` writes them."""
+    try:
+        when = date.fromisoformat(day)
+    except ValueError:
+        return day
+    today = today or date.today()
+    if when == today:
+        return "Today"
+    if when == today - timedelta(days=1):
+        return "Yesterday"
+    return when.strftime("%d %b" if when.year == today.year else "%d %b %Y").lstrip("0")
 
 
 def omitted_text(info: dict[str, Any] | None, verb: str = "Omitted") -> str:

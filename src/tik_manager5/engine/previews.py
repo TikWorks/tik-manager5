@@ -30,6 +30,7 @@ __all__ = [
     "new_preview_folder",
     "preview_action",
     "preview_files",
+    "preview_root",
     "previews_of",
     "record_preview",
 ]
@@ -47,12 +48,19 @@ def preview_action(record: Record, principal_id) -> str:
 def new_preview_folder(engine, version_id: str) -> Path:
     """A new, empty folder for one preview run of ``version_id`` (made here), after
     checking the principal may record one."""
-    from tik_manager5.engine import naming
-
     record = engine.ctx.get(version_id)
     if record.kind not in VERSION_KINDS:
         raise ValueError(f"only work versions and publish versions have previews: {record.kind}")
     engine.authorize(preview_action(record, engine.principal), version_id)
+    folder = preview_root(engine, record) / new_id()[-10:].lower()
+    folder.mkdir(parents=True, exist_ok=False)
+    return folder
+
+
+def preview_root(engine, record: Record) -> Path:
+    """The folder the version's preview run folders are made in; it may not exist yet."""
+    from tik_manager5.engine import naming
+
     if record.kind == "work_version":
         work = engine.ctx.get(record.parent_id or "", "work")
         number = int(record.body["number"])
@@ -63,9 +71,7 @@ def new_preview_folder(engine, version_id: str) -> Path:
     base = engine.ctx.abs_path(naming.preview_dir(*engine.ctx.work_path_names(work), number))
     if record.kind == "publish_version":
         base = base.parent / f"{base.name}_publish"
-    folder = base / new_id()[-10:].lower()
-    folder.mkdir(parents=True, exist_ok=False)
-    return folder
+    return base
 
 
 def record_preview(

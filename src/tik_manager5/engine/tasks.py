@@ -6,8 +6,8 @@ annotation (``TASK_STATUSES``); a task with none reads as ``not_started``. Both 
 refused on a task a production tracker owns: the tracker's sync writes them there.
 
 Who may: assigning and ending assignments needs ``assign`` (the lead); the people assigned
-to a task move its status between not started, in progress and review, and only the lead
-marks it done or reopens it (``Projects._owner_action``).
+to a task move its status between not started, in progress, review and retake, and only the
+lead marks it done or reopens it (``Projects._owner_action``).
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ __all__ = [
     "assignable_people",
     "assignees",
     "initials_of",
+    "may_set_status",
     "set_status",
     "task_status",
     "unassign",
@@ -98,12 +99,21 @@ def _check_all(checks: Iterable[tuple[str, Callable[[], None]]]) -> None:
         raise BatchRefused([(task_id, exc) for task_id, exc in refused])
 
 
-def _may_set_status(engine: Engine, task_id: str, status: str | None) -> None:
+def _check_set_status(engine: Engine, task_id: str, status: str | None) -> None:
     """``Projects.annotate``'s checks for a ``task_status`` annotation."""
     projects, principal = engine.projects, engine.principal
     action = projects._owner_action(principal, task_id, "task_status", status)
     projects.ctx.authorize(principal, action or "annotate.task_status", task_id)
     projects._check_lock(principal, task_id, _LOCKED_FIELDS["task_status"])
+
+
+def may_set_status(engine: Engine, task_id: str, status: str | None) -> bool:
+    """Whether :func:`set_status` would let the principal set the task to ``status``."""
+    try:
+        _check_set_status(engine, task_id, status)
+    except PermissionDenied:
+        return False
+    return True
 
 
 def _may_unassign(engine: Engine, task_id: str, records: list[Record]) -> None:
@@ -181,7 +191,7 @@ def set_status(engine: Engine, task_ids: Iterable[str], status: str | None) -> l
     tasks = _tasks(engine, task_ids)
     moving = [t for t in tasks if task_status(engine.index, t) != (status or NOT_STARTED)]
     _check_all(
-        (task_id, lambda t=task_id: _may_set_status(engine, t, status)) for task_id in moving
+        (task_id, lambda t=task_id: _check_set_status(engine, t, status)) for task_id in moving
     )
     return [engine.annotate(task_id, "task_status", status) for task_id in moving]
 
@@ -296,3 +306,10 @@ def _named(engine: Engine) -> list[dict[str, Any]]:
             }
         )
     return out
+
+
+def person_namer(engine: Engine) -> Callable[[str], str]:
+    """``name(principal id)``: the person's name as the studio or the project has it, else
+    their login."""
+    names = {p["id"]: p["name"] for p in _named(engine)}
+    return lambda principal_id: names.get(principal_id) or login_name(principal_id)

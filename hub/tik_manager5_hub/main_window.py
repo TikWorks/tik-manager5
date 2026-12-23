@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer
 from PySide6.QtGui import QAction, QKeySequence, QShortcut
@@ -69,6 +69,9 @@ from tik_manager5_hub.views.tree_panel import TreePanel, is_omitted
 from tik_manager5_hub.views.works_panel import WorksPanel
 from tik_manager5_hub.wheel_guard import install_wheel_guard
 from tik_manager5_hub.workers import POLL_MS, Background, Poller
+
+if TYPE_CHECKING:  # imported when a review is opened, never at start (TM5-200)
+    from tik_manager5_hub.views.review_window import ReviewWindow
 
 __all__ = ["FIRST_VIEW_WAIT_MS", "MainWindow"]
 
@@ -184,6 +187,14 @@ class MainWindow(
         #: does not ask twice.
         self._version_asking: set[tuple[str, str]] = set()
         self._open_token = 0
+        #: The review window while it is open (``open_review``); there is one at a time.
+        self.review_window: ReviewWindow | None = None
+        self._queue_loading = False
+        self._queue_again = False
+        #: The API that turned out not to know ``reviews.queue`` (an older DCC's), if any.
+        self._api_without_reviews: HubApi | None = None
+        #: (work id, tab, version id) picked in To review and not shown yet.
+        self._review_asked: tuple[str, int, str] | None = None
         #: (work id, version id) ``reveal`` is showing, for the versions read it starts.
         self._reveal_version: tuple[str, str] | None = None
         self._opening = ""  # the project being opened, by name
@@ -215,6 +226,7 @@ class MainWindow(
         self.studio_banner = StudioLockBanner(api)
         self.studio_chip.changed.connect(self.studio_banner.show_for)
         self.studio_banner.located.connect(lambda: self.studio_chip.load(self.api))
+        self.studio_banner.located.connect(self.load_review_queue)
         layout.addWidget(self.studio_banner)
 
         self.dcc_bar = DccBar()
@@ -441,6 +453,12 @@ class MainWindow(
         self.details.thumbnail_menu_requested.connect(self.show_thumbnail_menu)
         self.details.thumbnail_replace_requested.connect(self.replace_thumbnail)
         self.details.check_requested.connect(self.run_quick_check)
+        self.details.send_review_requested.connect(self.send_to_review)
+        self.details.withdraw_review_requested.connect(self.withdraw_review)
+        self.details.review_resolve_requested.connect(self.resolve_review_note)
+        self.details.review_reply_requested.connect(self.reply_to_review_note)
+        self.details.review_requested.connect(self.review_shown)
+        self.tree_panel.review_requested.connect(self.open_review)
         # Space shows the selected version's thumbnail in full, as TM4's lightbox.
         space = QShortcut(QKeySequence(Qt.Key.Key_Space), self.works_panel.versions)
         space.setContext(Qt.ShortcutContext.WidgetShortcut)
@@ -499,6 +517,7 @@ class MainWindow(
                 self.reload()
             else:
                 self.reload_views_only()
+            self.load_review_queue()  # people and roles are set there
 
     def load_display_ratio(self, resolved: dict[str, Any] | None = None) -> None:
         """The project's thumbnail display ratio (Settings > Preview), for the details,
@@ -636,7 +655,8 @@ class MainWindow(
 
     def open_project(self, root: str, focus: str | None = None) -> bool:
         """Start opening ``root``; it shows where it was left once read. False (and
-        ``last_problem``) when it is plainly not a reachable project; a failure while
+        ``last_problem``) when it is plainly not a reachable project, and when the open one
+        stays open (``close_project``); a failure while
         reading shows on the start page. The project stays in the recent list either way,
         since a share that is slow to connect after login is not a deleted project."""
         self.remember_selection()
@@ -667,9 +687,10 @@ class MainWindow(
             return True
         # Opening reads the project's new events (all of them the first time on this
         # machine), so it runs off the UI thread; the opening page says what is happening.
+        if self.api.is_open and not self.close_project():
+            self.last_problem = "The open review has something that is not saved."
+            return False
         self.stop_live_updates()
-        if self.api.is_open:
-            self.close_project()
         self.ingestors, self._ingestors_for = None, None
         self._open_token += 1
         token = self._open_token
@@ -794,6 +815,7 @@ class MainWindow(
         self._update_project_ui()
         self.reset_local_work()  # before the tree, whose nodes read the new overview
         self.project_id = project_id
+        self._review_asked = None
         restored = self.restore_project_layout(project_id)
         if restored != read_deleted:  # the worker read the tree under the last project's box
             try:
@@ -819,6 +841,7 @@ class MainWindow(
             if not self.api.is_open or self.api.handle != handle:
                 return  # another project opened meanwhile, and asked for its own
             self.start_live_updates()
+            self.load_review_queue()
             if self.tracker_sync:
                 self.auto_sync_tracker()
 
@@ -870,7 +893,12 @@ class MainWindow(
         self.tree_panel.select(node["id"], emit=False)
         self.on_node_selected(node, select_work=saved.get("work_id"))
 
-    def close_project(self) -> None:
+    def close_project(self, *, gone: bool = False) -> bool:
+        """Close the open project; False when it stays open for a review with something not
+        saved. ``gone``: the DCC it is open through has closed, so it closes all the same;
+        that review stays, for the project opened again."""
+        if not self.close_review() and not gone:
+            return False
         self.remember_selection()
         self.stop_live_updates()
         self._tracker_token += 1
@@ -882,6 +910,7 @@ class MainWindow(
         self.nodes, self.works = [], []
         self._update_project_ui()
         self.set_status("Closed the project")
+        return True
 
     def _update_project_ui(self) -> None:
         is_open = self.api.is_open
@@ -942,6 +971,7 @@ class MainWindow(
             self.fail(exc, "Could not read the project")
             return
         self.tree_panel.set_nodes(self.nodes)
+        self.load_review_queue()
         if self.api.dcc:  # someone may have saved a newer version of the open work
             self.refresh_dcc_state_later()
 
@@ -975,6 +1005,7 @@ class MainWindow(
                 return
             self.nodes = result["nodes"]
             self.tree_panel.set_nodes(self.nodes)
+            self.load_review_queue()
             if quiet:
                 if self.api.dcc:  # someone may have saved a newer version of the open work
                     self.refresh_dcc_state_later()
@@ -1005,6 +1036,9 @@ class MainWindow(
         self.on_version_selected(self.works_panel.selected_version())
 
     def on_node_selected(self, node: dict[str, Any] | None, select_work: str | None = None) -> None:
+        if node is not None and node["kind"] == "review":  # picked in To review
+            self.show_review_row(node)
+            return
         picked = self.tree_panel.selected_nodes()
         if node is not None and all(n["id"] != node["id"] for n in picked):
             picked = [node]  # selected in code, not yet in the tree
@@ -1021,7 +1055,9 @@ class MainWindow(
         below = self.tree_panel.everything_below.isChecked()
         categories = categories_for(nodes, picked, below) if node else []
         if not categories:
-            if node is None:
+            if node is None and self.tree_panel.mode == "review":
+                hint = "Pick a version to see it."
+            elif node is None:
                 hint = "Pick a subproject, task or category to see its works."
             elif node["kind"] == "task":
                 hint = "This task has no categories yet. Edit it to add some."
@@ -1042,7 +1078,9 @@ class MainWindow(
         several_tasks = len(tasks) > 1
         publish_tab = self.works_panel.tab == WorksPanel.PUBLISH
         publishes = {n["parent_id"]: n for n in self.nodes if n["kind"] == "publish"}
-        show_omitted = self.tree_panel.show_omitted.isChecked()
+        # The work of the version picked in To review is listed even when omitted.
+        show_all = self.tree_panel.show_omitted.isChecked()
+        review_work = self.tree_panel.review_work()
         works = []
         # Both tabs' counts, so publish mode can say how many works it is not showing.
         counts = [0, 0]
@@ -1050,6 +1088,7 @@ class MainWindow(
             if n["kind"] != "work" or n["parent_id"] not in by_category:
                 continue
             publish = publishes.get(n["id"])
+            show_omitted = show_all or n["id"] == review_work
             if show_omitted or not is_omitted(n):
                 counts[0] += 1
                 if publish is not None and (show_omitted or not publish.get("omitted")):
@@ -1133,6 +1172,12 @@ class MainWindow(
             self._reveal_version = None  # ``reveal`` asked for this version of this work
             if select_version is None:
                 select_version = revealing[1]
+        # A live update can overtake the read of a version picked in To review, or come
+        # before that version is synced here: it is still the one asked for.
+        review = self._review_pick(work)
+        if select_version is None:
+            select_version = review
+        review = review if select_version == review else None
         self._versions_token += 1
         self._version_extras, self._version_asking = {}, set()
         token = self._versions_token
@@ -1175,13 +1220,20 @@ class MainWindow(
                 current = (self.works_panel.selected_version() or {}).get("id")
                 if current and any(v["id"] == current for v in versions):
                     select = current
+            if review is not None and all(v["id"] != review for v in versions):
+                self.review_row_not_here()  # never another version in its place
+                versions = []
+            elif review is not None:
+                self._review_asked = None
             versions, chosen = self.local_versions(versions, select)
-            self.works_panel.set_versions(versions, chosen)
+            self.works_panel.set_versions(versions, chosen, asked=select_version is not None)
             startup_clock.mark("versions")
             self.first_view_shown()
 
         def failed(exc):
             if token == self._versions_token:
+                if review is not None:  # what is listed is another work's
+                    self.works_panel.set_versions([])
                 self.fail(exc, "Could not read the versions")
                 self.first_view_shown()
 
@@ -1374,6 +1426,7 @@ class MainWindow(
         self.details.ingestors = self.ingestors
         self.details.preferred = dict(self.settings.ingestors)
         self._check_files(version)
+        version = {**version, **self._version_extras.get(version["id"], {})}
         if version["kind"] == "work_version":
             people = [
                 p
@@ -1388,13 +1441,13 @@ class MainWindow(
             }
             self.details.show_work_version(work, version, people)
         else:
-            version = {**version, **self._version_extras.get(version["id"], {})}
             if "source_text" not in version and version.get("source_id"):
                 self._load_source_text(work, version)
             self.details.show_publish_version(work, version)
             self.load_ingestors()
             self._gate_promote(version)
             self._load_used_by(version)
+        self._load_reviews(version)
         self.show_local_state(version)
 
     def _load_used_by(self, version: dict[str, Any]) -> None:
@@ -1418,6 +1471,26 @@ class MainWindow(
             self.details.set_used_by(vid, None)
 
         self.background.run(fetch, show, failed)
+
+    def _load_reviews(self, version: dict[str, Any]) -> None:
+        """The reviews and notes of a version that was sent for review, off the UI thread,
+        for the panel's Review block. Kept by id, as "Used by" is."""
+        if not version.get("review") or "reviews" in version or not self.api.is_open:
+            return
+        if self._asking(version, "reviews"):
+            return
+        api, vid, token = self.api, version["id"], self._versions_token
+
+        def fetch():
+            return api.call("reviews.get", version_id=vid)
+
+        def show(result, keep=True):
+            self._keep_extra(token, vid, "reviews", result, keep=keep)
+            block = self.details.review_of(vid)
+            if block is not None and token == self._versions_token:
+                block.set_result(result)
+
+        self.background.run(fetch, show, lambda _exc: show(None, keep=False))
 
     def _gate_promote(self, version: dict[str, Any]) -> None:
         """Ask the engine, off the UI thread, whether this person may promote the shown
@@ -1479,7 +1552,7 @@ class MainWindow(
         return False
 
     def _keep_extra(self, token: int, vid: str, key: str, value: Any, keep: bool = True):
-        """Keep an answer about publish version ``vid`` for later redraws, unless the
+        """Keep an answer about version ``vid`` for later redraws, unless the
         versions were read again since it was asked (``token``). ``keep`` False: the
         question failed, so the next redraw asks again."""
         if token != self._versions_token:
@@ -1708,6 +1781,9 @@ class MainWindow(
         return dialog
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt's name
+        if not self.close_review():
+            event.ignore()
+            return
         self.remember_selection()
         self.save_window_layout()
         self.stop_live_updates()

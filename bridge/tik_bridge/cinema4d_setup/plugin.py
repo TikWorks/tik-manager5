@@ -4,7 +4,7 @@ launched it), and a message hook that runs the hub's requests on the main thread
 tells an attached hub when the open document changes. ``tik_manager5.pyp``
 calls :func:`register` and forwards ``PluginMessage``.
 
-The plugin ids are Tik Manager's own (``1066301`` to ``1066304``).
+The plugin ids are Tik Manager's own (``1066300`` to ``1066304``).
 
 Python 3.9 syntax: this runs inside Cinema 4D.
 """
@@ -18,7 +18,14 @@ from tik_bridge.cinema4d_setup import launch
 __all__ = ["COMMAND_IDS", "build_menu", "plugin_message", "register"]
 
 #: Command plugin id of each menu action.
-COMMAND_IDS: Dict[str, int] = {"hub": 1066302, "new_version": 1066303, "publish": 1066304}
+COMMAND_IDS: Dict[str, int] = {
+    "hub": 1066302,
+    "new_version": 1066303,
+    "publish": 1066304,
+    # The input stamps' container id (``handlers.cinema4d.STAMP_ID``): Tik Manager's own too,
+    # and no plugin has it. A made-up number could be another plugin's.
+    "send_to_review": 1066300,
+}
 #: What the message hook last saw open, to tell the hub only when it changed.
 _SEEN: Dict[str, Optional[str]] = {"scene": None}
 

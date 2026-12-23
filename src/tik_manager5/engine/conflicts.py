@@ -22,7 +22,12 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from tik_manager5.core import metadata as md
-from tik_manager5.core.annotations import RESERVED_ANNOTATION_FIELDS, input_of, tracker_of
+from tik_manager5.core.annotations import (
+    RESERVED_ANNOTATION_FIELDS,
+    REVIEW_LABELS,
+    input_of,
+    tracker_of,
+)
 from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.core.iters import zip_equal
 from tik_manager5.core.records import Record
@@ -117,6 +122,11 @@ def _quote(text: str) -> str:
     return f"“{text}”"
 
 
+def _one_line(text: Any) -> str:
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= _NOTE_CHARS else text[: _NOTE_CHARS - 1] + "…"
+
+
 def value_text(field: str, value: Any) -> str:
     """A value as it reads after "to" (or alone for ``deleted``)."""
     if field == "deleted":
@@ -124,15 +134,22 @@ def value_text(field: str, value: Any) -> str:
     if field in ("label", "status", "subproject_type", "relay"):
         return "none" if value is None else _quote(str(value))
     if field == "note":
-        text = " ".join(str(value or "").split())
-        if len(text) > _NOTE_CHARS:
-            text = text[: _NOTE_CHARS - 1] + "…"
+        text = _one_line(value)
         return _quote(text) if text else "nothing"
     if field == "tag":
         tags = value if isinstance(value, list) else [] if value is None else [value]
         return ", ".join(str(t) for t in tags) or "none"
     if md.is_metadata_field(field):
         return "unset" if value is None else md.format_value(value)
+    if field == "review":
+        if not isinstance(value, dict):
+            return "nothing"
+        state = str(value.get("state") or "")
+        said = REVIEW_LABELS.get(state, state)
+        note = _one_line(value.get("note")) if state == "retake" else ""
+        return f"{said}: {note}" if note else said
+    if field == "resolved":  # of a review note
+        return "answered" if value else "open"
     if tracker_of(field) is not None:
         if not isinstance(value, dict):
             return "nothing"
@@ -148,6 +165,8 @@ def _phrase(field: str, value: Any) -> tuple[str, str]:
         return ("deleted" if value is True else "restored"), ""
     if field == "label":
         return "renamed", f"to {value_text(field, value)}"
+    if field == "resolved":
+        return "note marked", value_text(field, value)
     if md.is_metadata_field(field):
         key = md.key_of(field) or field
         if value is None:
@@ -283,7 +302,8 @@ class Conflicts:
     ) -> list[FieldConflict]:
         """Conflicted fields of ``record_id`` (and everything under it with ``subtree``), or
         of the whole project when ``record_id`` is None. Ordered by record id, then field.
-        Records the principal cannot read are left out."""
+        Review notes ticked twice at once are left out: whatever answered them, they are
+        answered. Records the principal cannot read are left out."""
         index = self.ctx.index
         index.refresh()
         if record_id is not None:
@@ -300,6 +320,8 @@ class Conflicts:
             if not self._readable(principal, target_id):
                 continue
             heads = index.conflicts(target_id, field)
+            if field == "resolved" and len({bool(h.body.get("value")) for h in heads}) == 1:
+                continue  # two people ticked it at once: they agree
             if len(heads) > 1 or (field == "parent" and heads):  # one head: a looped move
                 out.append(self._conflict(target, field, heads))
         return out

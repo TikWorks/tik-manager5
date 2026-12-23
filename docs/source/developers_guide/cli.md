@@ -4,7 +4,7 @@
 
 Every command, subcommand and argument of the `tik` command line, from its argument parsers. `tik COMMAND --help` prints the same on any machine. See [automation](automation.md) for how to use them in scripts.
 
-Commands: `access`, `conflicts`, `create`, `dcc`, `defaults`, `deps`, `rename`, `delete`, `restore`, `purge`, `delete-permanently`, `omit`, `revive`, `import-tm4`, `inbox`, `info`, `init`, `local`, `metadata`, `move`, `duplicate`, `path`, `people`, `plugins`, `publish`, `relay`, `seat`, `sidecar`, `snapshot`, `studio`, `templates`, `tracker`, `verify`, `workflow`.
+Commands: `access`, `conflicts`, `create`, `dcc`, `defaults`, `deps`, `rename`, `delete`, `restore`, `purge`, `delete-permanently`, `omit`, `revive`, `import-tm4`, `inbox`, `info`, `init`, `local`, `metadata`, `move`, `duplicate`, `path`, `people`, `plugins`, `publish`, `relay`, `review`, `seat`, `sidecar`, `snapshot`, `studio`, `templates`, `tracker`, `verify`, `workflow`.
 
 ## `tik access`
 
@@ -1087,6 +1087,74 @@ Arguments:
 Options:
 
 - `--metadata-root PATH`: metadata folder, when it is not <project_root>/.tik
+
+## `tik review`
+
+Artist review: what waits for you, a version's reviews and their notes, and the decision.
+
+Subcommands: `list`, `show`, `send`, `approve`, `retake`.
+
+### `tik review list`
+
+the versions waiting for your review
+
+Options:
+
+- `--project ROOT`: the project folder (default: found)
+- `--json`: print JSON
+
+### `tik review show`
+
+a version's reviews with their notes
+
+Arguments:
+
+- `VERSION`: a version's id or tik:// link, a work's path or id (its latest work version) or a scene file
+
+Options:
+
+- `--project ROOT`: the project folder (default: found)
+- `--json`: print JSON
+
+### `tik review send`
+
+send a version for review
+
+Arguments:
+
+- `VERSION`: a version's id or tik:// link, a work's path or id (its latest work version) or a scene file
+
+Options:
+
+- `--project ROOT`: the project folder (default: found)
+- `-m NOTE`: one line for the reviewers
+
+### `tik review approve`
+
+approve a version sent for review
+
+Arguments:
+
+- `VERSION`: a version's id or tik:// link, a work's path or id (its latest work version) or a scene file
+
+Options:
+
+- `--project ROOT`: the project folder (default: found)
+- `-m NOTE`: a line for the artist
+- `--task-done`: mark the task done too
+
+### `tik review retake`
+
+ask for a retake of a version
+
+Arguments:
+
+- `VERSION`: a version's id or tik:// link, a work's path or id (its latest work version) or a scene file
+
+Options:
+
+- `--project ROOT`: the project folder (default: found)
+- `-m NOTE`: what to change (needed unless the review has notes)
 
 ## `tik seat`
 

@@ -5,6 +5,7 @@
     <memberTool name="tik5_hub"/>
     <memberTool name="tik5_new_version"/>
     <memberTool name="tik5_publish"/>
+    <memberTool name="tik5_send_to_review"/>
   </toolshelf>
 
   <tool name="tik5_hub" label="Tik Manager" icon="$TIK_ICONS/tik_hub.png">
@@ -25,6 +26,13 @@ launch.run_action('increment_version')
     <script scriptType="python"><![CDATA[
 from tik_bridge.houdini_setup import launch
 launch.run_action('publish')
+]]></script>
+  </tool>
+
+  <tool name="tik5_send_to_review" label="Send to Review" icon="$TIK_ICONS/tik_review.png">
+    <script scriptType="python"><![CDATA[
+from tik_bridge.houdini_setup import launch
+launch.run_action('send_to_review')
 ]]></script>
   </tool>
 </shelfDocument>

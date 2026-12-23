@@ -138,7 +138,12 @@ def window(qtbot, settings):
     api = local_api(read_max_age=0.0)  # other "machines" write in tests and are seen at once
     api.hello()
     win = MainWindow(api, settings, live_updates=False)
-    qtbot.addWidget(win)
+
+    def forget_review(win):  # nobody is there to answer about a note not saved
+        if win.review_window is not None:
+            win.review_window.leaving = True
+
+    qtbot.addWidget(win, before_close_func=forget_review)
     win.resize(1440, 880)
     win.show()
     yield win
@@ -169,11 +174,13 @@ class DialogDriver:
     """Answers the next dialogs the hub opens: fills fields, then presses the main button.
 
     ``answers`` is a list of ``{field: value}`` (or None to cancel), one per dialog.
+    ``_before`` is called with the filled dialog; ``_press`` names an ``add_choice_button``
+    to press instead of the main button.
     """
 
     def __init__(self, monkeypatch):
         from PySide6.QtCore import QEventLoop, QTimer
-        from PySide6.QtWidgets import QDialog
+        from PySide6.QtWidgets import QDialog, QPushButton
 
         from tik_manager5_hub.views import dialogs
 
@@ -202,6 +209,9 @@ class DialogDriver:
                     widget.setText(value)
             if callable(answer.get("_before")):
                 answer["_before"](dialog)
+            if answer.get("_press"):
+                dialog.findChild(QPushButton, f"choice_{answer['_press']}").click()
+                return dialog.result()
             dialog.recheck()
             loop = QEventLoop()
             dialog.finished.connect(loop.quit)

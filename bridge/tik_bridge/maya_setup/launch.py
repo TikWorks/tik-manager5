@@ -22,6 +22,7 @@ import time
 
 from tik_bridge.handlers.maya import MayaHandler
 from tik_bridge.session import (
+    ActionResult,
     EngineUnavailable,
     Session,
     find_project_root,
@@ -184,8 +185,8 @@ def _launch_dialog(args, env) -> None:
 
 
 def show_dialog(action: str):
-    """New Version or Publish Scene: the hub's own dialog for the open scene, alone and in
-    front of Maya. None while one is still open; else the launch's result."""
+    """New Version, Publish Scene or Send to Review: the hub's own dialog for the open
+    scene, alone and in front of Maya. None while one is still open; else the launch's result."""
     from tik_bridge.hub_attach import DIALOGS
 
     started = host()
@@ -241,15 +242,21 @@ def _ask_notes(title: str, button: str):
 
 def run_action(action: str, notes=None):
     """TM4's New Version and Publish Scene shelf buttons (and ``open_hub``): the hub's
-    dialog for the open work version. ``notes`` (or batch Maya) runs it here, with none."""
+    dialog for the open work version. ``notes`` (or batch Maya) runs it here, with none.
+    Send to Review is the hub's dialog only: ``notes`` are not for it."""
+    from tik_bridge.hub_attach import DIALOGS, NEEDS_WINDOW, SAVE_FIRST
+
     if action in ("open_hub", "show_hub"):
         return show_hub()
     if action == "save":  # earlier builds' Save: TM4 has none; New Version saves
         action = "increment_version"
-    if action not in ("increment_version", "publish"):
+    if action not in DIALOGS:
         raise ValueError("unknown action %r" % action)
     session = _session()
     ctx = session.context() if session is not None else None
+    if ctx is None and action == "send_to_review":
+        _tell(SAVE_FIRST)
+        return None
     if ctx is None:
         _tell(
             "This scene is not a Tik Manager work version yet. Use Save New Work in Tik "
@@ -258,6 +265,15 @@ def run_action(action: str, notes=None):
         return None  # only the warning, as TM4: no hub after it
     from maya import cmds
 
+    if action == "send_to_review":
+        session.close()
+        if cmds.about(batch=True):
+            launched = ActionResult(action, False, NEEDS_WINDOW)
+        else:
+            launched = show_dialog(action)
+        if launched is not None and not launched.ok:
+            _tell(launched.message)
+        return launched
     if notes is None and not cmds.about(batch=True):
         launched = show_dialog(action)
         if launched is None or launched.ok:

@@ -568,6 +568,27 @@ _PUBLISH = _keys(
     ],
 )
 
+_REVIEW = _keys(
+    "review",
+    [
+        (
+            "self_approve",
+            "boolean",
+            False,
+            "Allow approving your own work",
+            "Off: someone else approves your versions. On: you may approve them yourself, "
+            "and they appear in your To review list too (a one-person project).",
+        ),
+        (
+            "approve_promotes",
+            "boolean",
+            False,
+            "Approve promotes a publish version",
+            "Approving a publish version also promotes it, when the reviewer may promote.",
+        ),
+    ],
+)
+
 _CHECK_CHOICES = ("warn", "block", "off")
 _CHECKS = _keys(
     "checks",
@@ -905,6 +926,13 @@ SECTIONS: dict[str, Section] = {
             PROJECT_SCOPES,
             "How publishes become live, and the stable LIVE and PROMOTED folders.",
             _PUBLISH,
+        ),
+        Section(
+            "review",
+            "Review",
+            PROJECT_SCOPES,
+            "Who may approve a version sent for review, and what an approval does.",
+            _REVIEW,
         ),
         Section(
             "categories",

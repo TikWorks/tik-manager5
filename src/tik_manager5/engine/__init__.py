@@ -918,6 +918,108 @@ class Engine:
         self.authorize("read", version_id)
         return previews_of(self.index, self.index.get(version_id))
 
+    # Artist review (TM5-200) --------------------------------------------------------
+    def send_to_review(
+        self,
+        version_id: str,
+        note: str = "",
+        *,
+        preview: str | None = None,
+        reviewers: Iterable[str] = (),
+        answered: Iterable[str] = (),
+    ) -> Record:
+        """Send a work or publish version for review (``engine.reviews.send``). Returns the
+        ``review`` record: the open one when the version is already in review."""
+        from tik_manager5.engine import reviews
+
+        return reviews.send(
+            self, version_id, note, preview=preview, reviewers=reviewers, answered=answered
+        )
+
+    def withdraw_review(self, version_id: str) -> Record:
+        """Take a version back out of review."""
+        from tik_manager5.engine import reviews
+
+        return reviews.withdraw(self, version_id)
+
+    def decide_review(
+        self, version_id: str, state: str, note: str = "", *, task_done: bool = False
+    ) -> Record:
+        """Decide on a version sent for review, ``approved`` or ``retake``
+        (``engine.reviews.decide``). Returns the annotation."""
+        from tik_manager5.engine import reviews
+
+        return reviews.decide(self, version_id, state, note, task_done=task_done)
+
+    def add_review_note(
+        self,
+        review_id: str,
+        text: str = "",
+        *,
+        media: int | None = None,
+        media_frame: int | None = None,
+        media_frame_to: int | None = None,
+        strokes: list[dict] | None = None,
+        image: str | os.PathLike[str] | None = None,
+        reply_to: str | None = None,
+    ) -> Record:
+        """Write a note, a drawing or a reply on a review (``engine.reviews.add_note``)."""
+        from tik_manager5.engine import reviews
+
+        return reviews.add_note(
+            self,
+            review_id,
+            text,
+            media=media,
+            media_frame=media_frame,
+            media_frame_to=media_frame_to,
+            strokes=strokes,
+            image=image,
+            reply_to=reply_to,
+        )
+
+    def resolve_review_notes(
+        self, note_ids: Iterable[str], by: str | None = None, *, reopen: bool = False
+    ) -> list[Record]:
+        """Tick notes as answered by the version ``by`` (None: by hand), or reopen them."""
+        from tik_manager5.engine import reviews
+
+        return reviews.resolve(self, note_ids, by, reopen=reopen)
+
+    def delete_review_note(self, note_id: str) -> Record:
+        """Delete a note on a review: its author, or anyone with ``create_structure``."""
+        from tik_manager5.engine import reviews
+
+        return reviews.delete_note(self, note_id)
+
+    def reviews_of(self, version_id: str) -> list[dict[str, Any]]:
+        """The version's reviews with their notes, newest first
+        (``engine.reviews.reviews_of``)."""
+        from tik_manager5.engine import reviews
+
+        self.authorize("read", version_id)
+        return reviews.reviews_of(self, version_id)
+
+    def open_review_notes(self, work_id: str) -> list[dict[str, Any]]:
+        """The review notes nobody answered yet on a work's versions and its publish."""
+        from tik_manager5.engine import reviews
+
+        self.authorize("read", work_id)
+        return reviews.open_notes(self, work_id)
+
+    def review_queue(self) -> list[dict[str, Any]]:
+        """The versions waiting for this person's review (``engine.reviews.queue``)."""
+        from tik_manager5.engine import reviews
+
+        return reviews.queue(self)
+
+    def review_summary(self, version_id: str) -> dict[str, Any] | None:
+        """The version's review state and note counts; None when it was never sent."""
+        from tik_manager5.engine import reviews
+
+        self.authorize("read", version_id)
+        return reviews.summary(self, version_id)
+
     def history(self, record_id: str) -> list[dict[str, Any]]:
         """Who changed what on this record, from which machine, in causal order (TM5-125)."""
         from tik_manager5.engine.history import history

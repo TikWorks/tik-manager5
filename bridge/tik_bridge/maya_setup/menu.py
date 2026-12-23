@@ -1,8 +1,9 @@
 """The Tik Manager menu and shelf in Maya, in the shape of TM4's ``tik_manager_setup.py``.
 
-Three shelf buttons, as TM4 had: Tik Manager (the hub, attached to this Maya), New Version
-and Publish Scene. The menu has the same three, then Re-create Shelf. TM4 loaded a MEL
-shelf file; this builds the shelf with ``cmds.shelfButton`` and the icons in ``tik_bridge.icons``.
+TM4's three shelf buttons, Tik Manager (the hub, attached to this Maya), New Version and
+Publish Scene, and Send to Review. The menu has the same four, then Re-create Shelf. TM4
+loaded a MEL shelf file; this builds the shelf with ``cmds.shelfButton`` and the icons in
+``tik_bridge.icons``.
 Both installers are idempotent, and a shelf or menu left by an earlier build (different
 buttons) is rebuilt.
 

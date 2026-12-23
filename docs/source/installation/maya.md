@@ -27,7 +27,8 @@ The hub attached to Maya
 | `Ctrl+Alt+Shift+P` | Publish Scene |
 
 They work once you use a hotkey set of your own, because Maya locks its default one. Make one in the
-**Hotkey Editor**, where the three commands are also listed.
+**Hotkey Editor**, where all four commands are listed. **Send to Review** has no
+keys until you give it some.
 
 ## Good to know
 

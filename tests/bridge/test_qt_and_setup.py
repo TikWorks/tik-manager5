@@ -102,7 +102,12 @@ def test_maya_module_file(tmp_path):
 def test_maya_menu_items_are_python():
     from tik_bridge.maya_setup import menu
 
-    assert [label for label, _, _ in menu.ITEMS] == ["Tik Manager", "New Version", "Publish Scene"]
+    assert [label for label, _, _ in menu.ITEMS] == [
+        "Tik Manager",
+        "New Version",
+        "Publish Scene",
+        "Send to Review",
+    ]
     for _label, image, command in menu.ITEMS:
         assert os.path.isfile(menu.icon_path(image))
         compile(command, "<menu>", "exec")
@@ -117,7 +122,7 @@ def test_tik_manager_icons_have_one_origin():
     from tik_bridge.maya_setup import menu
 
     origin = Path(icons.FOLDER)
-    names = (icons.HUB, icons.NEW_VERSION, icons.PUBLISH)
+    names = (icons.HUB, icons.NEW_VERSION, icons.PUBLISH, icons.REVIEW)
     for name in names:
         assert (origin / name).is_file()
         assert Path(menu.icon_path(name)) == origin / name

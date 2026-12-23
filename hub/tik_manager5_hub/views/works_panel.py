@@ -53,6 +53,7 @@ from tik_manager5_hub.views.display import (
 from tik_manager5_hub.views.elided_label import ElidedLabel
 from tik_manager5_hub.views.filter_bar import FilterBar, FilterMenu
 from tik_manager5_hub.views.task_bar import TaskBar
+from tik_manager5_hub.views.task_status import review_words
 from tik_manager5_hub.views.thumbnail_tools import ANIMATED, is_animated
 from tik_manager5_hub.views.thumbs import thumbnails
 
@@ -314,17 +315,28 @@ class _VersionDelegate(_RowDelegate):
         small = self._font(option, -2, bold=True)
         cy = rect.top() + line1 + 10
         right, end = Qt.TextElideMode.ElideRight, rect.right() - 10
+        # How its review stands, on the right; what else is on the line is cut before it.
+        first_end = end
+        words, colour = review_words(version.get("review"))
+        if words:
+            painter.setFont(self._font(option, -1, bold=True))
+            width = painter.fontMetrics().horizontalAdvance(words)
+            painter.setPen(QColor(palette[colour]))
+            painter.drawText(
+                QRect(end - width, cy - 9, width, 18), Qt.AlignmentFlag.AlignVCenter, words
+            )
+            first_end = end - width - 8
         for text, fg, _bg in version.get("badges", []):
-            bx = _badge(painter, bx, cy, text, palette[fg], small, end - bx) + 8
+            bx = _badge(painter, bx, cy, text, palette[fg], small, first_end - bx) + 8
         for who in version.get("open_by_names", []):
-            if end - bx < 40:
+            if first_end - bx < 40:
                 break  # no room to say it; the details panel does
             painter.setBrush(QColor(palette.live))
             painter.setPen(Qt.PenStyle.NoPen)
             painter.drawEllipse(bx, cy - 3, 6, 6)
             painter.setPen(QColor(palette.live))
             painter.setFont(self._font(option, -1))
-            text = painter.fontMetrics().elidedText(f"open by {who}", right, end - bx - 10)
+            text = painter.fontMetrics().elidedText(f"open by {who}", right, first_end - bx - 10)
             painter.drawText(QRect(bx + 10, cy - 9, 300, 18), Qt.AlignmentFlag.AlignVCenter, text)
             bx += 10 + painter.fontMetrics().horizontalAdvance(text) + 10
         painter.setFont(self._font(option, -1))
@@ -332,7 +344,7 @@ class _VersionDelegate(_RowDelegate):
         meta = version_meta(record, body.get("dcc"))
         if self.compact:  # the date and file beside the number and badges
             bx += 4
-            room = max(0, rect.right() - bx - 10)
+            room = max(0, first_end - bx)
             meta = painter.fontMetrics().elidedText(meta, Qt.TextElideMode.ElideRight, room)
             painter.drawText(QRect(bx, rect.top() + line1 + 1, room, 18), 0, meta)
         else:
@@ -863,9 +875,21 @@ class WorksPanel(QFrame):
         else:
             self.works.setCurrentItem(chosen)
 
-    def set_versions(self, versions: list[dict[str, Any]], select: str | None = None) -> None:
+    def set_versions(
+        self, versions: list[dict[str, Any]], select: str | None = None, asked: bool = False
+    ) -> None:
+        """Every version of the work, ``select`` picked; the filter decides what is listed.
+        ``asked``: ``select`` was asked for, so a filter that hides it is cleared."""
         self._all_versions = list(versions)
-        self._fill_versions(filter_versions(versions, self.version_filter.terms()), select)
+        shown = filter_versions(versions, self.version_filter.terms())
+        if (
+            asked
+            and all(v["id"] != select for v in shown)
+            and any(v["id"] == select for v in versions)
+        ):
+            self.version_filter.clear(emit=False)
+            shown = self._all_versions
+        self._fill_versions(shown, select)
 
     def _fill_versions(self, versions: list[dict[str, Any]], select: str | None = None) -> None:
         current = select or (self.selected_version() or {}).get("id")

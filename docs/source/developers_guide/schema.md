@@ -49,7 +49,7 @@ writes `meta.tm4 = {"id": <int>, "path": <str>}`.
 | `work_version` | work | `number` (int, claimed), `author`, `derived_from` (work version id or null), `scene_path`, `file_format`, `dcc_version`, `thumbnail` (path or null), `notes`, `inputs` (list of publish version ids, and work version ids brought in unprotected), `input_sources` (`{input id: [source, ...]}`: where each input came from, see Dependencies), `stamps: true` when the DCC stamps what it brings in, `workstation`, `scene_sha256` (the saved scene's hash; a save over it records the new one as a `scene_sha256` annotation, so the work version stays sealed), `folder: true` and `scene_files` (`{relative path: [sha256, size]}`) for a folder work version (`<work>_v<NNN>/`, TM5-107), `delivery` (`{source_path, vendor?, received, template?}`) when it was copied in from outside the project (`template: {id, scope, label}` for Work from Template, TM5-149), and `from_publish_version` (publish version id) when it was saved from a publish version's source (work from publish), and `scope: "selection"` when only the DCC's selection was saved (Export Selection as Work, TM5-150), and `ingested_from` (`{path, sha256, host}`: the scene Ingest Version took in, hashed as it was on disk, TM5-155) |
 | `publish` | work | `name` (the work's name). One per work; its id is `derived_id(work_id, "publish")`, so concurrent first publishes write the same record and one wins |
 | `publish_version` | publish | `number` (int, claimed), `author`, `work_version_id`, `snapshot` (`{source, delivery?}`, a Publish Snapshot or Direct Publish of the work version as it is, TM5-107), `work_version_sha256` (the scene file's hash at publish; the engine refuses a publish whose scene file no longer matches its work version's `scene_sha256`, TM5-106), `entry` (element role of the entry point), `elements` (list of `{role, path, sha256, size}`, plus what each one is: `extension`, the `extractor` that made it, `preview: true` for a playblast or turntable; a folder adds `bundled`, `files` (its file count), `sequence`/`sequences` and `pieces`, each piece with its own `extension`, `files`, `size` and `sha256`, and `pieces_from: "engine"` when the engine made the pieces, one per sequence or file keyed by relative path), `previews` (the preview roles), `thumbnail` and `thumbnail_sha256` (the image kept in the package, `v<NNN>/thumbnail.<ext>`), `inputs` (list of publish version ids), `input_sources` (see Dependencies), `notes`, `dcc`, `dcc_version`, `workflow` when a publish workflow made it (see Publish workflows), and `submission` when it was accepted from the inbox (see External seats) |
-| `annotation` | the target record | `field` (`label`, `status`, `note`, `tag`, `deleted`, `subproject_type`, `parent` (subprojects and tasks: where it was moved, TM5-171), `category_order` (tasks: a list of category ids, TM5-171), `task_status` (tasks: `not_started`, `in_progress`, `review` or `done`, null clears it; set by the lead, or short of done by the people assigned, TM5-176), `relay` (project only), `ingest` (submissions only, written by the inbox), `scene_sha256` (work versions only, written by a save over one), `purged` (written by a purge, TM5-148), `thumbnail` (`{path, sha256, size, source}` on a work or publish version: the image that replaced its thumbnail, written beside the original, TM5-151), `preview` (`{label, folder, files: [{path, role, sha256, size}], settings, modified}` on a work or publish version: one Create Preview run, in its own folder, TM5-152), `hooks` (`{action, ran: [{hook, label, version, sha256, scope, phase, state, message}]}` on a work or publish version: what the post-save or post-publish hooks did with it, written by the engine, TM5-170), `checks` (`{scene_sha256, results: [{plugin, label, state, message, items, fixable, selectable}], issues}` on a work version: what the fast validators found right after a save, advisory, TM5-108), `storage` and `sync_request` (work and publish versions; see Local work), `metadata.<key>`, `tracker.<name>`, `setting.<section>.<key>` (project and studio only), `studio` (project only: its studio binding), `released` (a `studio_project`), `login`, `email`, `initials`, `aliases`, `restricted` (studio people), `acknowledged` (a recovery grant), `promoted`, `live_set` (a publish: the publish version promoted or set live), `tm4_commons` (the studio record: `{commons_id, commons_name, folder}` of the TM4 commons it was imported from)), `value`, `supersedes` |
+| `annotation` | the target record | `field` (`label`, `status`, `note`, `tag`, `deleted`, `subproject_type`, `parent` (subprojects and tasks: where it was moved, TM5-171), `category_order` (tasks: a list of category ids, TM5-171), `task_status` (tasks: `not_started`, `in_progress`, `review`, `retake` or `done`, null clears it; set by the lead, or short of done by the people assigned, TM5-176; a TM5 from before TM5-200 shows `retake` as Not started), `relay` (project only), `ingest` (submissions only, written by the inbox), `scene_sha256` (work versions only, written by a save over one), `purged` (written by a purge, TM5-148), `thumbnail` (`{path, sha256, size, source}` on a work or publish version: the image that replaced its thumbnail, written beside the original, TM5-151), `preview` (`{label, folder, files: [{path, role, sha256, size}], settings, modified}` on a work or publish version: one Create Preview run, in its own folder, TM5-152), `review` (`{state, review, note}` on a work or publish version: how its review stands, see Reviews, TM5-200), `resolved` (`{by}` on a `review_note`: the version that answers it, or null when ticked by hand; `false` reopens it, TM5-200), `hooks` (`{action, ran: [{hook, label, version, sha256, scope, phase, state, message}]}` on a work or publish version: what the post-save or post-publish hooks did with it, written by the engine, TM5-170), `checks` (`{scene_sha256, results: [{plugin, label, state, message, items, fixable, selectable}], issues}` on a work version: what the fast validators found right after a save, advisory, TM5-108), `storage` and `sync_request` (work and publish versions; see Local work), `metadata.<key>`, `tracker.<name>`, `setting.<section>.<key>` (project and studio only), `studio` (project only: its studio binding), `released` (a `studio_project`), `login`, `email`, `initials`, `aliases`, `restricted` (studio people), `acknowledged` (a recovery grant), `promoted`, `live_set` (a publish: the publish version promoted or set live), `tm4_commons` (the studio record: `{commons_id, commons_name, folder}` of the TM4 commons it was imported from)), `value`, `supersedes` |
 | `principal` | project, or the studio record (a studio person, decision 0013) | `name`, `principal_type` (`user`, `service`, `external`), `email`, `initials` (studio people). The id is a UUIDv7 that is never reused; `label` renames, `deleted` deactivates (see People, access and studios) |
 | `grant` | project, or the studio record | `principal_id`, `scope_id`, `capabilities` (see Capabilities below) and/or `role` (a role name, studio grants); a studio grant also holds `project_id` when its scope is inside a project, and `recovery` (`{os_login, host, reason}`) when `tik studio recover-owner` wrote it |
 | `assignment` | task | `principal_id`, `task_id`, `capabilities` (default `read_meta`, `read_files`, `write_work_versions`, `submit`), `inputs` (publish or publish version ids outside the task the assignee may read). Derives its grant on the task; a `deleted` annotation ends it (see External seats) |
@@ -57,6 +57,8 @@ writes `meta.tm4 = {"id": <int>, "path": <str>}`.
 | `studio_identity` | studio | `uid`, `name`. Gives a studio made before decision 0013 its uid once; id `derived_id(studio id, "identity")`, so racing machines write one record and agree |
 | `studio_project` | studio | `project_id`, `name`, `roots` (`{windows, linux, darwin}`: where the project was). The studio's acceptance of a bound project, id `derived_id(studio id, "project:" + project_id)`; a `released` annotation unbinds it |
 | `submission` | work version | `principal_id`, `work_version_id`, `work_id`, `entry`, `elements` (list of `{role, name, path, sha256, size}`, `path` relative to `<metadata root>/inbox/<submission id>/`), `inputs`, `notes`, `dcc`, `dcc_version`. An external seat's publish, held in the inbox |
+| `review` | work version or publish version | `note` (the sender's one line), `media_from` (`preview`, `publish`, `work_version` or `thumbnail`, see Reviews), `preview` (the id of the `preview` annotation sent, or null), `media` (list of `{path, role, sha256, size, first_frame, last_frame, frames, fps}`, one per movie, sequence or still; empty when there was nothing to show), `reviewers` (principal ids; empty: everyone who may review), `open_notes` (ids of the earlier notes the sender ticked as answered). One send for review (TM5-200) |
+| `review_note` | review | `text`, `media` (the entry of the review's `media` it is about, from 0; null for the whole version), `media_frame` (the frame in that entry, from 0; null for a still or the whole version), `media_frame_to` (the last frame of a range, or null), `frame` (the scene frame number shown to people, or null), `strokes` (the drawing, see Reviews, or null), `image` (`{path, sha256, size}`: a PNG of the frame with the drawing burnt in, or null), `reply_to` (the id of the note it answers, or null) |
 
 A deleted publish (a `deleted` annotation on it) refuses new publish versions:
 the work's publish is never re-created, so revive it to publish again.
@@ -90,6 +92,8 @@ people's work need `publish` (`delete_any`). A purge (`tik_manager5.engine.purge
 and writes `purged` `{at, by, files: [{path, sha256, size, folder}], missing}` on each
 work version and publish version it emptied and `{at, by, files: [], versions}` on the
 deleted record at the top. A record with `purged` on it or above it cannot be restored.
+The records themselves stay, a version's reviews and their notes included; the pictures of
+those notes go with the version's previews.
 
 1. **Actor.** An annotation's actor is the `actor` of the `record.created`
    event that names it. An annotation no event names yet (found only by a
@@ -188,6 +192,59 @@ cannot stamp).
 Out of scope: files a person brings into a scene outside Tik Manager (a texture dragged
 in, a reference made by hand to a file that is no publish element) are their own
 responsibility. A file that is a publish element is still found by its path.
+
+### Reviews
+
+An artist sends a work version or publish version for review, a reviewer writes notes on
+its frames and approves it or asks for a retake (TM5-200, `tik_manager5.engine.reviews`).
+A `review` record is one send, a `review_note` one note, and two annotations say how they
+stand. A TM5 from before TM5-200 skips and counts the two kinds it does not know.
+
+- **State.** The reserved `review` annotation on the version, `{state, review, note}`:
+  `in_review`, `approved`, `retake` or `withdrawn`, the id of the `review` it is about and
+  the line written with it. A version with none was never sent. One in review is not sent
+  twice; sent again after a decision it gets a new `review`. A decision is changed by
+  deciding again, and two at once are a conflict like any other field's.
+- **What is sent** is fixed at that moment, so a later preview never changes what a note
+  was about. A work version sends a `preview` run, the newest unless another is chosen
+  (`media_from: "preview"`); a publish version its own preview elements (`publish`), else
+  the newest preview of the work version it was made from (`work_version`); without any,
+  the thumbnail as a still (`thumbnail`). `path` is relative to the project root, and a
+  sequence is named by its first file.
+- **Frames.** A note's truth is `media` and `media_frame`, both counted from 0.
+  `first_frame` and `last_frame` come from the preview's `start_frame` and `end_frame`,
+  else the first is 1. `frames` and `fps` are read from a movie with ffmpeg; a sequence
+  has its file count and no `fps`; a still, or a movie sent without ffmpeg, has neither,
+  and notes on it carry no frame. `frame` is `first_frame + media_frame`, or spread evenly
+  over the range when the movie has another number of frames (made on twos).
+- **Drawings.** `strokes` is a list of `{id, tool, colour, width, points}`: `tool` is
+  `pen`, `arrow`, `box`, `circle` or `text` (which adds `text`), `colour` is `#rrggbb`,
+  `points` are `[x, y]` from 0 to 1 across the picture and `width` is a fraction of its
+  height. `image` is written once, as `<note id>.png` in the `reviews` folder beside the
+  version's preview runs.
+- **Open notes travel with the work.** A note is open until its `resolved` annotation
+  names what answered it. The open notes of a work are those of every version of it and of
+  the publish versions made from it, without replies and deleted versions. A reply
+  (`reply_to`) is one level deep and never a thing to do. An approval resolves the notes
+  still open on that version and the earlier ones. Earlier is by work version number for
+  both kinds: a publish version stands at the number of the work version it was made from.
+- **Order.** Never by time, which is only shown. A version's reviews follow the
+  `supersedes` of its `review` annotations. Notes go by media entry and frame, then by
+  author and that author's event `seq`, replies under the note they answer. The queue goes
+  by the day (UTC) the sender's machine wrote on the `review`, then the versions that name the
+  reviewer, then the tree (labels, then version number).
+- **Who.** The version's author sends and withdraws it with `write_work_versions`
+  (`review_own`); anyone else needs `review`. Notes and decisions need `review`; the
+  version's author replies with `write_work_versions` (`review_note_own`). Nobody decides
+  on their own version unless the project setting `review.self_approve` is on. Whoever may
+  save versions where a note's version is ticks and reopens it, whoever made that version
+  (`resolved_own`); with `review`, any note. The person who wrote a note deletes it with
+  `review`, or with `write_work_versions` for a reply on their own version; anyone else's
+  needs `create_structure`.
+- **The task** moves to `review` when a version is sent and to `retake` on a retake, only
+  where the person may move it; an approval leaves it, unless asked to mark it done. With
+  `review.approve_promotes` on, approving a publish version also promotes it when the
+  reviewer may.
 
 ### Conflicts
 
@@ -956,6 +1013,7 @@ layout:
 <project_root>/<subprojects...>/<task>/<category>/<dcc>/<work>/<work>_v<NNN>.<ext>
 <project_root>/<subprojects...>/<task>/<category>/<dcc>/thumbnails/<work>_v<NNN>_thumbnail.jpg
 <project_root>/<subprojects...>/<task>/<category>/<dcc>/previews/<work>_v<NNN>/<run>/<files>
+<project_root>/<subprojects...>/<task>/<category>/<dcc>/previews/<work>_v<NNN>/reviews/<note id>.png
 <project_root>/<subprojects...>/<task>/<category>/<dcc>/publish/<work>/v<NNN>/<files>
 <project_root>/<subprojects...>/<task>/<category>/<dcc>/publish/<work>/v<NNN>/manifest.json
 ```

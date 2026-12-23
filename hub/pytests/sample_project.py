@@ -713,6 +713,7 @@ def maya(runtime_dir: Path) -> None:
     from tik_bridge.handlers.base import DccHandler
 
     log = runtime_dir / "maya.log"
+    edited = runtime_dir / "edited"  # a test writes it: the artist changed the scene
 
     class FakeMaya(DccHandler):
         name = "maya"
@@ -748,6 +749,7 @@ def maya(runtime_dir: Path) -> None:
         def _save_as(self, abs_path: str) -> str:
             Path(abs_path).write_text("maya scene\n")
             self.scene, self.modified = abs_path, False
+            edited.unlink(missing_ok=True)
             return abs_path
 
         def _save(self, abs_path: str) -> None:
@@ -772,7 +774,7 @@ def maya(runtime_dir: Path) -> None:
             self.scene, self.modified = str(abs_path), False
 
         def is_modified(self) -> bool:
-            return self.modified
+            return self.modified or edited.exists()
 
         def current_scene(self) -> str | None:
             return self.scene

@@ -45,7 +45,7 @@ def test_work_version_has_one_open_button_with_menu(panel):
     assert panel.findChild(QPushButton, "open_version").text() == "Open in Maya"
     menu = panel.findChild(QPushButton, "open_more").menu()
     entries = [a.text() for a in menu.actions() if not a.isSeparator()]
-    assert entries == ["Open folder", "Copy path", "Publish Snapshot..."]
+    assert entries == ["Open folder", "Copy path", "Publish Snapshot...", "Send to Review"]
     assert panel.findChild(QAction, "publish_snapshot") is not None
     for gone in ("work_version_import", "work_version_reference", "publish_snapshot"):
         assert panel.findChild(QPushButton, gone) is None

@@ -335,13 +335,15 @@ def test_extension_menu_and_events(krita, monkeypatch):
         "tik_manager5_show_hub",
         "tik_manager5_new_version",
         "tik_manager5_publish",
+        "tik_manager5_send_to_review",
     ]
-    assert menus[0].title == "Tik Manager" and len(menus[0].actions) == 3
+    assert menus[0].title == "Tik Manager" and len(menus[0].actions) == 4
 
     ran = []
     monkeypatch.setattr(launch.ATTACH, "run_action", lambda action, notes=None: ran.append(action))
     krita.window.actions[2].triggered.emit(False)
-    assert ran == ["publish"]
+    krita.window.actions[3].triggered.emit(False)
+    assert ran == ["publish", "send_to_review"]
     monkeypatch.setattr(launch.ATTACH, "run_action", lambda *a: 1 / 0)
     krita.window.actions[1].triggered.emit(False)  # an error is printed, Krita goes on
 

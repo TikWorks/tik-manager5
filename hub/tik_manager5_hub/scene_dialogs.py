@@ -1,10 +1,12 @@
-"""A DCC menu's Publish Scene and New Version: the hub's own dialog, without its window.
+"""A DCC menu's Publish Scene, New Version and Send to Review: the hub's own dialog,
+without its window.
 
 TM4's shelf buttons opened the publish window straight from the DCC; TM5's do the same
-with the hub's dialogs (``tik-hub --dialog publish|increment``). The DCC starts a hub
+with the hub's dialogs (``tik-hub --dialog publish|increment|review``). The DCC starts a hub
 process that attaches to it, shows only the Publish window (validators, extracts, notes)
 or the New Version dialog (notes, file format, the "older version" warning) in front
-of the DCC, and exits when the dialog closes. Nothing else of the hub is built: no tree,
+of the DCC, and exits when the dialog closes. Send to Review may open New Version or
+Create Preview first, and comes back. Nothing else of the hub is built: no tree,
 no live updates.
 
 :class:`SceneDialogs` is just enough of the main window for its ``publish_scene`` and
@@ -21,12 +23,14 @@ from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QWidget
 from tik_manager5_hub.actions import DccActions
 from tik_manager5_hub.api import HubApi, HubError
 from tik_manager5_hub.owner import place_over, set_owner
+from tik_manager5_hub.settings import HubSettings
+from tik_manager5_hub.views.dialogs import confirm
 from tik_manager5_hub.workers import Background
 
 __all__ = ["DIALOGS", "SceneDialogs", "run_scene_dialog"]
 
 #: ``--dialog`` values -> the main window's action they run.
-DIALOGS = {"publish": "publish_scene", "increment": "increment_version"}
+DIALOGS = {"publish": "publish_scene", "increment": "increment_version", "review": "send_to_review"}
 
 
 class _OwnDialogs(QObject):
@@ -67,10 +71,17 @@ class SceneDialogs(QWidget, DccActions):
     """The never-shown parent of the dialogs: holds the api, the background runner and the
     DCC's scene state, and keeps what the dialog did in ``result``."""
 
-    def __init__(self, api: HubApi, background: Background | None = None):
+    def __init__(
+        self,
+        api: HubApi,
+        background: Background | None = None,
+        settings: HubSettings | None = None,
+    ):
         super().__init__()
         self.api = api
         self.background = background or Background()
+        #: The person's own (hub.json): which tick boxes were on last time.
+        self.settings = settings or HubSettings.load()
         self.live_updates = False
         self.result: dict[str, Any] | None = None
         self._dcc_state: dict[str, Any] | None = None
@@ -110,27 +121,116 @@ class SceneDialogs(QWidget, DccActions):
         if error:
             QMessageBox.warning(self, "Tik Manager", text)
 
+    def tell(self, text: str) -> None:
+        QMessageBox.information(self, "Tik Manager", text)
+
+    def send_to_review(self, version: dict[str, Any] | None = None) -> bool:
+        """Send to Review for the open scene's work version, as it was saved. New Version
+        first and Create Preview first run that dialog, then ask again about the version the
+        scene is at then, with what was typed. True once the version is sent."""
+        kept: dict[str, Any] = {}
+        previewed = False
+        while ctx := self.context():
+            number = f"v{int(ctx.get('number') or 0):03d}"
+            changed = number if (self.dcc_state or {}).get("modified") else ""
+            version_id = ctx["work_version_id"]
+            try:
+                options = self.ask_dcc("reviews.send_options", version_id=version_id)
+            except HubError as exc:
+                self._cannot_send(exc)
+                return False
+            if options["state"] == "in_review":
+                if previewed:  # Create Preview's own tick sent it
+                    return True
+                if not changed:
+                    self.tell(f"{number} is in review already.")
+                    return False
+                if not confirm(
+                    self,
+                    "Send to Review",
+                    f"{number} is in review already.",
+                    f"The scene has changes that are not in {number}.",
+                    action="New Version first",
+                ):
+                    return False
+                choice = "new_version"
+            else:
+                dialog = self._send_dialog(
+                    options,
+                    {
+                        "id": version_id,
+                        "kind": "work_version",
+                        "label": ctx.get("label"),
+                        "number_text": number,
+                        "thumb": self._thumbnail_of(version_id),
+                    },
+                    changed=changed,
+                    can_preview=bool((self.api.dcc or {}).get("can_preview")),
+                    kept=kept,
+                )
+                if dialog.exec() != QDialog.DialogCode.Accepted:
+                    return False
+                if not dialog.choice:
+                    self.result = {"work_version_id": version_id, "status": f"Sent {number}"}
+                    return True
+                choice, kept = dialog.choice, dialog.values()
+            if choice == "new_version":
+                self.increment_version()
+                previewed = False
+            else:
+                previewed = self.create_preview(sent_next=True)
+            # Not known until the DCC says: a DCC that does not answer ends it here, rather
+            # than offering the version that was open before.
+            self._dcc_state = None
+            self.refresh_dcc_state()
+        return False
+
+    def _thumbnail_of(self, version_id: str) -> str:
+        try:
+            found = self.ask_dcc("records.thumbnails", record_id=version_id)["thumbnails"]
+        except HubError:  # the dialog goes without a picture
+            return ""
+        return str(found[0]["abs_path"] or "") if found and found[0]["exists"] else ""
+
     def run(self, dialog: str) -> None:
         getattr(self, DIALOGS[dialog])()
 
 
-def run_scene_dialog(api: HubApi, dialog: str, root: str | None) -> int | None:
+def _say_save_first(host: SceneDialogs) -> None:
+    host.own_dialogs()
+    host.tell("Save the scene as a work first.")
+
+
+def run_scene_dialog(
+    api: HubApi, dialog: str, root: str | None, settings: HubSettings | None = None
+) -> int | None:
     """``--dialog``: open ``root`` and show ``dialog`` for the DCC's open scene. 0 when it
     ran (or was cancelled), 1 when the project could not be opened, None when the scene is
-    no work version of it: the full hub opens instead."""
+    no work version of it: the full hub opens instead, but for Send to Review, which says
+    that the scene is to be saved first."""
     if not root:
-        return None
+        if dialog != "review":
+            return None
+        host = SceneDialogs(api, settings=settings)
+        _say_save_first(host)
+        host.background.shutdown()
+        return 0
     try:
         api.open_project(root)
     except HubError as exc:
         QMessageBox.warning(None, "Tik Manager", f"Could not open {root}: {exc.message}")
         return 1
-    host = SceneDialogs(api)
+    host = SceneDialogs(api, settings=settings)
     try:
         host.refresh_dcc_state()
         if host.context() is None:
             api.close_project()
-            return None
+            if dialog != "review":
+                return None
+            if host.dcc_state is None:  # the DCC did not answer, which was said
+                return 1
+            _say_save_first(host)
+            return 0
         host.own_dialogs()
         host.run(dialog)
     finally:

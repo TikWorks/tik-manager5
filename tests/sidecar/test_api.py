@@ -59,6 +59,7 @@ def test_describe_covers_every_method(rpc):
         "note",
         "parent",
         "relay",
+        "resolved",
         "status",
         "subproject_type",
         "sync_request",

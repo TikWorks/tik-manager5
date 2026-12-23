@@ -399,6 +399,49 @@ def test_new_version_and_publish_open_the_hubs_own_dialog(project, handler, monk
     assert len(hubs.started) == 2
 
 
+def test_send_to_review_opens_only_the_hubs_dialog(project, handler, monkeypatch, hubs):
+    """Send to Review writes nothing from the DCC: the hub's dialog does it, and without
+    one the artist hears why."""
+    import types
+
+    from tik_bridge.hub_attach import DIALOGS, HubAttach
+
+    assert DIALOGS["send_to_review"] == "review"
+    told, asked = [], []
+    ui = {"on": True}
+    attach = HubAttach(
+        lambda: handler,
+        "Maya 2023 or newer",
+        call_in_main=lambda fn: fn(),
+        tell=told.append,
+        flash=lambda message: None,
+        ask_notes=lambda title, button: asked.append(title) or "by hand",
+        has_ui=lambda: ui["on"],
+    )
+    attach.started = types.SimpleNamespace(runtime_dir="rt", notify=lambda: None)
+    monkeypatch.setenv("TIK_PROJECT_ROOT", str(project["root"]))
+    assert attach.run_action("send_to_review") is None  # untitled
+    assert told == ["Save the scene as a work first."] and hubs.started == []
+
+    session = Session(project["engine"], handler)
+    assert session.new_work(project["category"].id, "main", "first").ok
+    assert attach.run_action("send_to_review").ok
+    args, _env = hubs.started[-1]
+    assert args[-4:] == ["--runtime-dir", "rt", "--dialog", "review"]
+    assert attach.run_action("send_to_review") is None  # one dialog at a time
+    hubs.running = False
+
+    ui["on"] = False  # a batch DCC
+    assert not attach.run_action("send_to_review").ok
+    assert "tik review" in told[-1] and len(hubs.started) == 1
+    ui["on"] = True
+    no_hub = types.SimpleNamespace(ok=False, message="no hub")
+    monkeypatch.setattr(attach, "show_dialog", lambda action: no_hub)
+    assert attach.run_action("send_to_review") is no_hub
+    assert told[-1] == "no hub" and asked == []
+    assert session.context().number == 1
+
+
 def test_shelf_actions_open_the_project_once_and_still_see_other_writes(
     project, handler, monkeypatch
 ):

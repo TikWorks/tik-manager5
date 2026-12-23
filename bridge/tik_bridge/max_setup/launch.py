@@ -115,7 +115,12 @@ def scene_replaced() -> None:
 
 
 #: The menu's actions (``menu.ACTIONS``) -> what they run.
-MENU_ACTIONS = {"show_hub": "open_hub", "new_version": "increment_version", "publish": "publish"}
+MENU_ACTIONS = {
+    "show_hub": "open_hub",
+    "new_version": "increment_version",
+    "publish": "publish",
+    "send_to_review": "send_to_review",
+}
 
 
 def menu_action(name: str):

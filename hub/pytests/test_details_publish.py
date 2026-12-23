@@ -73,7 +73,8 @@ def test_publish_version_promote_and_open_menu(attached):
     promote.click()
     assert promoted[0]["id"] == "pv1"
     menu = attached.findChild(QPushButton, "open_publish").menu()
-    assert [a.text() for a in menu.actions()] == ["Open Read-only", "Create Work From..."]
+    entries = [a.text() for a in menu.actions() if not a.isSeparator()]
+    assert entries == ["Open Read-only", "Create Work From...", "Send to Review"]
     for gone in ("work_from_publish", "open_read_only", "copy_element_path"):
         assert attached.findChild(QPushButton, gone) is None
     assert "Make v003 live" not in [b.text() for b in attached.findChildren(QPushButton)]
@@ -284,7 +285,8 @@ def test_local_notice_goes_in_the_notices_and_disables_open(attached):
         button = attached.findChild(QPushButton, name)
         assert not button.isEnabled() and button.toolTip() == "Only on ws-adam"
     menu = attached.findChild(QPushButton, "open_publish").menu()
-    assert not any(a.isEnabled() for a in menu.actions())
+    enabled = [a.text() for a in menu.actions() if a.isEnabled() and not a.isSeparator()]
+    assert enabled == ["Send to Review"]  # it reads the records, not this version's file
 
 
 def _min_width(panel):
