@@ -16,15 +16,22 @@ from tik_manager5_hub.review_frames import WINDOW, FrameStore, default_root
 MB = 1024**2
 
 
+class Pulls(list):
+    movie_end = 1_000_000
+
+
 @pytest.fixture
 def pulls(monkeypatch):
-    """``(start, count)`` of each pull, with ``extract_frames`` faked."""
-    calls = []
+    """``(start, count)`` of each pull, with ``extract_frames`` faked for a movie that
+    ends at ``movie_end``."""
+    calls = Pulls()
 
     def extract(movie, folder, start, count, **_options):
         calls.append((start, count))
         Path(folder).mkdir(parents=True, exist_ok=True)
-        paths = [Path(folder) / f"{n:06d}.jpg" for n in range(start, start + count)]
+        paths = [
+            Path(folder) / f"{n:06d}.jpg" for n in range(start, min(start + count, calls.movie_end))
+        ]
         for path in paths:
             path.write_bytes(b"jpg")
         return [str(p) for p in paths]
@@ -83,6 +90,38 @@ def test_store_pulls_each_missing_stretch_once(tmp_path, movie, pulls):
     assert pulls == [(0, 20), (12, 1)]
     store.ensure(0)
     assert pulls[2:] == [(4, 2)]
+
+
+def test_store_learns_the_real_end_of_a_movie_shorter_than_recorded(tmp_path, movie, pulls):
+    pulls.movie_end = 72
+    store = FrameStore(movie, "abc", 96, root=tmp_path / "review_frames")
+    assert store.known_end is None
+    assert _numbers(store.ensure(40)) == list(range(28, 72))
+    assert pulls == [(28, WINDOW)]
+    assert store.known_end == 72
+    for index in (40, 71, 90):  # nothing is asked for beyond the end again
+        assert _numbers(store.ensure(index)) == list(range(index - 12, 72))
+    assert len(pulls) == 1
+
+
+def test_store_starting_past_the_real_end_finds_it_stepping_back(tmp_path, movie, pulls):
+    pulls.movie_end = 72
+    store = FrameStore(movie, "abc", 96, root=tmp_path / "review_frames")
+    assert store.ensure(95) == []
+    assert store.known_end == 83  # no frame from here on is all this pull says
+    assert _numbers(store.ensure(82)) == [70, 71]
+    assert store.known_end == 72
+
+
+def test_store_stops_at_a_short_pull(tmp_path, movie, pulls):
+    store = FrameStore(movie, "abc", 48, root=tmp_path / "review_frames")
+    store.ensure(12)
+    for n in (*range(10, 20), *range(30, 48)):
+        store.path(n).unlink()
+    pulls.clear()
+    pulls.movie_end = 10
+    store.ensure(12)
+    assert pulls == [(10, 10)]  # the second stretch is past the end
 
 
 def test_ensure_raises_what_ffmpeg_says(tmp_path, movie, monkeypatch):

@@ -210,16 +210,20 @@ def extract_frames(
     timeout: float = 120,
 ) -> list[str]:
     """Write frames ``start`` to ``start + count - 1`` of ``movie`` (counted from 0) into
-    ``folder`` as ``000000.jpg``, named by frame number, and return their paths; fewer when
-    the movie ends first. Frames are picked by number, never by seeking to a time, so each
-    file is exactly the frame it is named after. Pictures taller than ``height`` are scaled
-    down. A frame appears in ``folder`` only once it is whole. Raises :class:`MediaError`."""
+    ``folder`` as ``000000.jpg``, named by frame number, and return their paths; fewer, or
+    none, when the movie ends first. Frames are picked by number, never by seeking to a
+    time, so each file is exactly the frame it is named after. Pictures taller than
+    ``height`` are scaled down. A frame appears in ``folder`` only once it is whole.
+    Raises :class:`MediaError` when ffmpeg is missing or fails, or the movie cannot be read."""
     ffmpeg = ffmpeg or find_ffmpeg()
     if not ffmpeg:
         raise MediaError(FFMPEG_MISSING)
     name = Path(movie).name
     if os.path.dirname(ffmpeg):
         ffmpeg = os.path.abspath(ffmpeg)  # it runs in another folder below
+    # Readers of a JPEG, Qt too, take its colours as full range BT.601 whatever the movie's
+    # own are (BT.709 for most HD), so they are converted to that.
+    scale = f"scale=-1:'min({height},ih)':out_color_matrix=bt601:out_range=pc"
     command = [
         ffmpeg,
         "-hide_banner",
@@ -231,7 +235,7 @@ def extract_frames(
         "-map",
         "0:v:0",
         "-vf",
-        f"select='between(n,{start},{start + count - 1})',scale=-1:'min({height},ih)'",
+        f"select='between(n,{start},{start + count - 1})',{scale}",
         "-vsync",
         "0",
         "-frames:v",  # stop there instead of decoding the rest of the movie
@@ -256,11 +260,11 @@ def extract_frames(
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 check=False,
             )
-            pictures = sorted(Path(pulled).iterdir())
-            if done.returncode != 0 or not pictures:
+            if done.returncode != 0:
                 detail = (done.stderr or "").strip().splitlines()
-                reason = detail[-1] if detail else f"no frame {start}"
+                reason = detail[-1] if detail else "no output"
                 raise MediaError(f"ffmpeg could not read frames of {name}: {reason}")
+            pictures = sorted(Path(pulled).iterdir())
             return [str(p.replace(Path(folder) / p.name)) for p in pictures]
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         raise MediaError(f"ffmpeg could not read frames of {name}: {exc}") from exc

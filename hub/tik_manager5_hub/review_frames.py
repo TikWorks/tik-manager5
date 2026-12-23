@@ -53,6 +53,15 @@ class FrameStore:
         self.frames = frames
         self.ffmpeg = ffmpeg
         self.folder = (root or default_root()) / sha256
+        self._known_end: int | None = None
+
+    @property
+    def known_end(self) -> int | None:
+        """The frame number the movie is known to end before, None until a pull came back
+        short. ``frames`` is a count of packets, and a movie cut without encoding it again
+        has fewer frames than that. A pull that got no frame at all only says that the end
+        is not later, so a later pull may lower this."""
+        return self._known_end
 
     def available(self) -> bool:
         """Whether frames can be pulled: ffmpeg is found and the movie is there."""
@@ -68,13 +77,18 @@ class FrameStore:
 
     def ensure(self, index: int) -> list[Path]:
         """Pull the missing frames of the window around ``index`` and return the window's
-        pictures. Blocks while ffmpeg runs; raises :class:`tik_manager5.media.MediaError`."""
+        pictures, none past the movie's real end. Blocks while ffmpeg runs; raises
+        :class:`tik_manager5.media.MediaError`."""
         first = max(0, index - WINDOW // 4)
-        last = min(self.frames, index + 3 * WINDOW // 4)
+        end = self.frames if self._known_end is None else self._known_end
+        last = min(end, index + 3 * WINDOW // 4)
         for start, count in self._missing(first, last):
-            media.extract_frames(
+            pulled = media.extract_frames(
                 self.movie, self.folder, start, count, ffmpeg=media.find_ffmpeg(self.ffmpeg)
             )
+            if len(pulled) < count:
+                self._known_end = start + len(pulled)
+                break  # the stretches after this one are past the end
         self._touch()
         return [p for p in map(self._picture, range(first, last)) if p.is_file()]
 

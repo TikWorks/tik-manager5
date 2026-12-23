@@ -210,9 +210,42 @@ def test_extract_frames_raises_media_error_on_a_bad_file(tmp_path):
     for movie in (broken, tmp_path / "gone.mp4"):
         with pytest.raises(media.MediaError, match=movie.name):
             media.extract_frames(movie, out, 0, 3)
-    with pytest.raises(media.MediaError, match="grey.mp4"):  # past the movie's end
-        media.extract_frames(_grey_movie(tmp_path), out, 50, 3)
     assert list(out.iterdir()) == []
+
+
+@pytest.mark.skipif(not media.find_ffmpeg(None), reason="needs ffmpeg")
+def test_extract_frames_past_the_end_are_none_not_an_error(tmp_path):
+    out = tmp_path / "out"
+    assert media.extract_frames(_grey_movie(tmp_path), out, 50, 3) == []
+    assert list(out.iterdir()) == []
+
+
+@pytest.mark.skipif(not media.find_ffmpeg(None), reason="needs ffmpeg")
+@pytest.mark.parametrize("height", [1080, 360])  # as it is, and scaled down
+def test_extract_frames_keeps_the_colours_of_a_bt709_movie(tmp_path, height):
+    movie = tmp_path / "red.mp4"
+    subprocess.run(
+        [
+            media.find_ffmpeg(None), "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+            "-i", "color=0xC82828:size=1280x720:rate=24", "-frames:v", "2",
+            "-vf", "scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd,format=yuv420p",
+            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+            "-color_range", "tv", "-c:v", "libx264", "-crf", "10", str(movie),
+        ],
+        check=True,
+    )  # fmt: skip
+    (path,) = media.extract_frames(movie, tmp_path / "out", 0, 1, height=height)
+    pixels = subprocess.run(
+        [media.find_ffmpeg(None), "-loglevel", "error", "-i", path]
+        + ["-pix_fmt", "rgb24", "-f", "rawvideo", "-"],
+        check=True,
+        capture_output=True,
+    ).stdout
+    assert len(pixels) == min(height, 720) ** 2 * 16 // 9 * 3
+    for channel, value in enumerate((200, 40, 40)):
+        plane = pixels[channel::3]
+        # 8-bit rounding moves it by up to 6; read with the wrong matrix it is 15 to 20 off.
+        assert abs(sum(plane) / len(plane) - value) <= 8
 
 
 def test_extract_frames_without_ffmpeg_says_so(tmp_path, monkeypatch):
