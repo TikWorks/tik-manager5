@@ -335,7 +335,7 @@ class TreePanel(QFrame):
         self.queue: list[dict[str, Any]] = []
         self._review_items: dict[str, QTreeWidgetItem] = {}
         #: The category of each version picked in To review, by version id.
-        self._review_categories: dict[str, str] = {}
+        self._review_places: dict[str, tuple[str, str]] = {}
         #: The days closed in To review.
         self._closed_days: set[str] = set()
         #: What was selected in each list when it was last left, by mode.
@@ -447,7 +447,7 @@ class TreePanel(QFrame):
         self._items = {}
         self._all_expanded = None
         self.nodes = {}
-        self._review_items, self._review_categories = {}, {}
+        self._review_items, self._review_places = {}, {}
         self._closed_days, self._left_selected = set(), {}
         if self.mode == "review":
             self._enter("all")  # whether this person may review there is not known yet
@@ -721,9 +721,17 @@ class TreePanel(QFrame):
         items = self.tree.selectedItems()
         return items[0].data(0, NODE_ROLE) if items else None
 
-    def place_review(self, version_id: str, category_id: str) -> None:
-        """Say which category a row's version is in (``selected_node`` answers with it)."""
-        self._review_categories[version_id] = category_id
+    def place_review(self, version_id: str, category_id: str, work_id: str) -> None:
+        """Say which category (``selected_node`` answers with it) and work a row's version
+        is in."""
+        self._review_places[version_id] = (category_id, work_id)
+
+    def _review_place(self) -> tuple[str, str]:
+        return self._review_places.get((self.selected_review() or {}).get("id", ""), ("", ""))
+
+    def review_work(self) -> str:
+        """The id of the work the version picked in To review is in, once known, or ""."""
+        return self._review_place()[1]
 
     def ask_for_review(self, item: QTreeWidgetItem | None) -> bool:
         """Ask for the review window on a row's day, starting at the row; False when
@@ -796,8 +804,7 @@ class TreePanel(QFrame):
         """The current node (the one clicked last) when it is selected, else the first. In
         To review, the category the picked version is in."""
         if self.mode == "review":
-            row = self.selected_review() or {}
-            return self.nodes.get(self._review_categories.get(row.get("id"), ""))
+            return self.nodes.get(self._review_place()[0])
         current = self.tree.currentItem()
         if current is not None and current.isSelected():
             return current.data(0, NODE_ROLE)

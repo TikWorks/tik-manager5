@@ -875,9 +875,21 @@ class WorksPanel(QFrame):
         else:
             self.works.setCurrentItem(chosen)
 
-    def set_versions(self, versions: list[dict[str, Any]], select: str | None = None) -> None:
+    def set_versions(
+        self, versions: list[dict[str, Any]], select: str | None = None, asked: bool = False
+    ) -> None:
+        """Every version of the work, ``select`` picked; the filter decides what is listed.
+        ``asked``: ``select`` was asked for, so a filter that hides it is cleared."""
         self._all_versions = list(versions)
-        self._fill_versions(filter_versions(versions, self.version_filter.terms()), select)
+        shown = filter_versions(versions, self.version_filter.terms())
+        if (
+            asked
+            and all(v["id"] != select for v in shown)
+            and any(v["id"] == select for v in versions)
+        ):
+            self.version_filter.clear(emit=False)
+            shown = self._all_versions
+        self._fill_versions(shown, select)
 
     def _fill_versions(self, versions: list[dict[str, Any]], select: str | None = None) -> None:
         current = select or (self.selected_version() or {}).get("id")

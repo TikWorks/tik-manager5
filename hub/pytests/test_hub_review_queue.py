@@ -16,6 +16,7 @@ from tik_manager5.engine import Engine, Principal
 from tik_manager5.engine import identity as identity_module
 from tik_manager5.engine.settings import UserSettings
 from tik_manager5_hub import theme
+from tik_manager5_hub.api import HubError
 from tik_manager5_hub.views import tree_panel
 from tik_manager5_hub.views.display import day_words
 from tik_manager5_hub.views.tree_panel import NODE_ROLE
@@ -295,6 +296,213 @@ def test_delete_in_to_review_never_means_the_category(opened, queue):
     _pick(opened, queue["model"])
     what, record = opened._selected_record()
     assert (what, record["id"]) == ("version", queue["model"])
+
+
+def _swap(monkeypatch, window, method, answer):
+    """Answer ``method`` with ``answer(real, params)``; every method asked is kept in the
+    list returned. ``real()`` asks the engine."""
+    transport, asked = window.api._transport, []
+
+    def swapped(name, params):
+        asked.append(name)
+        if name == method:
+            return answer(lambda: transport(name, params), params)
+        return transport(name, params)
+
+    monkeypatch.setattr(window.api, "_transport", swapped)
+    return asked
+
+
+def _nothing_shown(window) -> bool:
+    return (
+        _version_shown(window) is None
+        and not window.works_panel._all_versions
+        and window._selected_record() is None
+    )
+
+
+@pytest.mark.parametrize("kind", ["work", "publish"])
+def test_a_row_of_something_omitted_shows_it(opened, queue, jane, project, kind):
+    """TM5-147 hides it from the lists; the version picked is shown all the same."""
+    info = project[1]
+    version_id = queue["model" if kind == "work" else "layout"]
+    work_id = info["hero_model_work_id" if kind == "work" else "layout_work_id"]
+    jane.refresh()
+    omitted = work_id if kind == "work" else jane.children(work_id, "publish")[0].id
+    jane.omit(omitted, "Cut")
+    opened.refresh()
+    opened.settle()
+    assert not opened.tree_panel.show_omitted.isChecked()
+    opened.tree_panel.set_mode("review")
+    _pick(opened, version_id)
+    for _ in range(2):
+        assert opened.works_panel.selected_work()["id"] == work_id
+        assert _version_shown(opened) == version_id
+        opened.refresh(quiet=True)  # and stays
+        opened.settle()
+    opened.tree_panel.set_mode("all")
+    opened.tree_panel.select(opened.works_panel.selected_work()["parent_id"])
+    opened.settle()
+    assert work_id not in [w["id"] for w in opened.works]
+
+
+def test_a_row_the_version_filter_hides_clears_the_filter(opened, queue):
+    opened.tree_panel.set_mode("review")
+    _pick(opened, queue["model"])
+    panel = opened.works_panel
+    panel.version_filter.setText("v004")
+    opened.settle()
+    opened.refresh(quiet=True)
+    opened.settle()
+    assert panel.version_filter.is_active()  # nothing asked for is hidden
+    _pick(opened, queue["earlier"])
+    assert _version_shown(opened) == queue["earlier"]
+    assert not panel.version_filter.is_active()
+
+
+def test_a_version_not_here_yet_shows_no_other(opened, queue, monkeypatch):
+    hidden = {queue["earlier"]}
+
+    def without(real, _params):
+        found = real()["work_versions"]
+        return {"work_versions": [v for v in found if v["record"]["id"] not in hidden]}
+
+    _swap(monkeypatch, opened, "work_versions.details", without)
+    opened.tree_panel.set_mode("review")
+    _pick(opened, queue["model"])
+    _pick(opened, queue["earlier"])
+    where = opened.tree_panel.selected_review()["row"]["work"]
+    for _ in range(2):
+        assert _nothing_shown(opened)
+        assert opened.status_text.text() == f"{where} v003 was deleted or is not synced here yet."
+        opened.refresh(quiet=True)
+        opened.settle()
+    hidden.clear()
+    opened.refresh(quiet=True)
+    opened.settle()
+    assert _version_shown(opened) == queue["earlier"]
+
+
+def test_a_live_update_during_a_pick_keeps_the_pick(opened, queue, monkeypatch):
+    opened.tree_panel.set_mode("review")
+    _pick(opened, queue["anim"])
+    reveal = opened.reveal
+
+    def overtaken(*args):
+        reveal(*args)
+        opened.reload()  # before the versions are read
+
+    monkeypatch.setattr(opened, "reveal", overtaken)
+    _pick(opened, queue["earlier"])
+    assert _version_shown(opened) == queue["earlier"]
+
+
+@pytest.mark.parametrize("missing", ["work", "category's publish", "versions"])
+def test_a_row_whose_work_cannot_be_shown_shows_no_other(
+    opened, queue, project, monkeypatch, missing
+):
+    info = project[1]
+    opened.tree_panel.set_mode("review")
+    _pick(opened, queue["anim"])
+    if missing == "versions":
+
+        def answer(_real, _params):
+            raise HubError("The share is gone.", "OSError")
+
+        _swap(monkeypatch, opened, "work_versions.details", answer)
+        _pick(opened, queue["model"])
+        assert _nothing_shown(opened)
+        assert "The share is gone." in opened.status_text.text()
+        return
+    row = queue["model" if missing == "work" else "layout"]
+    work_id = info["hero_model_work_id" if missing == "work" else "layout_work_id"]
+    gone = "id" if missing == "work" else "parent_id"
+    kind = "work" if missing == "work" else "publish"
+
+    def without(node):
+        return not (node["kind"] == kind and node[gone] == work_id)
+
+    opened.nodes = [n for n in opened.nodes if without(n)]
+    with monkeypatch.context() as patch:
+        _swap(
+            patch,
+            opened,
+            "project.tree",
+            lambda real, _p: {"nodes": [n for n in real()["nodes"] if without(n)]},
+        )
+        _pick(opened, row)
+        shown = opened.tree_panel.selected_review()["row"]
+        assert shown["version_id"] == row and _nothing_shown(opened)
+        text = opened.status_text.text()
+        assert text.startswith(shown["work"]) and "not synced here yet" in text
+    _pick(opened, queue["anim"])
+    _pick(opened, row)  # synced since: read again, it is there
+    assert _version_shown(opened) == row
+
+
+# -- reading the queue -------------------------------------------------------------------
+def test_a_queue_that_cannot_be_read_says_so_and_keeps_the_last(opened, queue, monkeypatch):
+    panel = opened.tree_panel
+    panel.set_mode("review")
+
+    def broken(_real, _params):
+        raise HubError("The share is gone.", "OSError")
+
+    with monkeypatch.context() as patch:
+        _swap(patch, opened, "reviews.queue", broken)
+        opened.refresh(quiet=True)
+        opened.settle()
+        assert opened.status_text.text() == "Could not read what to review: The share is gone."
+        assert panel.review_button.isVisible() and panel.review_button.text() == "To review  4"
+        assert set(panel._review_items) == set(queue.values())
+        opened.open_project(opened.api.project_root)  # no good read yet: it still says so
+        opened.settle()
+        assert not panel.review_button.isVisible()
+        assert "The share is gone." in opened.status_text.text()
+    opened.refresh()
+    opened.settle()
+    assert panel.review_button.text() == "To review  4"
+
+
+def test_who_may_review_is_asked_once(window, studio_project, monkeypatch):
+    """Most people never have anything to review: a live update costs them one call."""
+    studio_project(window, "guardrails", "artist")
+    monkeypatch.setattr("tik_manager5_hub.views.settings_dialog.SettingsDialog.exec", lambda d: 0)
+    calls = _swap(monkeypatch, window, "", None)
+
+    def asked(do) -> list[str]:
+        calls.clear()
+        do()
+        window.settle()
+        return [c for c in calls if c in ("reviews.queue", "access.can", "grants.list")]
+
+    once = ["reviews.queue"]
+    all_of_it = [*once, "access.can", "grants.list", "access.can"]  # the project, its parts
+    assert asked(lambda: window.refresh(quiet=True)) == once
+    assert asked(window.reload) == once
+    assert asked(window.refresh) == all_of_it
+    assert asked(window.open_settings) == all_of_it  # where access is changed
+    assert asked(lambda: window.refresh(quiet=True)) == once
+    assert asked(lambda: window.open_project(window.api.project_root)) == all_of_it
+    assert asked(lambda: window.refresh(quiet=True)) == once
+
+
+def test_an_answer_asked_before_a_refresh_is_not_kept(window, studio_project, monkeypatch):
+    studio_project(window, "guardrails", "artist")
+
+    def answer(_real, _params):
+        first = asked.count("reviews.queue") == 1
+        if first:  # access changes, and Refresh is pressed, during the read
+            window._may_review = {}
+        return {"results": [{"allowed": not first}]}
+
+    asked = _swap(monkeypatch, window, "access.can", answer)
+    window.refresh()
+    window.settle()
+    assert not window.tree_panel.review_button.isVisible()
+    window.refresh(quiet=True)
+    window.settle()
+    assert window.tree_panel.review_button.isVisible()
 
 
 # -- asking for the window ---------------------------------------------------------------

@@ -188,6 +188,11 @@ class MainWindow(
         self.review_request: tuple[list[str], str | None, str | None] | None = None
         self._queue_loading = False
         self._queue_again = False
+        #: Whether this person may review in the open project, under "here" once asked. An
+        #: empty one is put in its place to ask again (``load_review_queue``).
+        self._may_review: dict[str, bool] = {}
+        #: (work id, tab, version id) picked in To review and not shown yet.
+        self._review_asked: tuple[str, int, str] | None = None
         #: (work id, version id) ``reveal`` is showing, for the versions read it starts.
         self._reveal_version: tuple[str, str] | None = None
         self._opening = ""  # the project being opened, by name
@@ -219,6 +224,7 @@ class MainWindow(
         self.studio_banner = StudioLockBanner(api)
         self.studio_chip.changed.connect(self.studio_banner.show_for)
         self.studio_banner.located.connect(lambda: self.studio_chip.load(self.api))
+        self.studio_banner.located.connect(self.ask_who_may_review)
         layout.addWidget(self.studio_banner)
 
         self.dcc_bar = DccBar()
@@ -511,6 +517,7 @@ class MainWindow(
                 self.reload()
             else:
                 self.reload_views_only()
+            self.ask_who_may_review()  # people and roles are set there
 
     def load_display_ratio(self, resolved: dict[str, Any] | None = None) -> None:
         """The project's thumbnail display ratio (Settings > Preview), for the details,
@@ -806,6 +813,7 @@ class MainWindow(
         self._update_project_ui()
         self.reset_local_work()  # before the tree, whose nodes read the new overview
         self.project_id = project_id
+        self._may_review, self._review_asked = {}, None
         restored = self.restore_project_layout(project_id)
         if restored != read_deleted:  # the worker read the tree under the last project's box
             try:
@@ -976,6 +984,7 @@ class MainWindow(
         token, root = self._tree_token, self.api.project_root
         include_deleted = self.tree_panel.show_deleted.isChecked()
         if not quiet:
+            self._may_review = {}
             self.refresh_action.setEnabled(False)
             self.set_status("Refreshing...")
 
@@ -1062,7 +1071,9 @@ class MainWindow(
         several_tasks = len(tasks) > 1
         publish_tab = self.works_panel.tab == WorksPanel.PUBLISH
         publishes = {n["parent_id"]: n for n in self.nodes if n["kind"] == "publish"}
-        show_omitted = self.tree_panel.show_omitted.isChecked()
+        # The work of the version picked in To review is listed even when omitted.
+        show_all = self.tree_panel.show_omitted.isChecked()
+        review_work = self.tree_panel.review_work()
         works = []
         # Both tabs' counts, so publish mode can say how many works it is not showing.
         counts = [0, 0]
@@ -1070,6 +1081,7 @@ class MainWindow(
             if n["kind"] != "work" or n["parent_id"] not in by_category:
                 continue
             publish = publishes.get(n["id"])
+            show_omitted = show_all or n["id"] == review_work
             if show_omitted or not is_omitted(n):
                 counts[0] += 1
                 if publish is not None and (show_omitted or not publish.get("omitted")):
@@ -1153,6 +1165,12 @@ class MainWindow(
             self._reveal_version = None  # ``reveal`` asked for this version of this work
             if select_version is None:
                 select_version = revealing[1]
+        # A live update can overtake the read of a version picked in To review, or come
+        # before that version is synced here: it is still the one asked for.
+        review = self._review_pick(work)
+        if select_version is None:
+            select_version = review
+        review = review if select_version == review else None
         self._versions_token += 1
         self._version_extras, self._version_asking = {}, set()
         token = self._versions_token
@@ -1195,13 +1213,20 @@ class MainWindow(
                 current = (self.works_panel.selected_version() or {}).get("id")
                 if current and any(v["id"] == current for v in versions):
                     select = current
+            if review is not None and all(v["id"] != review for v in versions):
+                self.review_row_not_here()  # never another version in its place
+                versions = []
+            elif review is not None:
+                self._review_asked = None
             versions, chosen = self.local_versions(versions, select)
-            self.works_panel.set_versions(versions, chosen)
+            self.works_panel.set_versions(versions, chosen, asked=select_version is not None)
             startup_clock.mark("versions")
             self.first_view_shown()
 
         def failed(exc):
             if token == self._versions_token:
+                if review is not None:  # what is listed is another work's
+                    self.works_panel.set_versions([])
                 self.fail(exc, "Could not read the versions")
                 self.first_view_shown()
 

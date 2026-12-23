@@ -1798,25 +1798,30 @@ def dcc_gone(api: Any, failures: int) -> bool:
 
 
 def _review_queue(
-    api: Any, handle: str, project_id: str | None, scopes: set[str]
+    api: Any, handle: str, project_id: str | None, scopes: set[str], may: dict[str, bool]
 ) -> list[dict[str, Any]] | None:
     """``reviews.queue``'s rows, or None when the person may review nowhere in the project.
     The queue is empty, not refused, for them, so an empty one asks: on the project, then on
-    the parts of it (``scopes``) someone was given a role on."""
+    the parts of it (``scopes``) someone was given a role on. The answer is kept in ``may``
+    under "here", so most people's live updates ask for the queue alone."""
     rows = api.call("reviews.queue", handle=handle)["rows"]
     if rows:
-        return rows
+        may["here"] = True
+    if "here" in may:
+        return rows if may["here"] else None
 
     def may_review(ids: list[str]) -> bool:
         checks = [{"action": "review", "target_id": i} for i in ids]
         results = api.call("access.can", handle=handle, checks=checks)["results"]
         return any(result["allowed"] for result in results)
 
-    if may_review([project_id]):
-        return rows
-    grants = api.call("grants.list", handle=handle)["grants"]
-    parts = sorted({g["scope_id"] for g in grants} & scopes)
-    return rows if parts and may_review(parts) else None
+    here = may_review([project_id])
+    if not here:
+        grants = api.call("grants.list", handle=handle)["grants"]
+        parts = sorted({g["scope_id"] for g in grants} & scopes)
+        here = bool(parts) and may_review(parts)
+    may["here"] = here
+    return rows if here else None
 
 
 class ReviewActions:
@@ -1886,6 +1891,11 @@ class ReviewActions:
         self.review_request = (version_ids, start, note_id)
         self.set_status("Review window: not built yet.")
 
+    def ask_who_may_review(self: MainWindow) -> None:
+        """Access may have changed here: ask again whether To review is offered."""
+        self._may_review = {}
+        self.load_review_queue()
+
     def load_review_queue(self: MainWindow) -> None:
         """Read what waits for this person's review, off the UI thread, for To review. One
         read at a time: asked again meanwhile, it reads once more after."""
@@ -1897,6 +1907,7 @@ class ReviewActions:
         self._queue_loading, self._queue_again = True, False
         api, handle = self.api, self.api.handle
         project_id, scopes = self.project_id, {n["id"] for n in self.nodes}
+        may = self._may_review
 
         def settled() -> bool:
             """Read again if asked to; True when the answer is still for the open project."""
@@ -1911,10 +1922,16 @@ class ReviewActions:
                 self.tree_panel.set_queue(rows)
 
         def failed(exc):
-            if settled() and getattr(exc, "type", "") == "PermissionDenied":
+            if not settled():
+                return
+            if getattr(exc, "type", "") == "PermissionDenied":
                 self.tree_panel.set_queue(None)
+            else:  # the last rows read stay
+                self.fail(exc, "Could not read what to review")
 
-        self.background.run(lambda: _review_queue(api, handle, project_id, scopes), show, failed)
+        self.background.run(
+            lambda: _review_queue(api, handle, project_id, scopes, may), show, failed
+        )
 
     def show_review_row(self: MainWindow, row: dict[str, Any]) -> None:
         """Show the version picked in To review in the works list and the details. The row
@@ -1932,24 +1949,58 @@ class ReviewActions:
             shown = self.tree_panel.selected_review()
             return self.api is api and shown is not None and shown["id"] == version_id
 
+        def find(work_id):
+            """The work, once the tree has what its tab lists: for a publish version, its
+            publish too."""
+            if publish and all(
+                n["kind"] != "publish" or n["parent_id"] != work_id for n in self.nodes
+            ):
+                return None
+            return next((n for n in self.nodes if n["id"] == work_id), None)
+
         def show(work_id):
             if not picked():
                 return
-            work = next((n for n in self.nodes if n["id"] == work_id), None)
+            work = find(work_id)
             if work is None:  # made since the tree was read
                 self.reload()
-                work = next((n for n in self.nodes if n["id"] == work_id), None)
+                work = find(work_id)
             if work is None:
+                self._show_no_work()
+                self.review_row_not_here()
                 return
-            self.tree_panel.place_review(version_id, work["parent_id"])
+            self.tree_panel.place_review(version_id, work["parent_id"], work_id)
             tab = WorksPanel.PUBLISH if publish else WorksPanel.WORKS
+            self._review_asked = (work_id, tab, version_id)
             self.reveal(work["parent_id"], work_id, version_id, tab)
 
         def failed(exc):
             if picked():
+                self._show_no_work()
                 self.fail(exc, "Could not show the version")
 
         self.background.run(fetch, show, failed)
+
+    def _show_no_work(self: MainWindow) -> None:
+        """Empty the lists and the details: what they show is not the row picked."""
+        self.on_node_selected(None)
+        self.works_panel.set_works([])
+
+    def _review_pick(self: MainWindow, work: dict[str, Any] | None) -> str | None:
+        """The version of ``work`` picked in To review that is still to be shown, if any."""
+        row = self.tree_panel.selected_review()
+        if self._review_asked is None or row is None or work is None:
+            return None
+        asked = (work["id"], self.works_panel.tab, row["id"])
+        return row["id"] if self._review_asked == asked else None
+
+    def review_row_not_here(self: MainWindow) -> None:
+        """Say that the version picked in To review cannot be shown."""
+        row = (self.tree_panel.selected_review() or {}).get("row") or {}
+        self.set_status(
+            f"{row.get('work', '')} v{row.get('number', 0):03d} was deleted or is not synced "
+            "here yet."
+        )
 
     def _open_notes_of(self: MainWindow, work_id: str | None) -> list[dict[str, Any]]:
         """The work's open review notes, for the dialogs that make its next version."""
