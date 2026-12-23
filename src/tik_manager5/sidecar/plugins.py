@@ -10,7 +10,7 @@ that imports the DCC's own module fails here and is listed with its traceback.
 from __future__ import annotations
 
 import inspect
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from typing import Any
 
 from tik_manager5.plugins import (
@@ -152,6 +152,24 @@ def _plugins_catalog(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def dcc_registries(
+    api: SidecarApi,
+    handle: str | None,
+    *,
+    dccs: Iterable[str] | None = None,
+    entry_points: bool = True,
+) -> Iterator[tuple[str, PluginRegistry]]:
+    """``(dcc, its plugins)`` for each of ``dccs`` (default: every DCC Tik Manager ships
+    plugins for), with Tik Manager's own plugins and the studio, project and user folders'."""
+    root = api.project(handle).engine.project_root if handle else None
+    builtin = builtin_folder()
+    folders = ([builtin] if builtin else []) + default_plugin_folders(root)
+    for dcc in [str(d).lower() for d in (dccs or builtin_dccs(CATALOG_DCCS))]:
+        registry = PluginRegistry()
+        load_plugins(registry, dcc, folders=folders, entry_points=entry_points)
+        yield dcc, registry
+
+
 def catalog_plugins(
     api: SidecarApi,
     handle: str | None,
@@ -170,15 +188,11 @@ def catalog_plugins(
     )
 
     kinds = ("validator", "extractor", "hook") if actions else ("validator", "extractor")
-    root = api.project(handle).engine.project_root if handle else None
-    builtin = builtin_folder()
-    folders = ([builtin] if builtin else []) + default_plugin_folders(root)
-    dccs = [str(d).lower() for d in (dccs or builtin_dccs(CATALOG_DCCS))]
+    listed: list[str] = []
     found: dict[tuple[str, str], dict[str, Any]] = {}
     errors: dict[str, dict[str, Any]] = {}
-    for dcc in dccs:
-        registry = PluginRegistry()
-        load_plugins(registry, dcc, folders=folders, entry_points=entry_points)
+    for dcc, registry in dcc_registries(api, handle, dccs=dccs, entry_points=entry_points):
+        listed.append(dcc)
         for info in registry.plugins(dcc=dcc):
             if info.kind not in kinds:
                 continue
@@ -222,7 +236,7 @@ def catalog_plugins(
     plugins = sorted(
         found.values(), key=lambda e: (e["kind"] == "action", e["kind"], e["label"].lower())
     )
-    return {"dccs": dccs, "plugins": plugins, "errors": list(errors.values())}
+    return {"dccs": listed, "plugins": plugins, "errors": list(errors.values())}
 
 
 @method(

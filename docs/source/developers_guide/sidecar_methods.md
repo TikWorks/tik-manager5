@@ -2325,6 +2325,18 @@ Params:
 
 Result: `WorkflowDeleted`
 
+### `workflows.from_category`
+
+The workflow that publishes what a category's lists publish now, for every DCC at once, to start a graph from. Writes nothing. name is a free one made from the category's; existing is the workflow file the project already uses for the category, or null.
+
+Params:
+
+- `handle` (string, required): A handle returned by project.open.
+- `category` (string, required): The category's name in the settings.
+- `definition` (object, optional, default `null`, may be null): The category's lists as an editor has them; null reads the stored ones.
+
+Result: `{name: string, workflow: object, existing: string | null}`
+
 ### `workflows.get`
 
 One workflow: the file's JSON, its content hash, its layout file (or null) and the problems reading it found. 'default' without a default.json is the built-in default (builtin: true, workflow: null): it is made from the DCC's installed plugins.
@@ -2346,6 +2358,19 @@ Params:
 
 Result: `WorkflowList`
 
+### `workflows.preview`
+
+What a workflow does in each DCC without running it: the steps that DCC does not have, those skipped with them, and the scene file and hooks a publish adds. A saved workflow by name, or an unsaved document (workflow). A DCC the workflow cannot run in has an error instead. Its problems are looked for in all of dccs together: a step is unknown only when none of them has its plugin.
+
+Params:
+
+- `handle` (string, required): A handle returned by project.open.
+- `workflow` (object, optional, default `null`, may be null)
+- `name` (string, optional, default `null`, may be null)
+- `dccs` (array, optional, default `null`, may be null): Null: every DCC plugins.catalog lists.
+
+Result: `WorkflowPreviews`
+
 ### `workflows.save`
 
 Write a workflow (the file's JSON) and its layout. Needs manage_settings on the project. expected_hash is the hash workflows.get gave when the workflow was opened, null for a new one: a file that is not the one opened is refused unless overwrite is set. A change raises the version by one, whatever version the document carries; the same workflow again writes nothing (saved: false). A layout alone never changes the version.
@@ -2360,6 +2385,19 @@ Params:
 
 Result: `WorkflowSaved`
 
+### `workflows.select`
+
+Make a project, subproject or task publish with a workflow, as tik workflow select does: writes its publish_workflow metadata, with the right metadata needs. categories names the categories it is for, null every one; the others keep the workflow they have. name null removes the record's own choice for them. Returns the value the record now holds and every place that selects a workflow.
+
+Params:
+
+- `handle` (string, required): A handle returned by project.open.
+- `record_id` (id, required): A project, subproject or task.
+- `name` (string, required, may be null): A workflow of the project, or default. Null removes the choice.
+- `categories` (array, optional, default `null`, may be null): Category names, at least one; null for every category.
+
+Result: `{value: string | {[category: string]: string} | null, users: WorkflowUser[]}`
+
 ### `workflows.selected`
 
 Which workflow publishes in a category use (a category, or a work, work version, publish or publish version in it): from the publish_workflow metadata key as the category's task sees it. Fails with WorkflowError when the selected file is missing.
@@ -2370,6 +2408,17 @@ Params:
 - `record_id` (id, required)
 
 Result: `WorkflowSelection`
+
+### `workflows.users`
+
+Every project, subproject and task whose own publish_workflow metadata selects a workflow, one entry for each category it names; with name, only those selecting that one.
+
+Params:
+
+- `handle` (string, required): A handle returned by project.open.
+- `name` (string, optional, default `null`, may be null)
+
+Result: `{users: WorkflowUser[]}`
 
 ## works
 

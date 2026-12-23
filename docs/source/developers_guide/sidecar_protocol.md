@@ -2202,11 +2202,12 @@ is the retry.
 
 Which validators and extractors a publish runs, in what order, is a publish workflow: one
 JSON file per workflow in `<metadata root>/workflows/` (`docs/decisions/0006-publish-workflows.md`,
-format in `docs/source/developers_guide/schema.md`, Publish workflows). These methods read, check, save and
-delete them for the hub; they never run a workflow (that needs the DCC's scene and happens in
+format in `docs/source/developers_guide/schema.md`, Publish workflows). These methods read, check, preview,
+save, delete and select them for the hub; they never run a workflow (that needs the DCC's scene and happens in
 the DCC). TDs write workflows with `tik workflow`, by hand or in an editor. `workflows.save` and
 `workflows.delete` need `manage_settings` on the project (-32001 `PermissionDenied`), as a
-project-scope `settings.set` does; it is checked before anything else.
+project-scope `settings.set` does; it is checked before anything else. `workflows.select` needs
+the right `metadata.set` needs.
 
 ```ts
 WorkflowProblem = {
@@ -2238,7 +2239,25 @@ WorkflowSaved = WorkflowDocument & {     // the file as it is after the call
 }
 WorkflowDeleted = {
   deleted: true, moved_to: string,       // the workflow's path in _deleted
-  users: object[]                        // the places that still select it
+  users: WorkflowUser[]                  // the places that still select it
+}
+WorkflowUser = {                         // a place whose own publish_workflow names a workflow
+  record_id: Id, kind: "project" | "subproject" | "task",
+  label: string, path: string,           // path: "Assets/Hero", "" for the project
+  category: string, name: string         // category "*": every (other) category
+}
+WorkflowPreview = {
+  dcc: string,
+  unavailable: string[],                 // ids of steps whose plugin this DCC does not have
+  skipped: string[],                     // ids of steps skipped because of those
+  fallback: string,                      // the scene extractor published instead, or ""
+  added: {plugin, label, stage}[],       // the hooks a publish adds
+  notes: string[]                        // what is said about the fallback
+}
+WorkflowPreviews = {
+  dccs: string[],
+  previews: {[dcc: string]: WorkflowPreview | {error: string}},
+  problems: WorkflowProblem[], unknown: string[]   // unknown: ids of steps no DCC has
 }
 WorkflowSelection = {
   name: string, reason: string,          // "publish_workflow names it for Model"
@@ -2265,11 +2284,61 @@ roles required but produced by no earlier step. With `dcc` the steps' plugins ar
 looked up among the plugins installed in the sidecar's Python for that DCC, which is usually
 none: use it only where the DCC's plugins are installed as packages.
 
+#### `workflows.preview`
+`{handle, workflow?: object | null, name?: string | null, dccs?: string[] | null}` →
+`WorkflowPreviews`: what the workflow would do in each DCC, without running it. Give exactly one
+of `name` and `workflow`, as for `workflows.check`. The plugins are loaded per DCC as
+`plugins.catalog` loads them, for `dccs` or, when null, for every DCC the catalog lists.
+Conditions are not evaluated: a step with a `when` counts as running.
+
+A DCC the workflow cannot run in has `{error}` in place of its preview, for example every other
+DCC when the file's own `dcc` is `maya`; the call itself does not fail. `problems` are the file's
+own and those of its plugins, looked up in all of `dccs` together, so `unknown_plugin` (and
+`unknown`) names only the steps none of them can run. A workflow with errors in the file (a
+cycle, a missing file) has them in `problems` and an `error` for every DCC; its plugins are not
+looked up then.
+
+#### `workflows.from_category`
+`{handle, category: string, definition?: object | null}` →
+`{name: string, workflow: object, existing: string | null}`. The workflow that publishes what the
+category's lists publish now, for every DCC at once: where the graph editor starts. Nothing is
+written and no right is needed. `definition` is the category's lists as an editor has them, in
+the shape of the `categories` settings (-32007 when it is not); null reads the stored ones, from
+the project, the studio or the defaults. A category nobody defined becomes every plugin on by
+default, as it publishes.
+
+`name` is made from the category's (`Look Dev` → `look_dev`), with `_2`, `_3` when that file
+exists; it is never `default`. `existing` is the workflow file this project already uses for the
+category, by the project's own metadata or its `default.json`, null when there is none.
+
 #### `workflows.selected`
 `{handle, record_id: Id}` → `WorkflowSelection` for a category, or a work, work version,
 publish or publish version under one (-32007 `WrongKind` for anything else). Reads the
 `publish_workflow` metadata key as the category's task sees it. A selected workflow whose
 file is missing is -32018 `WorkflowError`, which is what a publish there would say.
+
+#### `workflows.select`
+`{handle, record_id: Id, name: string | null, categories?: string[] | null}` →
+`{value: string | object | null, users: WorkflowUser[]}`. Writes the `publish_workflow` metadata
+of a project, subproject or task (-32007 `WrongKind` for anything else), as `tik workflow select`
+does. Without `categories` the workflow is for every category. With them the record's value, or
+else the one it inherits, is kept for the other categories; an empty list is -32602.
+
+`name: null` removes the record's own choice, for `categories` or altogether; a record without one
+is left as it is. Once nothing is left the record inherits again; while it still names other
+categories, its value hides the inherited one and the removed category publishes with the default.
+A plain name (every category) has no entry for one
+category to remove: select `default` for that category instead.
+
+`value` is what the record itself holds afterwards, `users` what `workflows.users` answers. A
+name that is not a valid workflow name is -32602; one with no file, other than `default`, is
+-32018.
+
+#### `workflows.users`
+`{handle, name?: string | null}` → `{users: WorkflowUser[]}`. Every project, subproject and task
+that sets `publish_workflow` itself, one entry for each category it names, sorted by path then
+category; with `name`, only those naming that workflow. Deleted places, and places the caller may
+not read, are left out.
 
 #### `workflows.save`
 `{handle, workflow: object, layout?: object | null, expected_hash?: string | null,

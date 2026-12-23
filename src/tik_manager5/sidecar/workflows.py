@@ -1,18 +1,21 @@
-"""``workflows.*`` sidecar methods: read, check, save and delete a project's publish workflows.
+"""``workflows.*`` sidecar methods: read, check, edit and select a project's publish workflows.
 
 Registered into ``tik_manager5.sidecar.api.REGISTRY`` when ``tik_manager5.sidecar.api`` is imported.
 Workflows are files: a TD edits them in the hub's graph editor, by hand or with ``tik
 workflow``. Saving and deleting need ``manage_settings`` on the project, as its settings
-do, and go through ``WorkflowLibrary``. Running a workflow needs the DCC's scene, so it
+do, and go through ``WorkflowLibrary``. Choosing who uses one writes metadata, with
+metadata's own right. Running a workflow needs the DCC's scene, so it
 stays in the DCC (decision 0006).
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from typing import Any
 
 from tik_manager5.core import canonical
+from tik_manager5.core import settings as st
 from tik_manager5.core.records import Record
 from tik_manager5.engine import Engine
 from tik_manager5.engine.errors import WrongKind
@@ -29,8 +32,11 @@ from tik_manager5.workflows import (
     check_workflow,
     library_for,
     parse_workflow,
+    preview_workflow,
+    workflow_from_category,
 )
 from tik_manager5.workflows.model import check_structure, valid_name
+from tik_manager5.workflows.selection import select_workflow, workflow_users
 
 NAME = Param("name", "string", description="Workflow name (the file is <name>.json).")
 DCC = Param(
@@ -157,20 +163,7 @@ def _document(library: WorkflowLibrary, name: str) -> dict[str, Any]:
     result="WorkflowCheck",
 )
 def _workflows_check(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
-    if (p["name"] is None) == (p["workflow"] is None):
-        raise InvalidParams("workflows.check needs exactly one of name and workflow")
-    project, engine = _engine(api, p)
-    with project.lock:
-        if p["workflow"] is not None:
-            workflow, problems = parse_workflow(p["workflow"])
-            if workflow is not None and not problems:
-                problems = check_structure(workflow)
-        else:
-            library = library_for(engine)
-            try:
-                workflow, problems = library.read(p["name"])
-            except WorkflowError as exc:
-                raise InvalidParams(str(exc)) from None
+    workflow, problems = _given(api, p, "workflows.check")
     if workflow is not None and not any(x.is_error for x in problems):
         kept = [x for x in problems if x.code == "not_canonical"]
         problems = kept + check_workflow(workflow, _registry(p["dcc"]), p["dcc"])
@@ -178,6 +171,72 @@ def _workflows_check(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
         "ok": not any(x.is_error for x in problems),
         "hash": workflow.hash if workflow is not None else None,
         "problems": _problems(problems),
+    }
+
+
+def _given(
+    api: SidecarApi, p: dict[str, Any], method_name: str
+) -> tuple[Workflow | None, list[Problem]]:
+    """The workflow that ``name`` (a saved one) or ``workflow`` (a document) gives, and the
+    problems reading it found."""
+    if (p["name"] is None) == (p["workflow"] is None):
+        raise InvalidParams(f"{method_name} needs exactly one of name and workflow")
+    project, engine = _engine(api, p)
+    if p["workflow"] is not None:
+        workflow, problems = parse_workflow(p["workflow"])
+        if workflow is not None and not problems:
+            problems = check_structure(workflow)
+        return workflow, problems
+    with project.lock:
+        return library_for(engine).read(p["name"])
+
+
+@method(
+    "workflows.preview",
+    "What a workflow does in each DCC without running it: the steps that DCC does not have, "
+    "those skipped with them, and the scene file and hooks a publish adds. A saved workflow "
+    "by name, or an unsaved document (workflow). A DCC the workflow cannot run in has an "
+    "error instead. Its problems are looked for in all of dccs together: a step is unknown "
+    "only when none of them has its plugin.",
+    (
+        HANDLE,
+        Param("workflow", "object", required=False, nullable=True),
+        Param("name", "string", required=False, nullable=True),
+        Param(
+            "dccs",
+            "array",
+            required=False,
+            nullable=True,
+            description="Null: every DCC plugins.catalog lists.",
+        ),
+    ),
+    result="WorkflowPreviews",
+)
+def _workflows_preview(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.sidecar.plugins import dcc_registries  # it imports api, which imports us
+
+    if p["name"] is not None:
+        _check_name(p["name"])
+    workflow, problems = _given(api, p, "workflows.preview")
+    broken = workflow is None or any(x.is_error for x in problems)
+    everywhere = PluginRegistry()
+    previews: dict[str, Any] = {}
+    for dcc, registry in dcc_registries(api, p["handle"], dccs=p["dccs"]):
+        everywhere._replay(registry, registry.plugins(dcc=dcc))
+        try:
+            if broken:
+                raise WorkflowError("the workflow is not valid", problems)
+            previews[dcc] = preview_workflow(workflow, registry, dcc).to_dict()
+        except WorkflowError as exc:
+            previews[dcc] = {"error": str(exc)}
+    if not broken:
+        # For any DCC: a file for one DCC would look its plugins up in that one alone.
+        problems = problems + check_workflow(replace(workflow, dcc="*"), everywhere)
+    return {
+        "dccs": list(previews),
+        "previews": previews,
+        "problems": _problems(problems),
+        "unknown": [x.step for x in problems if x.code == "unknown_plugin"],
     }
 
 
@@ -208,6 +267,123 @@ def _workflows_selected(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
         metadata = engine.metadata(category.id).values
         choice = library_for(engine).select(metadata, label)
         return dict(choice.to_dict(), category_id=category.id, category=label)
+
+
+@method(
+    "workflows.select",
+    "Make a project, subproject or task publish with a workflow, as tik workflow select "
+    "does: writes its publish_workflow metadata, with the right metadata needs. categories "
+    "names the categories it is for, null every one; the others keep the workflow they "
+    "have. name null removes the record's own choice for them. Returns the value the record "
+    "now holds and every place that selects a workflow.",
+    (
+        HANDLE,
+        Param("record_id", "id", description="A project, subproject or task."),
+        Param(
+            "name",
+            "string",
+            nullable=True,
+            description="A workflow of the project, or default. Null removes the choice.",
+        ),
+        Param(
+            "categories",
+            "array",
+            required=False,
+            nullable=True,
+            description="Category names, at least one; null for every category.",
+        ),
+    ),
+    result="{value: string | {[category: string]: string} | null, users: WorkflowUser[]}",
+)
+def _workflows_select(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    name, categories = p["name"], p["categories"]
+    if name is not None:
+        _check_name(name)
+    if categories is not None and not (
+        categories and all(isinstance(c, str) and c for c in categories)
+    ):
+        raise InvalidParams("categories must be a list of category names, or null for all")
+    with project.lock:
+        library = library_for(engine)
+        if name not in (None, DEFAULT_NAME) and not library.exists(name):
+            raise WorkflowError(f"no workflow {name!r} in {library.directory}")
+        value = select_workflow(engine, p["record_id"], name, categories or ())
+        return {"value": value, "users": workflow_users(engine)}
+
+
+@method(
+    "workflows.users",
+    "Every project, subproject and task whose own publish_workflow metadata selects a "
+    "workflow, one entry for each category it names; with name, only those selecting that "
+    "one.",
+    (HANDLE, Param("name", "string", required=False, nullable=True)),
+    result="{users: WorkflowUser[]}",
+)
+def _workflows_users(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    project, engine = _engine(api, p)
+    with project.lock:
+        return {"users": workflow_users(engine, p["name"])}
+
+
+def _free_name(library: WorkflowLibrary, category: str) -> str:
+    """An unused workflow name made from a category's. Never ``default``: that file is what
+    every category without a workflow of its own publishes with."""
+    base = re.sub(r"[^a-z0-9_-]", "_", category.lower()).lstrip("_-")[:56] or "workflow"
+    name, n = base, 2
+    while name == DEFAULT_NAME or library.exists(name):
+        name = f"{base}_{n}"
+        n += 1
+    return name
+
+
+def _project_selection(engine: Engine, library: WorkflowLibrary, category: str) -> str | None:
+    """The workflow file ``category`` publishes with by the project's own metadata."""
+    project_id = engine.ctx.project_id()
+    if project_id is None:
+        return None
+    try:
+        choice = library.select(engine.metadata(project_id).values, category)
+    except WorkflowError:  # its file is missing, or the metadata is not a selection
+        return None
+    return None if choice.builtin else choice.name
+
+
+@method(
+    "workflows.from_category",
+    "The workflow that publishes what a category's lists publish now, for every DCC at "
+    "once, to start a graph from. Writes nothing. name is a free one made from the "
+    "category's; existing is the workflow file the project already uses for the category, "
+    "or null.",
+    (
+        HANDLE,
+        Param("category", "string", description="The category's name in the settings."),
+        Param(
+            "definition",
+            "object",
+            required=False,
+            nullable=True,
+            description="The category's lists as an editor has them; null reads the stored ones.",
+        ),
+    ),
+    result="{name: string, workflow: object, existing: string | null}",
+)
+def _workflows_from_category(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.sidecar.plugins import catalog_plugins  # it imports api, which imports us
+
+    project, engine = _engine(api, p)
+    category, definition = p["category"], p["definition"]
+    if definition is not None:
+        definition = st.check_value("categories", category, definition, "project")
+    with project.lock:
+        if definition is None:
+            definition = engine.settings().section("categories").get(category) or {}
+        library = library_for(engine)
+        name = _free_name(library, category)
+        existing = _project_selection(engine, library, category)
+    plugins = catalog_plugins(api, p["handle"])["plugins"]
+    workflow = workflow_from_category(name, category, definition, plugins)
+    return {"name": name, "workflow": workflow.to_dict(), "existing": existing}
 
 
 def _authorize_write(engine: Engine) -> None:
@@ -315,14 +491,8 @@ def _workflows_save(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
         return dict(document, saved=version is not None, version=document["workflow"]["version"])
 
 
-def _workflow_users(engine: Engine, name: str) -> list[dict[str, Any]]:
-    """The places whose metadata selects ``name``."""
-    return []  # Task 4: replaced by workflow_users
-
-
 def _place(user: dict[str, Any]) -> str:
-    where = user.get("path") or user.get("label") or "the project"
-    category = user.get("category", "*")
+    where, category = user["path"] or user["label"], user["category"]
     return where if category == "*" else f"{where} ({category})"
 
 
@@ -352,7 +522,7 @@ def _workflows_delete(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
         _authorize_write(engine)
         _check_name(name)
         library = library_for(engine)
-        users = _workflow_users(engine, name)
+        users = workflow_users(engine, name)
         if users and not p["force"] and library.exists(name):
             places = ", ".join(_place(u) for u in users)
             raise WorkflowError(f"workflow {name!r} is still used by {places}")

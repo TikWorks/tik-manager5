@@ -9,6 +9,8 @@ the workflow says what and in what order, the plugin's Python says how. See
 - :mod:`tik_manager5.workflows.bind`: binding steps to installed plugins; the built-in default.
 - :mod:`tik_manager5.workflows.convert`: a category's lists as a workflow file.
 - :mod:`tik_manager5.workflows.library`: workflow files in a project, and selection.
+- :mod:`tik_manager5.workflows.selection`: choosing a workflow, and who uses one (engine side,
+  so not imported here).
 - :mod:`tik_manager5.workflows.runner`: :class:`WorkflowRunner`, the one runner.
 - :mod:`tik_manager5.workflows.preview`: what a workflow does in one DCC, without running it.
 - :mod:`tik_manager5.workflows.runs`: run directories, for resuming a failed publish.

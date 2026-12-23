@@ -1,4 +1,4 @@
-"""``workflows.*``: list, get, check, selected, save and delete over JSON-RPC."""
+"""``workflows.*`` over JSON-RPC: reading, saving, converting, previewing, selecting."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from tik_manager5.sidecar.errors import (
     error_for,
 )
 from tik_manager5.store.memory import MemoryStore
-from tik_manager5.workflows import Step, Workflow, WorkflowLibrary
+from tik_manager5.workflows import Step, Workflow, WorkflowLibrary, workflow_from_category
 
 
 @pytest.fixture
@@ -308,6 +308,12 @@ def test_save_needs_manage_settings(api, backend, tmp_path, opened, library):
     for name in ("anim", "../x", "missing"):
         assert _error(call, "workflows.delete", name=name)["code"] == PERMISSION_DENIED
     assert _files(library) == before
+    # Reading needs no more; choosing a workflow needs the right metadata does.
+    assert call("workflows.from_category", category="Model")["name"] == "model"
+    refused = _error(call, "metadata.set", record_id=project, key="fps", value=25)
+    error = _error(call, "workflows.select", record_id=project, name="anim")
+    assert error["code"] == refused["code"] == PERMISSION_DENIED
+    assert call("workflows.users") == {"users": []}
     # The right on the project is what opens it.
     grant(engine, project, "jane", project, ["manage_settings"])
     assert call("workflows.delete", name="anim")["deleted"] is True
@@ -362,15 +368,208 @@ def test_delete_refuses_a_bad_or_unknown_name(opened, library):
     assert c("workflows.get", name="default")["builtin"] is True
 
 
-def test_delete_names_who_still_uses_it(opened, library, monkeypatch):
+def test_delete_names_who_still_uses_it(opened, library):
     c = opened["call"]
-    users = [{"path": "SEQ01", "category": "Animation"}, {"path": "", "label": "Demo"}]
-    monkeypatch.setattr("tik_manager5.sidecar.workflows._workflow_users", lambda *_: users)
     library.write(ANIM)
+    shot = opened["shot"]["id"]
+    c("workflows.select", record_id=shot, name="anim", categories=["Animation"])
+    c("workflows.select", record_id=opened["project"]["id"], name="anim")
     before = _files(library)
     error = _error(c, "workflows.delete", name="anim")
     assert error["code"] == WORKFLOW_ERROR
-    assert "SEQ01 (Animation), Demo" in error["message"]
+    assert "used by Demo, SEQ01/SH010 (Animation)" in error["message"]
     assert _files(library) == before
     deleted = c("workflows.delete", name="anim", force=True)
-    assert deleted["deleted"] is True and deleted["users"] == users
+    assert deleted["deleted"] is True
+    assert [u["path"] for u in deleted["users"]] == ["", "SEQ01/SH010"]
+
+
+def test_select_then_users(opened, library):
+    c = opened["call"]
+    library.write(ANIM)
+    library.write(Workflow(name="rig", steps=ANIM.steps))
+    project, task = opened["project"]["id"], opened["task"]["id"]
+    assert c("workflows.users") == {"users": []}
+    selected = c("workflows.select", record_id=project, name="anim", categories=["Animation"])
+    row = {
+        "record_id": project,
+        "kind": "project",
+        "label": "Demo",
+        "path": "",
+        "category": "Animation",
+        "name": "anim",
+    }
+    assert selected == {"value": {"Animation": "anim"}, "users": [row]}
+    assert c("workflows.selected", record_id=opened["category"]["id"])["name"] == "anim"
+    c("workflows.select", record_id=task, name="rig")
+    assert c("workflows.users", name="anim") == {"users": [row]}
+    (rig,) = c("workflows.users", name="rig")["users"]
+    assert (rig["path"], rig["category"]) == ("SEQ01/SH010/anim", "*")
+    # Back to what the project selects.
+    assert c("workflows.select", record_id=task, name=None) == {"value": None, "users": [row]}
+    assert c("workflows.select", record_id=task, name="default")["value"] == "default"
+
+
+def test_select_refuses_a_bad_name_place_or_category(opened, library):
+    c = opened["call"]
+    library.write(ANIM)
+    project = opened["project"]["id"]
+    for name in ("../x", "Model", "", "anim\n"):
+        error = _error(c, "workflows.select", record_id=project, name=name)
+        assert error["code"] == INVALID_PARAMS, name
+    error = _error(c, "workflows.select", record_id=project, name="missing")
+    assert error["code"] == WORKFLOW_ERROR and "missing" in error["message"]
+    error = _error(c, "workflows.select", record_id=opened["category"]["id"], name="anim")
+    assert error["code"] == INVALID_VALUE
+    # No category ticked is not every category.
+    for categories in ([], [""], [1]):
+        error = _error(c, "workflows.select", record_id=project, name="anim", categories=categories)
+        assert error["code"] == INVALID_PARAMS, categories
+    assert c("workflows.users") == {"users": []}
+
+
+def test_from_category(opened, library):
+    c = opened["call"]
+    definition = {
+        "type": "asset",
+        "validations": ["ngons", "studio_only"],
+        "extracts": ["source"],
+        "settings": {"ngons": {"limit": 3}},
+    }
+    c("settings.set", scope="project", section="categories", key="Model", value=definition)
+    made = c("workflows.from_category", category="Model")
+    plugins = c("plugins.catalog")["plugins"]
+    expected = workflow_from_category("model", "Model", definition, plugins)
+    assert made == {"name": "model", "workflow": expected.to_dict(), "existing": None}
+    assert [s["plugin"] for s in made["workflow"]["steps"]][:3] == [
+        "ngons",
+        "studio_only",
+        "source",
+    ]
+    assert not library.directory.exists()
+
+    # The lists as they stand in the window, not as stored.
+    window = {"validations": [], "extracts": ["alembic"]}
+    made = c("workflows.from_category", category="Model", definition=window)
+    expected = workflow_from_category("model", "Model", window, plugins)
+    assert made["workflow"] == expected.to_dict()
+    error = _error(
+        c, "workflows.from_category", category="Model", definition={"validations": "ngons"}
+    )
+    assert error["code"] == INVALID_VALUE
+
+    c("workflows.save", workflow=made["workflow"])
+    again = c("workflows.from_category", category="Model")
+    assert again["name"] == again["workflow"]["name"] == "model_2"
+    assert again["existing"] is None
+    project = opened["project"]["id"]
+    c("workflows.select", record_id=project, name="model", categories=["Model"])
+    assert c("workflows.from_category", category="Model")["existing"] == "model"
+    assert c("workflows.from_category", category="Rig")["existing"] is None
+    # A project's own default.json is what its other categories publish with.
+    library.write(Workflow(name="default", steps=ANIM.steps))
+    assert c("workflows.from_category", category="Rig")["existing"] == "default"
+    # Selected, but its file is gone.
+    c("workflows.delete", name="model", force=True)
+    assert c("workflows.from_category", category="Model")["existing"] is None
+
+
+def test_from_category_makes_a_valid_name(opened, library):
+    c = opened["call"]
+    lists = {"validations": [], "extracts": ["source"]}
+
+    def name(category):
+        made = c("workflows.from_category", category=category, definition=lists)
+        assert made["workflow"]["label"] == category
+        return made["name"]
+
+    assert name("Look Dev") == "look_dev"
+    # default.json is what every category without a selection publishes with.
+    assert name("Default") == "default_2"
+    long = "x" * 80
+    first = name(long)
+    library.write(Workflow(name=first, steps=ANIM.steps))
+    assert name(long) != first
+
+
+MAYA_ONLY = """
+from tik_manager5.plugins import ValidationResult, Validator
+
+class MayaOnly(Validator):
+    name = "maya_only"
+    dcc = "maya"
+
+    def check(self, context):
+        return ValidationResult.ok()
+"""
+
+
+@pytest.fixture
+def maya_plugin(tmp_path, monkeypatch):
+    commons = tmp_path / "commons"
+    monkeypatch.setenv("TIK_STUDIO", str(commons))
+    folder = commons / "plugins" / "maya"
+    folder.mkdir(parents=True)
+    (folder / "maya_only.py").write_text(MAYA_ONLY)
+
+
+MIXED = {
+    "name": "mixed",
+    "steps": [
+        {"id": "m", "plugin": "maya_only", "kind": "validator"},
+        {"id": "typo", "plugin": "no_such_check", "kind": "validator"},
+        {"id": "source", "plugin": "source", "kind": "extractor"},
+    ],
+}
+
+
+def test_preview(opened, library, maya_plugin):
+    c = opened["call"]
+    dccs = ["maya", "houdini"]
+    got = c("workflows.preview", workflow=MIXED, dccs=dccs)
+    assert got["dccs"] == dccs and list(got["previews"]) == dccs
+    assert got["unknown"] == ["typo"]
+    assert [(p["code"], p["step"]) for p in got["problems"]] == [("unknown_plugin", "typo")]
+    assert got["previews"]["maya"]["unavailable"] == ["typo"]
+    assert got["previews"]["houdini"]["unavailable"] == ["m", "typo"]
+    assert got["previews"]["maya"]["dcc"] == "maya"
+
+    c("workflows.save", workflow=MIXED)
+    assert c("workflows.preview", name="mixed", dccs=dccs) == got
+    # Without dccs: every DCC the catalog lists.
+    assert c("workflows.preview", name="mixed")["dccs"] == c("plugins.catalog")["dccs"]
+
+    assert _error(c, "workflows.preview")["code"] == INVALID_PARAMS
+    both = _error(c, "workflows.preview", name="mixed", workflow=MIXED)
+    assert both["code"] == INVALID_PARAMS
+    assert _error(c, "workflows.preview", name="../x")["code"] == INVALID_PARAMS
+
+
+def test_preview_of_a_workflow_for_one_dcc(opened, maya_plugin):
+    """The other DCCs answer with why it does not run there; the call does not fail."""
+    c = opened["call"]
+    got = c("workflows.preview", workflow=dict(MIXED, dcc="maya"), dccs=["maya", "houdini"])
+    assert got["previews"]["maya"]["unavailable"] == ["typo"]
+    assert list(got["previews"]["houdini"]) == ["error"]
+    assert "the workflow is for maya, not houdini" in got["previews"]["houdini"]["error"]
+    assert got["unknown"] == ["typo"]
+    assert [p["code"] for p in got["problems"]] == ["unknown_plugin"]
+
+
+def test_preview_of_a_broken_workflow(opened):
+    c = opened["call"]
+    steps = [
+        {"id": "a", "plugin": "source", "after": ["b"]},
+        {"id": "b", "plugin": "ngons", "after": ["a"]},
+    ]
+    cases = [
+        ({"workflow": {"name": "draft", "steps": steps}}, "cycle"),
+        ({"workflow": {"name": "draft", "steps": [{"id": "a", "plugin": ""}]}}, "invalid_step"),
+        ({"workflow": {"name": "draft"}}, "invalid"),
+        ({"name": "missing"}, "not_found"),
+    ]
+    for params, code in cases:
+        got = c("workflows.preview", dccs=["maya", "houdini"], **params)
+        assert [p["code"] for p in got["problems"]] == [code]
+        assert [list(x) for x in got["previews"].values()] == [["error"], ["error"]]
+        assert got["unknown"] == []
