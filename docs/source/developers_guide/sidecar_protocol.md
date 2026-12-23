@@ -169,7 +169,7 @@ name). Switch on `code` for broad handling and on `data.type` for the exact case
 | -32015 | `TrackerError`, `TrackerNotFound`, `TrackerNotLinked` | a production tracker answered something unusable (not a Kitsu server, an unknown tracker project or status), or the project is not linked to that tracker |
 | -32016 | `TrackerAuthError` | the tracker refused the login, or this machine has none: log in again (`tracker.login`) |
 | -32017 | `TrackerUnavailable` | the tracker could not be reached (down, wrong address, timeout, 5xx); `data.retryable = true` |
-| -32018 | `WorkflowError` | a publish workflow cannot be read or would not run (missing file, broken graph, unknown plugin); `data.problems` lists `WorkflowProblem`s. `WorkflowConflict`: someone else changed the file, `data.conflict` is true and `data.hash` is its hash now |
+| -32018 | `WorkflowError` | a publish workflow cannot be read or would not run (missing file, broken graph, unknown plugin); `data.problems` lists `WorkflowProblem`s. `WorkflowConflict`: someone else changed the file, `data.conflict` is true and `data.hash` is its hash now. `data.reason` tells the refusals of `workflows.save` and `workflows.delete` apart: `"conflict"`, `"deleted"`, `"exists"`, `"in_use"` |
 | -32019 | `SubmissionError` | an inbox submission cannot be validated, accepted or rejected now (its state, changed files, a missing reason) |
 | -32021 | `SeatError` and its kinds (`SeatUnreachable`, `SeatUnauthorized`, ...) | an external seat's gateway could not be reached or refused; `data.code` says why (`revoked`, `expired`, ...) |
 | -32022 | `StudioNotFound` | the folder holds no studio: studios are made only on purpose (`studio.init`); `data.folder`, and `data.damaged` when it has a studio store without its record |
@@ -2239,12 +2239,15 @@ WorkflowSaved = WorkflowDocument & {     // the file as it is after the call
 }
 WorkflowDeleted = {
   deleted: true, moved_to: string,       // the workflow's path in _deleted
-  users: WorkflowUser[]                  // the places that still select it
+  users: (WorkflowUser | HiddenUser)[]   // the places that still select it
 }
 WorkflowUser = {                         // a place whose own publish_workflow names a workflow
   record_id: Id, kind: "project" | "subproject" | "task",
   label: string, path: string,           // path: "Assets/Hero", "" for the project
   category: string, name: string         // category "*": every (other) category
+}
+HiddenUser = {                           // one the caller may not read: not which place it is
+  hidden: true, kind: "project" | "subproject" | "task", category: string, name: string
 }
 WorkflowPreview = {
   dcc: string,
@@ -2306,7 +2309,8 @@ for every DCC; its plugins are not looked up then.
 - Everything else (`duplicate_role`, `missing_input`, `no_extractor`) is checked in each DCC with
   that DCC's own plugins, and `dccs` lists the DCCs it was found in. Two extractors of different
   DCCs may write the same role: they never run together. A DCC the file is not for, or
-  where a plugin is ambiguous, is not checked.
+  where a plugin is ambiguous, is not checked. `no_extractor` is left out for a DCC
+  that publishes the scene file instead (`fallback`).
 
 #### `workflows.from_category`
 `{handle, category: string, definition?: object | null}` →
@@ -2345,10 +2349,11 @@ name that is not a valid workflow name is -32602; one with no file, other than `
 -32018.
 
 #### `workflows.users`
-`{handle, name?: string | null}` → `{users: WorkflowUser[]}`. Every project, subproject and task
-that sets `publish_workflow` itself, one entry for each category it names, sorted by path then
-category; with `name`, only those naming that workflow. Deleted places, and places the caller may
-not read, are left out.
+`{handle, name?: string | null}` → `{users: WorkflowUser[], hidden: number}`. Every project,
+subproject and task that sets `publish_workflow` itself, one entry for each category it names,
+sorted by path then category; with `name`, only those naming that workflow. Deleted places are
+left out. So are places the caller may not read; `hidden` counts their entries, which stop
+`workflows.delete` too.
 
 #### `workflows.save`
 `{handle, workflow: object, layout?: object | null, expected_hash?: string | null,
@@ -2357,18 +2362,21 @@ overwrite?: boolean}` → `WorkflowSaved`. Writes `<name>.json`, where the name 
 -32018 with `data.problems`, and nothing is written.
 
 `expected_hash` is the `hash` `workflows.get` gave when the workflow was opened, null for a new
-one. When the file is not the one the caller opened, nothing is written:
+one. When the file is not the one the caller opened, nothing is written and `data.reason` says
+which case it is:
 
 | file on disk | `expected_hash` | answer |
 |---|---|---|
 | none | null | written with the document's `version` (1 when missing) |
-| none | a hash | -32018 `WorkflowError`: it was deleted, also with `overwrite` |
-| exists | null | -32018 `WorkflowError`: it already exists |
+| none | a hash | -32018 `WorkflowError`, `reason: "deleted"`: it was deleted, also with `overwrite` |
+| exists | null | -32018 `WorkflowError`, `reason: "exists"`: it already exists |
 | exists | its hash | saved |
-| exists | another hash | -32018 `WorkflowConflict`: `data.conflict` is true and `data.hash` is the file's hash now, null when the file has errors |
+| exists | another hash | -32018 `WorkflowConflict`, `reason: "conflict"`: `data.conflict` is true and `data.hash` is the file's hash now, null when the file has errors |
 
 `overwrite: true` saves over an existing file whatever `expected_hash` says. It is the only way
-to replace a file with errors, which has no hash.
+to replace a file with errors, which has no hash. When the file replaced is not the one
+`expected_hash` is of, a copy of it and its layout goes to `_deleted/` first, named as
+`workflows.delete` names them.
 
 A workflow that differs from the file in anything but `version` is written with the file's
 `version` plus one; the version in the document is not used. One that does not differ is not
@@ -2381,9 +2389,11 @@ to `<metadata root>/workflows/_deleted/` as `<name>-<first 8 of its hash>.json`
 (`<name>-broken.json` when the file has errors) and `.layout.json`. To bring one back, move it to
 `workflows/` under its old name. An older copy there under the same name makes room as `-2`,
 `-3`, and so on, unless it is the same. Refused with -32018 `WorkflowError` naming the places
-while publishes still select the workflow, unless `force` is true. Deleting `default` brings the
-built-in default back. A missing file is -32018, a name that is not a valid workflow name is
--32602.
+while publishes still select the workflow, unless `force` is true: `data.reason` is `"in_use"`
+and `data.users` lists them, as `users` in the result does. Places the caller may not read count
+too, as `HiddenUser`s at the end. Deleting `default` brings the built-in default back, so it is
+not refused for places that select `default`. A missing file is -32018, a name that is not a
+valid workflow name is -32602.
 
 ### inbox (external seats' submissions)
 

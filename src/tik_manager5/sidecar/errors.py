@@ -193,6 +193,8 @@ def error_for(exc: BaseException) -> dict[str, Any] | None:
             data["code"] = exc.code
         if isinstance(exc, WorkflowError):
             data["problems"] = [p.to_dict() for p in exc.problems]
+            if exc.users is not None:
+                data["users"] = exc.users
         if isinstance(exc, WorkflowConflict):
             data["conflict"] = True
             data["hash"] = exc.hash

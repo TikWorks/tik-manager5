@@ -2315,7 +2315,7 @@ Result: `WorkflowCheck`
 
 ### `workflows.delete`
 
-Delete a workflow: its file and layout move to the workflows folder's _deleted folder, from where they can be put back. Needs manage_settings on the project. Fails with WorkflowError naming the places that still select it, unless force is set. Deleting 'default' brings the built-in default back.
+Delete a workflow: its file and layout move to the workflows folder's _deleted folder, from where they can be put back. Needs manage_settings on the project. Fails with WorkflowError naming the places that still select it (data.reason in_use, data.users), unless force is set; places the caller may not read count, without their name. Deleting 'default' brings the built-in default back, so places that select it do not stop that.
 
 Params:
 
@@ -2373,7 +2373,7 @@ Result: `WorkflowPreviews`
 
 ### `workflows.save`
 
-Write a workflow (the file's JSON) and its layout. Needs manage_settings on the project. expected_hash is the hash workflows.get gave when the workflow was opened, null for a new one: a file that is not the one opened is refused unless overwrite is set. A change raises the version by one, whatever version the document carries; the same workflow again writes nothing (saved: false). A layout alone never changes the version.
+Write a workflow (the file's JSON) and its layout. Needs manage_settings on the project. expected_hash is the hash workflows.get gave when the workflow was opened, null for a new one: a file that is not the one opened is refused unless overwrite is set. A change raises the version by one, whatever version the document carries; the same workflow again writes nothing (saved: false). A layout alone never changes the version. A refusal's data.reason is conflict, deleted or exists. A file saved over that is not the one opened is first copied to the _deleted folder.
 
 Params:
 
@@ -2411,14 +2411,14 @@ Result: `WorkflowSelection`
 
 ### `workflows.users`
 
-Every project, subproject and task whose own publish_workflow metadata selects a workflow, one entry for each category it names; with name, only those selecting that one.
+Every project, subproject and task whose own publish_workflow metadata selects a workflow, one entry for each category it names; with name, only those selecting that one. hidden counts the entries of places the caller may not read, which are left out of users.
 
 Params:
 
 - `handle` (string, required): A handle returned by project.open.
 - `name` (string, optional, default `null`, may be null)
 
-Result: `{users: WorkflowUser[]}`
+Result: `{users: WorkflowUser[], hidden: number}`
 
 ## works
 

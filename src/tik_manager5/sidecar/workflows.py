@@ -244,31 +244,41 @@ def _preview_problems(
     result="WorkflowPreviews",
 )
 def _workflows_preview(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
-    from tik_manager5.sidecar.plugins import dcc_registries  # it imports api, which imports us
+    from tik_manager5.sidecar.plugins import (  # it imports api, which imports us
+        dcc_names,
+        dcc_registries,
+    )
 
     if p["name"] is not None:
         _check_name(p["name"])
     workflow, problems = _given(api, p, "workflows.preview")
-    broken = workflow is None or any(x.is_error for x in problems)
+    if workflow is None or any(x.is_error for x in problems):
+        error = str(WorkflowError("the workflow is not valid", problems))
+        dccs = dcc_names(p["dccs"])
+        return {
+            "dccs": dccs,
+            "previews": {dcc: {"error": error} for dcc in dccs},
+            "problems": _problems(problems),
+            "unknown": [],
+        }
     everywhere = PluginRegistry()
     previews: dict[str, Any] = {}
     checks: dict[str, list[Problem]] = {}
     for dcc, registry in dcc_registries(api, p["handle"], dccs=p["dccs"]):
         everywhere._replay(registry, registry.plugins(dcc=dcc))
-        if not broken:
-            checks[dcc] = check_workflow(workflow, registry, dcc)
+        checks[dcc] = check_workflow(workflow, registry, dcc)
         try:
-            if broken:
-                raise WorkflowError("the workflow is not valid", problems)
-            previews[dcc] = preview_workflow(workflow, registry, dcc).to_dict()
+            preview = preview_workflow(workflow, registry, dcc)
         except WorkflowError as exc:
             previews[dcc] = {"error": str(exc)}
-    wiring: list[dict[str, Any]] = []
-    if not broken:
-        # For any DCC: a file for one DCC would look its plugins up in that one alone.
-        union = check_workflow(replace(workflow, dcc="*"), everywhere)
-        lookup, wiring = _preview_problems(union, checks)
-        problems = problems + lookup
+            continue
+        previews[dcc] = preview.to_dict()
+        if preview.fallback:  # the scene file is what gets written there
+            checks[dcc] = [x for x in checks[dcc] if x.code != "no_extractor"]
+    # For any DCC: a file for one DCC would look its plugins up in that one alone.
+    union = check_workflow(replace(workflow, dcc="*"), everywhere)
+    lookup, wiring = _preview_problems(union, checks)
+    problems = problems + lookup
     return {
         "dccs": list(previews),
         "previews": previews,
@@ -353,22 +363,31 @@ def _workflows_select(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     "workflows.users",
     "Every project, subproject and task whose own publish_workflow metadata selects a "
     "workflow, one entry for each category it names; with name, only those selecting that "
-    "one.",
+    "one. hidden counts the entries of places the caller may not read, which are left out "
+    "of users.",
     (HANDLE, Param("name", "string", required=False, nullable=True)),
-    result="{users: WorkflowUser[]}",
+    result="{users: WorkflowUser[], hidden: number}",
 )
 def _workflows_users(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     project, engine = _engine(api, p)
     with project.lock:
-        return {"users": workflow_users(engine, p["name"])}
+        rows = workflow_users(engine, p["name"], hidden=True)
+    users = [u for u in rows if "hidden" not in u]
+    return {"users": users, "hidden": len(rows) - len(users)}
+
+
+#: File names Windows keeps for devices, with any extension.
+_RESERVED = frozenset(
+    ["con", "prn", "aux", "nul", *(f"{port}{n}" for port in ("com", "lpt") for n in range(1, 10))]
+)
 
 
 def _free_name(library: WorkflowLibrary, category: str) -> str:
     """An unused workflow name made from a category's. Never ``default``: that file is what
-    every category without a workflow of its own publishes with."""
+    every category without a workflow of its own publishes with. Nor one Windows reserves."""
     base = re.sub(r"[^a-z0-9_-]", "_", category.lower()).lstrip("_-")[:56] or "workflow"
     name, n = base, 2
-    while name == DEFAULT_NAME or library.exists(name):
+    while name == DEFAULT_NAME or name in _RESERVED or library.exists(name):
         name = f"{base}_{n}"
         n += 1
     return name
@@ -449,6 +468,11 @@ def _content(workflow: Workflow) -> str:
     return canonical.content_hash(replace(workflow, version=1).to_dict())
 
 
+def _was_opened(library: WorkflowLibrary, name: str, expected_hash: str | None) -> bool:
+    """Whether the file is the one ``expected_hash`` is of. One with errors never is."""
+    return expected_hash is not None and expected_hash == _document(library, name)["hash"]
+
+
 def _next_version(
     library: WorkflowLibrary, workflow: Workflow, expected_hash: str | None, overwrite: bool
 ) -> int | None:
@@ -457,13 +481,15 @@ def _next_version(
     name = workflow.name
     if not library.exists(name):
         if expected_hash is not None:
-            raise WorkflowError(f"workflow {name!r} was deleted since you opened it")
+            raise WorkflowError(
+                f"workflow {name!r} was deleted since you opened it", reason="deleted"
+            )
         return workflow.version
     current, problems = library.read(name)
     readable = current is not None and not any(x.is_error for x in problems)
     if not overwrite:
         if expected_hash is None:
-            raise WorkflowError(f"workflow {name!r} already exists")
+            raise WorkflowError(f"workflow {name!r} already exists", reason="exists")
         disk_hash = current.hash if readable else None
         if expected_hash != disk_hash:
             raise WorkflowConflict(
@@ -484,7 +510,8 @@ def _next_version(
     "null for a new one: a file that is not the one opened is refused unless overwrite is "
     "set. A change raises the version by one, whatever version the document carries; the "
     "same workflow again writes nothing (saved: false). A layout alone never changes the "
-    "version.",
+    "version. A refusal's data.reason is conflict, deleted or exists. A file saved over "
+    "that is not the one opened is first copied to the _deleted folder.",
     (
         HANDLE,
         Param("workflow", "object", description="The file's JSON; its name is the file's name."),
@@ -521,6 +548,8 @@ def _workflows_save(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
         library = library_for(engine)
         version = _next_version(library, workflow, p["expected_hash"], p["overwrite"])
         if version is not None:
+            if library.exists(name) and not _was_opened(library, name, p["expected_hash"]):
+                library.keep_copy(name)
             library.write(replace(workflow, version=version), overwrite=True)
         if layout is not None and layout != library.read_layout(name):
             library.write_layout(name, layout)
@@ -533,12 +562,22 @@ def _place(user: dict[str, Any]) -> str:
     return where if category == "*" else f"{where} ({category})"
 
 
+def _places(users: list[dict[str, Any]]) -> str:
+    """The places in a sentence: "SEQ01, Assets/Hero (Model) and 2 places you may not see"."""
+    shown = ", ".join(_place(u) for u in users if "hidden" not in u)
+    n = sum("hidden" in u for u in users)
+    unseen = f"{n} place{'' if n == 1 else 's'} you may not see" if n else ""
+    return " and ".join(x for x in (shown, unseen) if x)
+
+
 @method(
     "workflows.delete",
     "Delete a workflow: its file and layout move to the workflows folder's _deleted "
     "folder, from where they can be put back. Needs manage_settings on the project. Fails "
-    "with WorkflowError naming the places that still select it, unless force is set. "
-    "Deleting 'default' brings the built-in default back.",
+    "with WorkflowError naming the places that still select it (data.reason in_use, "
+    "data.users), unless force is set; places the caller may not read count, without "
+    "their name. Deleting 'default' brings the built-in default back, so places that "
+    "select it do not stop that.",
     (
         HANDLE,
         NAME,
@@ -559,9 +598,13 @@ def _workflows_delete(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
         _authorize_write(engine)
         _check_name(name)
         library = library_for(engine)
-        users = workflow_users(engine, name)
-        if users and not p["force"] and library.exists(name):
-            places = ", ".join(_place(u) for u in users)
-            raise WorkflowError(f"workflow {name!r} is still used by {places}")
+        users = workflow_users(engine, name, hidden=True)
+        # Without default.json its publishes go on with the built-in default.
+        if users and name != DEFAULT_NAME and not p["force"] and library.exists(name):
+            raise WorkflowError(
+                f"workflow {name!r} is still used by {_places(users)}",
+                reason="in_use",
+                users=users,
+            )
         moved_to = library.remove(name)
         return {"deleted": True, "moved_to": str(moved_to), "users": users}

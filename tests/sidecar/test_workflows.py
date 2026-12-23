@@ -216,6 +216,7 @@ def test_save_refuses_a_stale_hash(opened, library):
     assert error["code"] == WORKFLOW_ERROR and "changed by someone else" in error["message"]
     assert error["data"]["type"] == "WorkflowConflict"
     assert error["data"]["conflict"] is True and error["data"]["hash"] == theirs.hash
+    assert error["data"]["reason"] == "conflict"
     assert _files(library) == before
 
     saved = c(
@@ -228,11 +229,16 @@ def test_save_refuses_a_taken_name_and_a_deleted_file(opened, library):
     c = opened["call"]
     error = _error(c, "workflows.save", workflow=ANIM.to_dict(), expected_hash=ANIM.hash)
     assert error["code"] == WORKFLOW_ERROR and "was deleted" in error["message"]
+    assert error["data"]["reason"] == "deleted"
+    # Saving over someone's file is not bringing back one they deleted.
+    params = {"workflow": ANIM.to_dict(), "expected_hash": ANIM.hash, "overwrite": True}
+    assert _error(c, "workflows.save", **params)["data"]["reason"] == "deleted"
     assert not library.directory.exists()
     library.write(ANIM)
     before = _files(library)
     error = _error(c, "workflows.save", workflow=ANIM.to_dict())
     assert error["code"] == WORKFLOW_ERROR and "already exists" in error["message"]
+    assert error["data"]["reason"] == "exists" and "users" not in error["data"]
     assert _files(library) == before
 
 
@@ -249,6 +255,59 @@ def test_save_over_a_broken_file(opened, library):
     assert error["data"]["conflict"] is True and error["data"]["hash"] is None
     saved = c("workflows.save", workflow=ANIM.to_dict(), overwrite=True)
     assert (saved["saved"], saved["version"], saved["problems"]) == (True, 3, [])
+
+
+def test_overwrite_keeps_a_copy_of_what_was_not_opened(opened, library):
+    c = opened["call"]
+    document = ANIM.to_dict()
+    opened_hash = c("workflows.save", workflow=document, layout=LAYOUT)["hash"]
+    aside = library.directory / "_deleted"
+    # The file the editor opened: what is in it was seen.
+    mine = _changed(document, limit=1)
+    c("workflows.save", workflow=mine, expected_hash=opened_hash, overwrite=True)
+    assert not aside.exists()
+    # Someone else's change, though the same steps again write nothing and copy nothing.
+    c("workflows.save", workflow=mine, expected_hash=opened_hash, overwrite=True)
+    assert not aside.exists()
+    theirs = library.load("anim")
+    c("workflows.save", workflow=document, expected_hash=opened_hash, overwrite=True)
+    stem = "anim-" + theirs.hash.split(":")[1][:8]
+    assert sorted(p.name for p in aside.iterdir()) == [f"{stem}.json", f"{stem}.layout.json"]
+    assert (aside / f"{stem}.json").read_text(encoding="utf-8") == theirs.dumps()
+    # A file with errors never has a hash to have been opened with.
+    library.path("anim").write_text("{ by hand")
+    c("workflows.save", workflow=document, overwrite=True)
+    assert (aside / "anim-broken.json").read_text() == "{ by hand"
+    assert library.read("anim")[1] == []
+
+
+def test_a_file_that_is_not_utf8_is_a_row_with_an_error(opened, library):
+    c = opened["call"]
+    library.write(ANIM)
+    text = '{"name": "latin", "label": "caf\u00e9", "steps": []}'.encode("latin-1")
+    path = library.path("latin")
+    path.write_bytes(text)
+    rows = c("workflows.list")["workflows"]
+    assert [(w["name"], w["errors"], w["hash"]) for w in rows] == [
+        ("anim", 0, ANIM.hash),
+        ("latin", 1, None),
+    ]
+    got = c("workflows.get", name="latin")
+    assert got["workflow"] is None and [p["code"] for p in got["problems"]] == ["unreadable"]
+    got = c("workflows.preview", name="latin", dccs=["maya"])
+    assert [p["code"] for p in got["problems"]] == ["unreadable"]
+
+    document = dict(ANIM.to_dict(), name="latin")
+    error = _error(c, "workflows.save", workflow=document)
+    assert error["data"]["reason"] == "exists"
+    saved = c("workflows.save", workflow=document, overwrite=True)
+    assert saved["saved"] is True and saved["problems"] == []
+    kept = library.directory / "_deleted" / "latin-broken.json"
+    assert kept.read_bytes() == text
+
+    path.write_bytes(text)
+    assert c("workflows.delete", name="latin")["moved_to"] == str(kept)
+    assert kept.read_bytes() == text and not path.exists()
 
 
 def test_save_refuses_an_invalid_document_and_a_bad_name(opened, library):
@@ -273,14 +332,14 @@ def test_save_refuses_an_invalid_document_and_a_bad_name(opened, library):
     assert not library.directory.exists()
 
 
-def test_save_needs_manage_settings(api, backend, tmp_path, opened, library):
+@pytest.fixture
+def jane(api, backend, tmp_path, opened):
+    """Jane Doe's calls into the project. She is external: she has only what ``grant`` gives."""
     engine = api.project(opened["handle"]).engine
-    project = opened["project"]["id"]
-    engine.create_principal(project, "Jane Doe")
-    grant(engine, project, "jane", project, ["read_meta"])
+    engine.create_principal(opened["project"]["id"], "Jane Doe", "external")
     dispatcher = Dispatcher(
         SidecarApi(
-            Principal("jane", "Jane Doe"),
+            Principal("jane", "Jane Doe", "external"),
             store_factory=lambda root, actor: MemoryStore(actor, backend),
             host="ws2",
         )
@@ -291,6 +350,14 @@ def test_save_needs_manage_settings(api, backend, tmp_path, opened, library):
     def call(method, **params):
         return dispatcher.call(method, {"handle": handle, **params})
 
+    return call
+
+
+def test_save_needs_manage_settings(api, opened, library, jane):
+    engine = api.project(opened["handle"]).engine
+    project = opened["project"]["id"]
+    grant(engine, project, "jane", project, ["read_meta"])
+    call = jane
     refused = _error(
         call, "settings.set", scope="project", section="preview", key="codec", value="h264"
     )
@@ -313,7 +380,7 @@ def test_save_needs_manage_settings(api, backend, tmp_path, opened, library):
     refused = _error(call, "metadata.set", record_id=project, key="fps", value=25)
     error = _error(call, "workflows.select", record_id=project, name="anim")
     assert error["code"] == refused["code"] == PERMISSION_DENIED
-    assert call("workflows.users") == {"users": []}
+    assert call("workflows.users") == {"users": [], "hidden": 0}
     # The right on the project is what opens it.
     grant(engine, project, "jane", project, ["manage_settings"])
     assert call("workflows.delete", name="anim")["deleted"] is True
@@ -378,10 +445,56 @@ def test_delete_names_who_still_uses_it(opened, library):
     error = _error(c, "workflows.delete", name="anim")
     assert error["code"] == WORKFLOW_ERROR
     assert "used by Demo, SEQ01/SH010 (Animation)" in error["message"]
+    assert error["data"]["reason"] == "in_use"
+    assert error["data"]["users"] == c("workflows.users", name="anim")["users"]
     assert _files(library) == before
     deleted = c("workflows.delete", name="anim", force=True)
     assert deleted["deleted"] is True
     assert [u["path"] for u in deleted["users"]] == ["", "SEQ01/SH010"]
+
+
+def test_delete_counts_places_the_caller_may_not_read(api, opened, library, jane):
+    c = opened["call"]
+    library.write(ANIM)
+    engine = api.project(opened["handle"]).engine
+    project, seq = opened["project"]["id"], opened["seq"]["id"]
+    other = c("create.subproject", parent_id=project, name="SECRET", subproject_type="sequence")
+    c("workflows.select", record_id=other["id"], name="anim", categories=["Model", "Rig"])
+    grant(engine, project, "jane", project, ["manage_settings"])
+    grant(engine, project, "jane", seq, ["read_meta"])
+    hidden = [
+        {"hidden": True, "kind": "subproject", "category": category, "name": "anim"}
+        for category in ("Model", "Rig")
+    ]
+
+    assert jane("workflows.users", name="anim") == {"users": [], "hidden": 2}
+    error = _error(jane, "workflows.delete", name="anim")
+    assert error["message"].endswith("is still used by 2 places you may not see")
+    assert (error["data"]["reason"], error["data"]["users"]) == ("in_use", hidden)
+    c("workflows.select", record_id=seq, name="anim")
+    (shown,) = jane("workflows.users", name="anim")["users"]
+    error = _error(jane, "workflows.delete", name="anim")
+    assert error["message"].endswith("used by SEQ01 and 2 places you may not see")
+    assert error["data"]["users"] == [shown, *hidden]
+    assert "SECRET" not in json.dumps(error) and other["id"] not in json.dumps(error)
+    assert library.exists("anim")
+    c("workflows.select", record_id=other["id"], name=None, categories=["Rig"])
+    error = _error(jane, "workflows.delete", name="anim")
+    assert error["message"].endswith("used by SEQ01 and 1 place you may not see")
+    deleted = jane("workflows.delete", name="anim", force=True)
+    assert deleted["users"] == [shown, hidden[0]]
+    # Nothing is hidden from someone who may read everything.
+    assert c("workflows.users", name="anim")["hidden"] == 0
+
+
+def test_default_is_deleted_though_a_place_names_it(opened, library):
+    """A publish there goes on with the built-in default."""
+    c = opened["call"]
+    library.write(Workflow(name="default", steps=ANIM.steps))
+    c("workflows.select", record_id=opened["seq"]["id"], name="default")
+    deleted = c("workflows.delete", name="default")
+    assert [u["path"] for u in deleted["users"]] == ["SEQ01"]
+    assert c("workflows.selected", record_id=opened["category"]["id"])["builtin"] is True
 
 
 def test_select_then_users(opened, library):
@@ -389,7 +502,7 @@ def test_select_then_users(opened, library):
     library.write(ANIM)
     library.write(Workflow(name="rig", steps=ANIM.steps))
     project, task = opened["project"]["id"], opened["task"]["id"]
-    assert c("workflows.users") == {"users": []}
+    assert c("workflows.users") == {"users": [], "hidden": 0}
     selected = c("workflows.select", record_id=project, name="anim", categories=["Animation"])
     row = {
         "record_id": project,
@@ -402,7 +515,7 @@ def test_select_then_users(opened, library):
     assert selected == {"value": {"Animation": "anim"}, "users": [row]}
     assert c("workflows.selected", record_id=opened["category"]["id"])["name"] == "anim"
     c("workflows.select", record_id=task, name="rig")
-    assert c("workflows.users", name="anim") == {"users": [row]}
+    assert c("workflows.users", name="anim") == {"users": [row], "hidden": 0}
     (rig,) = c("workflows.users", name="rig")["users"]
     assert (rig["path"], rig["category"]) == ("SEQ01/SH010/anim", "*")
     # Back to what the project selects.
@@ -425,7 +538,7 @@ def test_select_refuses_a_bad_name_place_or_category(opened, library):
     for categories in ([], [""], [1]):
         error = _error(c, "workflows.select", record_id=project, name="anim", categories=categories)
         assert error["code"] == INVALID_PARAMS, categories
-    assert c("workflows.users") == {"users": []}
+    assert c("workflows.users") == {"users": [], "hidden": 0}
 
 
 def test_from_category(opened, library):
@@ -486,6 +599,8 @@ def test_from_category_makes_a_valid_name(opened, library):
     assert name("Look Dev") == "look_dev"
     # default.json is what every category without a selection publishes with.
     assert name("Default") == "default_2"
+    # Windows has no file of these names, whatever the extension.
+    assert [name(n) for n in ("Aux", "COM1", "Com")] == ["aux_2", "com1_2", "com"]
     long = "x" * 80
     first = name(long)
     library.write(Workflow(name=first, steps=ANIM.steps))
@@ -601,6 +716,20 @@ def test_preview_checks_wiring_per_dcc(opened, cache_plugins):
     assert list(got["previews"]["maya"]) == ["error"]
     assert got["previews"]["houdini"]["unavailable"] == ["m_cache", "m_other"]
 
+    # Houdini has none of the extracts, so it publishes the scene file: files are written.
+    got = c("workflows.preview", workflow=_extracts("m_cache"), dccs=dccs)
+    assert got["previews"]["houdini"]["fallback"] == "source"
+    assert got["problems"] == []
+
+
+def test_preview_says_when_no_step_writes_files(opened, cache_plugins, monkeypatch):
+    """Without a scene extractor to fall back on, it is true, in the DCCs it is true for."""
+    monkeypatch.setattr("tik_manager5.sidecar.plugins.builtin_folder", lambda: None)
+    dccs = ["maya", "houdini"]
+    got = opened["call"]("workflows.preview", workflow=_extracts("m_cache"), dccs=dccs)
+    assert got["previews"]["houdini"]["fallback"] == ""
+    assert [(p["code"], p["dccs"]) for p in got["problems"]] == [("no_extractor", ["houdini"])]
+
 
 def test_preview_reports_a_problem_of_several_dccs_once(opened, cache_plugins):
     c = opened["call"]
@@ -655,8 +784,10 @@ def test_preview_ambiguous_plugin(opened, tmp_path, monkeypatch):
     assert [p["code"] for p in got["problems"]] == ["ambiguous_plugin"]
 
 
-def test_preview_of_a_broken_workflow(opened):
+def test_preview_of_a_broken_workflow(opened, monkeypatch):
     c = opened["call"]
+    # Nothing can be said of the plugins, so they are not loaded.
+    monkeypatch.setattr("tik_manager5.sidecar.plugins.load_plugins", None)
     steps = [
         {"id": "a", "plugin": "source", "after": ["b"]},
         {"id": "b", "plugin": "ngons", "after": ["a"]},

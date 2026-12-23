@@ -152,6 +152,11 @@ def _plugins_catalog(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def dcc_names(dccs: Iterable[str] | None = None) -> list[str]:
+    """``dccs`` in lower case; without any, every DCC Tik Manager ships plugins for."""
+    return [str(d).lower() for d in (dccs or builtin_dccs(CATALOG_DCCS))]
+
+
 def dcc_registries(
     api: SidecarApi,
     handle: str | None,
@@ -159,12 +164,12 @@ def dcc_registries(
     dccs: Iterable[str] | None = None,
     entry_points: bool = True,
 ) -> Iterator[tuple[str, PluginRegistry]]:
-    """``(dcc, its plugins)`` for each of ``dccs`` (default: every DCC Tik Manager ships
-    plugins for), with Tik Manager's own plugins and the studio, project and user folders'."""
+    """``(dcc, its plugins)`` for each of ``dccs`` (see :func:`dcc_names`), with Tik Manager's own
+    plugins and the studio, project and user folders'."""
     root = api.project(handle).engine.project_root if handle else None
     builtin = builtin_folder()
     folders = ([builtin] if builtin else []) + default_plugin_folders(root)
-    for dcc in [str(d).lower() for d in (dccs or builtin_dccs(CATALOG_DCCS))]:
+    for dcc in dcc_names(dccs):
         registry = PluginRegistry()
         load_plugins(registry, dcc, folders=folders, entry_points=entry_points)
         yield dcc, registry
