@@ -2061,7 +2061,7 @@ class Session:
             shutil.copy2(source, target)
             return [("scene", target)]
 
-        # No plugin is loaded here: the category's validators are recorded as unavailable.
+        # No plugin is loaded here: the required validators are recorded as unavailable.
         required = self.engine.required_validations(ctx.work_version_id)
         validations = [
             _validation_entry(
@@ -3794,8 +3794,11 @@ def _validation_entry(plugin, label, version, target, state, message, ignorable,
 
 
 def _workflow_validations(runner, result, reasons, required) -> list:
-    """Every validator step's result as the engine records it, then the category's required
-    validators that were not steps: ``not_run`` when loaded here, else ``unavailable``."""
+    """Every validator's result as the engine records it (its worst, when several steps run
+    it), then the required validators that were not steps: ``not_run`` when loaded here, else
+    ``unavailable``."""
+    from tik_manager5.engine.gates import STATES, worst_per_validator
+
     registry = getattr(runner, "registry", None)
     dcc = getattr(runner, "dcc", None)
 
@@ -3807,16 +3810,14 @@ def _workflow_validations(runner, result, reasons, required) -> list:
 
     ran = {r.step: r for r in result.steps}
     entries = []
-    seen = set()
     for step in result.provenance()["steps"]:
-        if step.get("kind") != "validator" or step["plugin"] in seen:
+        if step.get("kind") != "validator":
             continue
         name = step["plugin"]
-        seen.add(name)
         found = info(name)
         outcome = ran.get(step["id"])
         state = outcome.state if outcome is not None else "not_run"
-        if state not in ("ok", "warning", "failed", "skipped"):
+        if state not in STATES:  # blocked by an earlier failure
             state = "not_run"
         validation = getattr(outcome, "validation", None)
         ignorable = (
@@ -3837,6 +3838,8 @@ def _workflow_validations(runner, result, reasons, required) -> list:
                 reasons,
             )
         )
+    entries = worst_per_validator(entries)
+    seen = {entry["plugin"] for entry in entries}
     for name in required:
         if name in seen:
             continue

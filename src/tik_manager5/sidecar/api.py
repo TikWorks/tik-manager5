@@ -1899,8 +1899,7 @@ def _works_direct_publish(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     dcc = p["dcc"] or (STANDALONE if source.is_dir() else dcc_for_file(source))
     validations = validate_file(engine, p["category_id"], source, dcc=dcc, name=p["name"])
     if validations is not None:
-        required = engine.category_definition_of(p["category_id"]).get("validations") or []
-        check_validations(validations, required)
+        check_validations(validations, *engine.required_of(p["category_id"]))
     with project.lock:
         work, work_version, record = engine.direct_publish(
             p["category_id"],

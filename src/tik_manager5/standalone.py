@@ -5,17 +5,21 @@ a DCC (written for ``standalone`` or for any DCC) run in the hub's process over 
 version's file, as inbox validation does (decision 0007): ``get_scene_file()`` names the
 file and nothing is opened. A validator the category names that needs a DCC is recorded
 as ``unavailable``, so the publish version says honestly what was and was not checked, and
-the engine's gates decide.
+the engine's gates decide. When the category's publishes run a workflow file, its validator
+steps run instead of the category's list, with their own settings and conditions.
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from tik_manager5.engine.gates import worst_per_validator
 from tik_manager5.plugins.api import PluginContext, ValidationState, Validator
 from tik_manager5.plugins.dcc import BaseDccHandler
 from tik_manager5.plugins.registry import PluginRegistry
+from tik_manager5.workflows import Workflow, WorkflowRunner
 
 __all__ = [
     "STANDALONE",
@@ -63,8 +67,8 @@ def standalone_validations(
     work_version_id: str,
     registry: PluginRegistry | None = None,
 ) -> list[dict[str, Any]] | None:
-    """The category's validators run over the work version's file, as the engine records
-    them. None when the category names none (the publish is not held to any)."""
+    """The validators a publish must show (``Engine.required_validations``) run over the
+    work version's file, as the engine records them. None when there are none."""
     work_version = engine.get(work_version_id)
     work = engine.get(work_version.parent_id)
     return validate_file(
@@ -87,9 +91,21 @@ def validate_file(
     dcc_version: str = "",
     registry: PluginRegistry | None = None,
 ) -> list[dict[str, Any]] | None:
-    """The validators the category ``category_id`` names, run over ``path`` (a file or a
-    folder, in the project or not yet copied in: Direct Publish checks before it copies).
-    None when the category names none."""
+    """The validators the category ``category_id`` names, or the workflow file its
+    publishes run, over ``path`` (a file or a folder, in the project or not yet copied in:
+    Direct Publish checks before it copies). None when there are none."""
+    workflow = engine.publish_workflow_of(category_id)
+    if workflow is not None:
+        if registry is None:
+            registry = standalone_registry(engine.project_root)
+        handler = SnapshotFile(dcc or STANDALONE, Path(path), dcc_version)
+        runner = WorkflowRunner(registry, STANDALONE, dcc_handler=handler)
+        context = runner.context(
+            category=engine.label(category_id),
+            name=name,
+            metadata=dict(engine.metadata(category_id).values),
+        )
+        return _workflow_results(runner, context, workflow) or None
     definition = engine.category_definition_of(category_id)
     names = list(definition.get("validations") or [])
     if not names:
@@ -125,6 +141,36 @@ def validate_file(
         state = _STATES.get(result.state, "failed")
         entries.append(_entry(validator, info.label, state, result.message, result.ignorable))
     return entries
+
+
+def _workflow_results(
+    runner: WorkflowRunner, context: PluginContext, workflow: Workflow
+) -> list[dict[str, Any]]:
+    """The validator steps of a workflow file, run with no DCC. Nothing is extracted, so a
+    check of the extracted files is skipped."""
+    steps, found = [], {}
+    for step in workflow.steps:
+        if step.kind != "validator":
+            continue
+        try:
+            info = runner.registry.get("validator", step.plugin, STANDALONE)
+        except KeyError:
+            message = "Needs a DCC; not run."
+            found[step.id] = _entry(step.plugin, step.plugin, "unavailable", message, True)
+            continue
+        message = "Checks extracted files; this publish extracts none."
+        found[step.id] = _entry(step.plugin, info.label, "skipped", message, True)
+        needs = step.requires or getattr(info.plugin, "requires", ())
+        if getattr(info.plugin, "target", "scene") == "scene" and not needs:
+            steps.append(replace(step, after=()))
+    if steps:
+        checks = replace(workflow, dcc="*", steps=tuple(steps))
+        for result in runner.run_workflow(checks, context).steps:
+            ignorable = result.validation is None or result.validation.ignorable
+            found[result.step].update(
+                state=result.state, message=result.message, ignorable=ignorable
+            )
+    return worst_per_validator(found.values())
 
 
 def _entry(plugin: str, label: str, state: str, message: str, ignorable: bool) -> dict:

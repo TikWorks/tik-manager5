@@ -1214,6 +1214,81 @@ def test_the_workflow_named_for_one_publish_is_the_selected_file(file_session, p
     assert file_session._selected_file(ctx) is None
 
 
+def _category_validations(project, *names):
+    engine = project["engine"]
+    definition = dict(engine.settings().section("categories")["Animation"])
+    engine.set_setting("categories", "Animation", dict(definition, validations=list(names)))
+
+
+def test_removing_a_check_in_the_workflow_does_not_refuse_the_publish(file_session, project):
+    _category_validations(project, "ngons", "strict", "names")  # the file has no names step
+    result = file_session.publish(notes="n")
+    assert result.ok, (result.message, result.details)
+    recorded = result.publish_version.body["validations"]
+    assert "names" not in [v["plugin"] for v in recorded]
+
+
+def test_naming_another_workflow_for_one_run_cannot_drop_a_required_check(file_session, project):
+    from tik_manager5.workflows import Step, Workflow, library_for
+
+    _rewrite_workflow(
+        project,
+        lambda steps: [
+            dataclasses.replace(s, kind="validator") if s.plugin == "strict" else s for s in steps
+        ],
+    )
+    library_for(project["engine"]).write(
+        Workflow(name="slim", steps=(Step("ngons", "ngons"), Step("source", "source")))
+    )
+    result = file_session.publish(notes="n", workflow="slim")
+    assert not result.ok
+    assert "Strict is required by the publish workflow and did not run" in result.message
+
+
+def test_two_steps_of_one_validator_record_the_worst_result(file_session, project):
+    from tik_manager5 import plugins
+    from tik_manager5.workflows import Condition, Step
+
+    class Limit(plugins.Validator):
+        name = "limit"
+        ignorable = True
+        settings = {"most": plugins.Setting(10, type="int")}
+
+        def check(self, context):
+            if context.settings["most"] < 5:
+                return plugins.ValidationResult.failed("Over the limit.")
+            return plugins.ValidationResult.ok("Under the limit.")
+
+    file_session._plugin_runner().registry.register(Limit)
+    never = Condition("metadata", "no_such_key", "equals", "x")
+    _rewrite_workflow(
+        project,
+        lambda steps: [
+            Step("limit_a", "limit", kind="validator"),
+            Step("limit_b", "limit", kind="validator", settings={"most": 1}),
+            Step("limit_c", "limit", kind="validator", when=never),
+            *steps,
+        ],
+    )
+    result = file_session.publish(notes="n", ignore={"limit": "agreed with the lead"})
+    assert result.ok, (result.message, result.details)
+    entries = [v for v in result.publish_version.body["validations"] if v["plugin"] == "limit"]
+    assert [(v["state"], v["ignored"], v["reason"]) for v in entries] == [
+        ("failed", True, "agreed with the lead")
+    ]
+    assert entries[0]["message"] == "Over the limit."
+
+
+def test_a_workflow_check_this_dcc_does_not_have_is_recorded_unavailable(file_session, project):
+    from tik_manager5.workflows import Step
+
+    _rewrite_workflow(project, lambda steps: [Step("gone", "gone_check", kind="validator"), *steps])
+    result = file_session.publish(notes="n")
+    assert result.ok, (result.message, result.details)
+    states = {v["plugin"]: v["state"] for v in result.publish_version.body["validations"]}
+    assert states["gone_check"] == "unavailable"
+
+
 @pytest.mark.parametrize("name", ["abc", "alembic"])  # the step's id, or its plugin
 def test_an_optional_extract_of_a_workflow_file_can_be_switched_off(file_session, name):
     result = file_session.publish(notes="n", skip=[name])

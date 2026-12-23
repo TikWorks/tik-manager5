@@ -293,6 +293,7 @@ class Works:
         notes: str,
         validations: Iterable[Mapping[str, Any]] | None = None,
         required: Iterable[str] = (),
+        required_source: str = "category",
         role: str = SNAPSHOT_ROLE,
     ):
         """TM4's Publish Snapshot: publish a work version's file or folder as it is. The
@@ -341,6 +342,7 @@ class Works:
             notes=notes.strip(),
             validations=validations,
             required=list(required),
+            required_source=required_source,
             snapshot=snapshot,
         )
 
