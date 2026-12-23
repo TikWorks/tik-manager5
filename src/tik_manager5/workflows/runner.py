@@ -21,8 +21,10 @@ Rules, in the order the runner applies them to each step:
    requires its role fails instead (rule 4).
 3. **Condition.** A step whose ``when`` does not hold is skipped.
 4. **Inputs.** A step whose required role no earlier step wrote in this run is skipped when
-   a step that would have written it was skipped or left out, so a skip travels down to
-   every step that needs the missing file. Otherwise, or when such a step failed, it fails.
+   every step that would have written it was left out or skipped on purpose (its condition,
+   or a skip that travelled to it), so the skip travels on to every step that needs the
+   missing file. Otherwise it fails: also when such a step ran and wrote nothing, or said
+   while it ran that it does not apply (``PluginSkipped``).
 5. **Output.** The first step that writes or reads the package asks for the output
    folder: ``output_dir``, or ``prepare()``, which the bridge uses to claim the
    publish version number only once the scene validators passed.
@@ -390,31 +392,30 @@ def _skipped_writer(
     bound: BoundWorkflow,
     upstream: frozenset[str],
     missing: Iterable[str],
-    by_id: Mapping[str, StepResult],
+    on_purpose: set[str],
 ) -> str:
     """The label of the step whose skip explains the ``missing`` roles, or "" when a skip
-    does not explain every one of them: a step that writes one failed, or none was skipped."""
+    does not explain every one of them. Only a step in ``on_purpose`` (left out, or skipped
+    before it ran) explains one; a step that ran, failed or was blocked does not."""
     first = ""
     for role in missing:
-        # What a step that is not loaded would have written may not be known: it may be
-        # this role, unless the step is a validator, which writes nothing.
         writers = [(s.id, s.info.label) for s in bound.steps if role in s.produces]
         writers += [
             (s.id, s.info.label if s.info is not None else s.step.plugin)
             for s in bound.left_out
-            if (s.kind != "validator" if s.produces is None else role in s.produces)
+            if role in (s.produces or ())
+        ]
+        # What a step that is not loaded would have written may not be known: it may be
+        # this role, unless the step is a validator, which writes nothing.
+        writers += [
+            (s.id, s.step.plugin)
+            for s in bound.left_out
+            if s.produces is None and s.kind != "validator"
         ]
         writers = [(step_id, label) for step_id, label in writers if step_id in upstream]
-        if any(by_id[step_id].state in ("failed", "blocked") for step_id, _ in writers):
+        if not writers or any(step_id not in on_purpose for step_id, _ in writers):
             return ""
-        skipped = [
-            label
-            for step_id, label in writers
-            if by_id[step_id].state in ("skipped", "unavailable")
-        ]
-        if not skipped:
-            return ""
-        first = first or skipped[0]
+        first = first or writers[0][1]
     return first
 
 
@@ -605,6 +606,8 @@ class WorkflowRunner(PublishRunner):
         hashes: dict[str, str] = {}
         by_id: dict[str, StepResult] = {}
         stopped: set[str] = set()
+        #: The steps that did not run on purpose: only their skip travels (rule 4).
+        on_purpose = {left.id for left in bound.left_out}
 
         def tell(event: dict[str, Any]) -> None:
             if progress is None:
@@ -639,6 +642,7 @@ class WorkflowRunner(PublishRunner):
                     hashes,
                     by_id,
                     stopped,
+                    on_purpose,
                     ignore,
                     run,
                     scene_hash,
@@ -679,6 +683,7 @@ class WorkflowRunner(PublishRunner):
         hashes: dict[str, str],
         by_id: Mapping[str, StepResult],
         stopped: set[str],
+        on_purpose: set[str],
         ignore: frozenset[str],
         run: RunDir | None,
         scene_hash: str | None,
@@ -717,6 +722,7 @@ class WorkflowRunner(PublishRunner):
         if condition is not None:
             actual = self._condition_value(condition, context, settings)
             if not condition.holds(actual):
+                on_purpose.add(step.id)
                 return result(
                     "skipped",
                     f"Skipped: {_source(condition)} is {json.dumps(actual, default=str)}.",
@@ -726,8 +732,9 @@ class WorkflowRunner(PublishRunner):
         roles = {e.role for e in available}
         missing = [r for r in step.requires if r not in roles]
         if missing:
-            writer = _skipped_writer(bound, upstream, missing, by_id)
+            writer = _skipped_writer(bound, upstream, missing, on_purpose)
             if writer:
+                on_purpose.add(step.id)
                 return result("skipped", f"Skipped: {writer} did not run.")
             message = "{} needs {}, which no earlier step wrote in this run.".format(
                 step.info.label,

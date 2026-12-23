@@ -201,6 +201,17 @@ def test_metadata_that_selects_no_file_keeps_the_categorys_list(engine, shot, se
     assert engine.required_source(selected.id) == "category"
 
 
+def test_unreadable_metadata_keeps_the_categorys_list(engine, selected, monkeypatch):
+    """The publish window reads it as empty and publishes with the category."""
+
+    def unreadable(record_id):
+        raise OSError("the share is gone")
+
+    monkeypatch.setattr(engine, "metadata", unreadable)
+    assert engine.required_validations(selected.id) == ["fps", "turtle"]
+    assert engine.required_source(selected.id) == "category"
+
+
 def _publish(engine, work_version, results):
     engine.publish(work_version.id, _extract, "scene", validations=results)
 

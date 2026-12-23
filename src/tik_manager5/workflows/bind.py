@@ -427,10 +427,12 @@ def with_scene_fallback(
 
     When none of the extracts it lists is loaded, the step waits for what those extracts
     waited for, and the steps right after one of them wait for it too, so a package
-    validator sees the scene file. When it lists no extract, the step waits for the end of
-    every branch, package validators aside, and every loaded package validator waits for it.
-    A step that the scene step itself waits for (one between two of the extracts, say) stays
-    as it is: it cannot wait for it as well.
+    validator sees the scene file. A step that the scene step itself waits for (one between
+    two of the extracts, say) stays as it is: it cannot wait for it as well.
+
+    When it lists no extract, every loaded package validator waits for the scene step, which
+    waits for the end of every branch, leaving out the package validators and what runs
+    after one.
 
     Returns the workflow and what was added, for the artist's details.
     """
@@ -452,8 +454,13 @@ def with_scene_fallback(
         )
     else:
         followers = {s.id for s in workflow.steps if _checks_package(s, registry, dcc)}
-        others = [s.id for s in workflow.steps if s.id not in followers]
-        followed = _upstream(edges, [parent for i in others for parent in edges[i]])
+        ancestors = workflow.ancestors()
+        others = [
+            s.id
+            for s in workflow.steps
+            if s.id not in followers and not followers.intersection(ancestors[s.id])
+        ]
+        followed = {parent for i in others for parent in edges[i]}
         after = [i for i in others if i not in followed]
         note = "This workflow lists no extract: the scene file is published."
     step = Step(

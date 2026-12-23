@@ -3,6 +3,8 @@ extracts, in its order (TM4's category definitions)."""
 
 from __future__ import annotations
 
+import pytest
+
 from tik_manager5.plugins import Extractor, PluginRegistry, ValidationResult, Validator
 from tik_manager5.workflows import Step, Workflow, category_workflow, with_scene_fallback
 from tik_manager5.workflows.model import check_structure
@@ -253,17 +255,20 @@ def test_no_scene_step_when_no_scene_extractor_is_loaded():
     assert with_scene_fallback(gone, _registry(), "maya") == (gone, [])
 
 
-def test_a_package_validator_before_another_step_runs_before_the_scene_step():
-    """A known limit: the scene step waits for the last step that is not a loaded package
-    validator. A package validator listed before that step stays before the scene step, as
-    waiting for it would be a cycle. A package validator this DCC does not have counts as
-    such a step: what it checks is not known here."""
-    for last in ("units", "other_dcc_package_check"):
-        steps = (_check_step("ngons"), _check_step("package_check"), _check_step(last))
-        out, _notes = with_scene_fallback(
-            _look(steps=steps), _checks_registry(_extractor("source")), "maya"
-        )
-        assert out.steps[:3] == steps
-        assert out.step("source").after == (last,)
-        assert [s.id for s in out.order()] == ["ngons", "package_check", last, "source"]
-        assert check_structure(out) == []
+@pytest.mark.parametrize("last", ["units", "other_dcc_package_check"])
+def test_every_package_validator_waits_for_the_scene_step(last):
+    """Also one listed before another step: a scene validator, or a package validator this
+    DCC does not have. The scene step does not wait for a step that runs after a package
+    validator, so the check never runs before there is a file."""
+    steps = (_check_step("ngons"), _check_step("package_check"), _check_step(last))
+    out, _notes = with_scene_fallback(
+        _look(steps=steps), _checks_registry(_extractor("source")), "maya"
+    )
+    assert _afters(out) == [
+        ("ngons", None),
+        ("package_check", ("ngons", "source")),
+        (last, None),
+        ("source", ("ngons",)),
+    ]
+    assert [s.id for s in out.order()] == ["ngons", "source", "package_check", last]
+    assert check_structure(out) == []

@@ -1610,15 +1610,16 @@ class Engine:
     def publish_workflow_of(self, category_id: str) -> Any | None:
         """The workflow file the ``publish_workflow`` metadata selects for a category
         (``tik_manager5.workflows.Workflow``). None when it selects none, or one that is
-        missing or cannot be used."""
-        from tik_manager5.workflows import WorkflowError, library_for
+        missing or cannot be used, or when the metadata cannot be read (the DCC bridge
+        publishes with the category then)."""
+        from tik_manager5.workflows import library_for
 
-        metadata = self.metadata(category_id).values
-        library = library_for(self)
         try:
+            metadata = self.metadata(category_id).values
+            library = library_for(self)
             selection = library.select(metadata, self.index.label(category_id))
             return None if selection.builtin else library.load(selection.name)
-        except (WorkflowError, OSError, ValueError) as exc:  # ValueError: not UTF-8 text
+        except Exception as exc:  # noqa: BLE001 - the category's list still holds the gate
             _log.warning("the category's validations are required instead: %s", exc)
             return None
 

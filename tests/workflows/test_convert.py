@@ -95,11 +95,12 @@ def _registry(*missing):
 
 
 #: Maya has every plugin, Houdini lacks a validator and an extract, Nuke has no extract
-#: the category lists.
+#: the category lists, Blender lacks the last package validator, which is on by default.
 REGISTRIES = {
     "maya": _registry,
     "houdini": lambda: _registry("units", "alembic"),
     "nuke": lambda: _registry("usd", "alembic"),
+    "blender": lambda: _registry("files_default"),
 }
 
 
@@ -211,7 +212,7 @@ def _both(dcc, registry, definition=DEFINITION):
     return by_category or default_workflow(registry, dcc), by_file
 
 
-@pytest.mark.parametrize("dcc", ["maya", "houdini", "nuke"])
+@pytest.mark.parametrize("dcc", list(REGISTRIES))
 @pytest.mark.parametrize(
     ("fails", "options"),
     [
@@ -234,7 +235,7 @@ def test_a_converted_category_publishes_like_the_category(tmp_path, dcc, fails, 
     assert second == first
 
 
-@pytest.mark.parametrize("dcc", ["maya", "houdini", "nuke"])
+@pytest.mark.parametrize("dcc", list(REGISTRIES))
 @pytest.mark.parametrize("extracts", [{"extracts": []}, {}], ids=["empty", "missing"])
 @pytest.mark.parametrize(
     ("fails", "options"),
@@ -267,10 +268,15 @@ def test_the_comparison_sees_what_each_dcc_publishes(tmp_path):
         ran = run_and_record(WorkflowRunner(registry, dcc=dcc), by_file, tmp_path / dcc)
         wrote[dcc] = [role for role, _name in ran.elements]
         assert ran.ok
-    assert wrote == {"maya": ["usd", "alembic"], "houdini": ["usd"], "nuke": ["source"]}
+    assert wrote == {
+        "maya": ["usd", "alembic"],
+        "houdini": ["usd"],
+        "nuke": ["source"],
+        "blender": ["usd", "alembic"],
+    }
 
 
-@pytest.mark.parametrize("dcc", ["maya", "houdini", "nuke"])
+@pytest.mark.parametrize("dcc", list(REGISTRIES))
 def test_a_converted_run_every_plugin_publishes_like_the_default(tmp_path, dcc):
     registry = REGISTRIES[dcc]()
     runner = WorkflowRunner(registry, dcc=dcc)
@@ -287,7 +293,7 @@ class Freeze(Hook):
         CALLS.append("freeze")
 
 
-@pytest.mark.parametrize("dcc", ["maya", "houdini", "nuke"])
+@pytest.mark.parametrize("dcc", list(REGISTRIES))
 def test_only_the_place_of_an_unlisted_hook_differs(tmp_path, dcc):
     registry = REGISTRIES[dcc]()
     registry.register(Freeze)

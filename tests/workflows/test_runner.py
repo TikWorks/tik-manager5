@@ -529,7 +529,7 @@ def test_inputs_flow_only_where_required(tmp_path):
     assert CALLS == ["source", "alembic", "usd:source", "abc_check:alembic,source,usd", "count:3"]
 
 
-def test_a_step_is_skipped_when_the_plugin_it_needs_skipped_itself(tmp_path):
+def test_a_missing_input_at_run_time_fails_the_step(tmp_path):
     STATE.update(alembic_skip=True)
     reg = registry(Source, Alembic, AbcCheck)
     wf = workflow(Step("source", "source"), Step("abc", "alembic"), Step("check", "abccheck"))
@@ -537,10 +537,10 @@ def test_a_step_is_skipped_when_the_plugin_it_needs_skipped_itself(tmp_path):
     assert [(r.step, r.state) for r in result.steps] == [
         ("source", "ok"),
         ("abc", "skipped"),
-        ("check", "skipped"),
+        ("check", "failed"),
     ]
-    assert result.result("check").message == "Skipped: Alembic did not run."
-    assert result.package_report.passed and result.ok
+    assert "needs 'alembic'" in result.result("check").message
+    assert not result.package_report.passed and not result.ok
 
 
 # A skip travels down the wire ---------------------------------------------------------
@@ -657,6 +657,41 @@ def test_a_failed_file_outweighs_a_skipped_one(tmp_path):
     reg = registry(Source, Alembic, NeedsSource, UsdAndAbcCheck)
     result = WorkflowRunner(reg, "maya").run_workflow(wf, output_dir=tmp_path)
     assert result.result("both").state == "failed"
+
+
+@pytest.mark.parametrize("trouble", ["alembic_fail", "alembic_skip"])
+@pytest.mark.parametrize("off_first", [True, False])
+def test_a_skipped_writer_does_not_excuse_another_that_ran(tmp_path, trouble, off_first):
+    """Two steps write one role: one is skipped on purpose, the other ran and wrote nothing."""
+    STATE[trouble] = True
+    ran = Step("ran", "alembic", when=Condition("metadata", "mode", "not_equals", "anim"))
+    writers = [Step("off", "alembic", when=OFF), ran]
+    wf = workflow(
+        Step("source", "source"),
+        *(writers if off_first else reversed(writers)),
+        Step("check", "abccheck"),
+    )
+    result = WorkflowRunner(registry(Source, Alembic, AbcCheck), "maya").run_workflow(
+        wf, output_dir=tmp_path
+    )
+    assert CALLS == ["source", "alembic"]
+    assert result.result("off").state == "skipped"
+    assert result.result("check").state == "failed"
+    assert not result.ok
+
+
+def test_a_skip_names_the_step_that_declares_the_file(tmp_path):
+    """What the plugin "gone" would have written is not known; "abc" says it writes it."""
+    wf = workflow(
+        Step("source", "source"),
+        Step("gone", "gone", kind="extractor"),
+        Step("abc", "maya_abc", kind="extractor", produces=("alembic",)),
+        Step("check", "abccheck"),
+    )
+    result = WorkflowRunner(registry(Source, AbcCheck), "maya").run_workflow(
+        wf, output_dir=tmp_path
+    )
+    assert result.result("check").message == "Skipped: maya_abc did not run."
 
 
 def test_an_unavailable_validator_is_never_the_missing_writer(tmp_path):
