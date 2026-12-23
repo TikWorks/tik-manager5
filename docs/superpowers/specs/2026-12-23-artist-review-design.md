@@ -470,3 +470,47 @@ Later, each its own ticket: SyncSketch, drawings in the DCC viewport, live sessi
 - File names inside the `reviews` folder and whether large `strokes` move to a file.
 - The words of error and empty states, in the hub's existing short style.
 - How `tik review` prints.
+
+## 13. What changed while building phase 1
+
+Decisions taken during the build where this document, the plan or a review left a choice. Where one differs from the text above, this section is what the code does. Each can be changed; the cost is small unless said.
+
+**Rules**
+
+- **Who may tick a note without `review` (6.1).** Anyone who may save versions of that work, not only the version's author: a work can be taken over, and the next version's maker is shown the work's open notes.
+- **Deleting your own note (6.1).** Allowed with whatever let you write it: `review` for a top-level note, or the right to save versions for a reply on your own version.
+- **What Approve closes (C16).** "Earlier" is counted in work version numbers across both streams; a publish version stands at the number of the work version it was made from.
+- **Omitted works.** A version of an omitted work can still be sent and reviewed; only the studio lock and a seat's subtree refuse.
+- **Several cameras (5.6).** A preview run's image sequence is sent when no movie of that run carries its name, so a camera whose conversion failed still goes.
+- **Permanent delete.** The `review` and `review_note` records stay, as a purged version's annotations do (the store never deletes); their pictures and folder go, and the queue and open notes skip the version.
+- **Counting notes.** A version's count covers every review of it, so open notes from an earlier send stay visible; earlier reviews show their notes.
+
+**What the sidecar says**
+
+- `reviews.decide` also returns `promotion`: `promoted`, `already`, `not_promoted` or null. The hub and `tik review` print section 6.4's line on `not_promoted`.
+- `reviews.get` returns `may_decide` and `may_mark_done`, both worked out by the engine's own rules.
+- `reviews.queue` rows carry `at` (when the review was sent) instead of a day; each reader makes its own local day for the headings. The order is still the engine's. The answer also says whether the person may review, which is what shows or hides "To review".
+- A DCC's Create Preview answers with the version and preview it made, and the hub sends exactly those. An older add-on gets the preview made and the line "Made a preview. Not sent to review: update Tik Manager in this DCC."
+
+**What people see**
+
+- **To review rows (7.2).** Line 1 is the work's name and the version; the tree path is in the tooltip. The path cut the name off at the default width.
+- **The window's list (7.3).** Opened from "To review", the window holds the whole queue, starting at the picked row, so "Nothing left to review." is true when it shows.
+- **An unsaved note (7.3).** Approve and Retake first save a note that is typed or drawn on the shown frame. Closing the window, the project or the hub with something unsaved asks once. There is an "Add note" button beside the box; Ctrl+Enter still works.
+- **Drawing and typing stop playback**, and the picture is not swapped under an open stroke or text field.
+- **Image sequences and stills** load off the window's thread like movies do; an unreadable frame says "This frame cannot be read." and playback skips it.
+- **Colours.** The dark theme's Retake red is lighter than planned so small text reaches 4.5:1. "↩ answered" turns grey once every note of a retake is answered.
+- **Conflicts.** Two people deciding at once show in Resolve Conflict in words ("Approved", "Retake: too fast"); two ticks that agree are not a conflict.
+
+**Known limits of phase 1**
+
+- **Long movies.** Frames are decoded from the movie's start, so jumping or playing deep into a movie of thousands of frames is slower than real time (measured on 3,600 frames at 720p: first frame 0.2 s, a jump to the middle 1.7 s, play at frame 3,000 about 16 of 24 fps). Shot-length previews hold real time. Phase 2 owns this.
+- **A very large backlog.** Reading the queue costs about a third of a millisecond per waiting version (about 105 ms at 300), off the window's thread.
+- **Not tried in a real DCC yet**, and not on Windows or macOS beyond the automatic checks.
+
+**Open, for Arda**
+
+- A reviewer of a re-sent version sees only the notes still open, not the ones the artist ticked as answered. Showing those, folded, would let the reviewer check the fixes.
+- "Open in viewer" from the review window (section 7.3 does not say which phase).
+- Cinema 4D's menu command reuses plugin id 1066300; a newly registered id would be cleaner.
+- The shelf icon for Send to Review is a placeholder drawing.
