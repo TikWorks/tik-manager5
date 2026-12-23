@@ -192,9 +192,30 @@ class FakeCmds:
         self._log("setAttr", (plug, value))
         self.attrs[plug] = value
 
-    def headsUpDisplay(self, name, exists=False, query=False, edit=False, visible=None):  # noqa: N802
+    def headsUpDisplay(  # noqa: N802
+        self,
+        name=None,
+        exists=False,
+        query=False,
+        edit=False,
+        remove=False,
+        nextFreeBlock=None,  # noqa: N803
+        visible=True,
+        **kwargs,
+    ):
+        if nextFreeBlock is not None:
+            return 3
         if exists:
             return name in self.huds
+        if remove:
+            del self.huds[name]
+            return None
+        if not query and not edit:
+            if name in self.huds:
+                raise RuntimeError(f"HUD {name} exists")
+            self._log("newHud", (name,), kwargs)
+            self.huds[name] = visible
+            return 1
         if query:
             return self.huds[name]
         self._log("headsUpDisplay", (name,), {"visible": visible})
@@ -794,6 +815,62 @@ def test_preview_follows_the_project_preview_settings(registry, maya, tmp_path):
     assert ("|shot|renderCam.displayResolution", False) in plugs
     assert cmds.attrs["|shot|renderCam.displaySafeAction"] is False
     assert cmds.attrs["|shot|renderCam.displayResolution"] is True
+
+
+def huds_during_playblast(cmds, monkeypatch, fail=False):
+    """The HUDs as they are while Maya draws the playblast's frames."""
+    seen = []
+    real = cmds.playblast
+
+    def playblast(**kwargs):
+        seen.append(dict(cmds.huds))
+        if fail:
+            raise RuntimeError("no viewport")
+        return real(**kwargs)
+
+    monkeypatch.setattr(cmds, "playblast", playblast)
+    return seen
+
+
+@pytest.mark.parametrize(
+    ("rate", "text"), [(24.0, "24 fps"), (23.976, "23.976 fps"), (29.97, "29.97 fps")]
+)
+def test_preview_stamps_the_scenes_fps_not_the_drawing_speed(
+    registry, maya, tmp_path, monkeypatch, rate, text
+):
+    cmds, mel = maya
+    real = mel.eval
+    monkeypatch.setattr(
+        mel, "eval", lambda t: rate if t == "currentTimeUnitToFPS" else real(t), raising=True
+    )
+    seen = huds_during_playblast(cmds, monkeypatch)
+    plugin, context, out = make(registry, "preview", tmp_path, preview={"show_fps": True})
+    assert extract_with(plugin, out, context).state == "ok"
+    # Maya's own frame rate HUD is the viewport's speed: 0 during a playblast.
+    assert seen == [{"HUDCurrentFrame": False, "HUDFrameRate": False, "tikPreviewFps": True}]
+    assert cmds.named("newHud")[0][2]["label"] == text
+    assert cmds.huds == {"HUDCurrentFrame": False, "HUDFrameRate": True}  # as the artist had them
+
+
+def test_preview_without_show_fps_stamps_no_fps(registry, maya, tmp_path, monkeypatch):
+    cmds, _ = maya
+    seen = huds_during_playblast(cmds, monkeypatch)
+    project = {"show_fps": False, "show_frame_number": True}
+    plugin, context, out = make(registry, "preview", tmp_path, preview=project)
+    assert extract_with(plugin, out, context).state == "ok"
+    assert seen == [{"HUDCurrentFrame": True, "HUDFrameRate": False}]
+
+
+def test_preview_takes_its_fps_stamp_away_when_the_playblast_fails(
+    registry, maya, tmp_path, monkeypatch
+):
+    cmds, _ = maya
+    cmds.huds["tikPreviewFps"] = True  # left by a Maya that was interrupted
+    seen = huds_during_playblast(cmds, monkeypatch, fail=True)
+    plugin, context, out = make(registry, "preview", tmp_path, preview={"show_fps": True})
+    assert extract_with(plugin, out, context).state == "failed"
+    assert seen[0]["tikPreviewFps"] is True
+    assert cmds.huds == {"HUDCurrentFrame": False, "HUDFrameRate": True}
 
 
 def test_preview_metadata_resolution_wins_over_the_project(registry, maya, tmp_path):
