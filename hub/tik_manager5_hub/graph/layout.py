@@ -26,3 +26,8 @@ def automatic_positions(
         out[node_id] = (at * COLUMN, filled.get(at, 0) * ROW)
         filled[at] = filled.get(at, 0) + 1
     return out
+
+
+def free_position(taken: Sequence[tuple[float, float]]) -> tuple[float, float]:
+    """Where a node without a place goes: right of the box, below every node there is."""
+    return (COLUMN, max((y + ROW for _x, y in taken), default=0.0))

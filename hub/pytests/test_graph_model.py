@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import copy
 import json
+import random
 from pathlib import Path
 
 import pytest
 
 from tik_manager5.workflows import parse_workflow, workflow_from_category
+from tik_manager5.workflows.model import check_structure
 from tik_manager5_hub.graph import BOX, Graph, Wire
 
 REPO = Path(__file__).resolve().parents[2]
@@ -75,6 +77,7 @@ BRANCHES = document(
     step("freeze", "action", after=[]),
     check("usd_check", after=["usd", "alembic"]),
 )
+CHAIN_OF_THREE = document(check("ngons"), step("usd"), step("alembic"))
 EVERY_KEY = document(
     check("ngons"),
     step("usd", settings={"frames": {"start": 1}}, produces=["usd", "usd_layer"]),
@@ -308,6 +311,33 @@ def test_missing_inputs():
     assert apart.missing_inputs() == {"usd_check": ("usd",)}
 
 
+def test_a_step_without_a_kind_is_resolved_as_the_engine_does():
+    # A validator or an extractor first; an action only when there is neither.
+    shared = [*CATALOG, plugin("action", "usd"), plugin("action", "ngons")]
+    doc = document({"id": "ngons", "plugin": "ngons"}, {"id": "usd", "plugin": "usd"})
+    graph = Graph.from_document(doc, None, shared)
+    assert [(n.kind, n.known) for n in graph.nodes] == [("validator", True), ("extractor", True)]
+    assert ids(graph.rows) == ["ngons"]
+    assert opened({"id": "freeze", "plugin": "freeze"}).node("freeze").kind == "action"
+    said = Graph.from_document(document(step("usd", "action")), None, shared).node("usd")
+    assert (said.kind, said.known) == ("action", True)
+    # A validator and an extractor of one name: the engine cannot tell either.
+    both = Graph.from_document(doc, None, [*shared, plugin("validator", "usd")]).node("usd")
+    assert (both.kind, both.known) == ("", False)
+
+
+def test_a_parent_named_twice_is_one_parent():
+    doc = document(
+        check("ngons"), step("usd", after=["ngons", "ngons"]), step("alembic", after=["usd", "usd"])
+    )
+    graph = Graph.from_document(doc, None, CATALOG)
+    assert graph._parents == {"ngons": (), "usd": (BOX,), "alembic": ("usd",)}
+    assert graph.wires() == [Wire(BOX, "usd", "", True), Wire("usd", "alembic", "", True)]
+    assert graph.to_document() == doc  # not edited: still the file as it was
+    graph.set_info(label="Model")
+    assert graph.to_document() == {**CHAIN_OF_THREE, "label": "Model"}
+
+
 def test_an_unknown_step_upstream_may_write_what_is_missing():
     # As the engine's check: what a plugin nobody knows writes is not known either.
     need = step("preview", requires=["usd"])
@@ -348,3 +378,570 @@ def test_given_positions_are_kept_and_the_rest_are_automatic():
     assert Graph.from_document(CHAIN, {"positions": None}, CATALOG).to_layout() == {
         "positions": automatic
     }
+
+
+# -- editing ---------------------------------------------------------------------------
+
+
+def text(value):
+    return json.dumps(value, sort_keys=True)
+
+
+def written(graph):
+    """Step id -> its ``after`` in the document, or None, in the document's order."""
+    return {s["id"]: s.get("after") for s in graph.to_document()["steps"]}
+
+
+def edges(graph):
+    """The written document's edges, once the engine has read it without a problem."""
+    workflow, problems = parse_workflow(graph.to_document())
+    assert problems == []
+    assert check_structure(workflow) == []
+    return {step_id: set(parents) for step_id, parents in workflow.edges().items()}
+
+
+def state(graph):
+    """Everything undo must bring back."""
+    return copy.deepcopy(
+        (
+            text(graph.to_document()),
+            graph.to_layout(),
+            graph.nodes,
+            graph.wires(),
+            {n.id: graph.parents(n.id) for n in graph.nodes},
+            graph.dirty,
+            graph.layout_dirty,
+        )
+    )
+
+
+def test_build_the_usd_example_from_nothing():
+    catalog = [
+        plugin("validator", "ngons"),
+        plugin("validator", "names"),
+        plugin("extractor", "source", produces=["source"]),
+        plugin("extractor", "usd", produces=["usd"]),
+        plugin("validator", "usd_check", target="package", on=False, requires=["usd"]),
+        plugin("extractor", "preview", produces=["preview"]),
+    ]
+    definition = {"validations": ["ngons", "names"], "extracts": ["source", "usd"]}
+    start = workflow_from_category("model", "Model", definition, catalog)
+    graph = Graph.from_document(start.to_dict(), None, catalog)
+
+    usd_check = graph.add("usd_check")
+    graph.connect("usd", usd_check)
+    preview = graph.add("preview")
+    graph.set_needs(preview, ["usd"])
+    graph.connect("usd", preview)
+    graph.set_condition(
+        preview, {"source": "metadata", "key": "stage", "op": "not_equals", "value": "blocking"}
+    )
+
+    assert edges(graph) == {
+        "ngons": set(),
+        "names": {"ngons"},
+        "source": {"names"},
+        "usd": {"source"},
+        "usd_check": {"usd"},
+        "preview": {"usd"},
+    }
+    assert set(graph.wires()) == {
+        Wire(BOX, "source", "", True),
+        Wire("source", "usd", "", True),
+        Wire("usd", "usd_check", "usd", True),
+        Wire("usd", "preview", "usd", True),
+    }
+    assert graph.missing_inputs() == {}
+    last = {s["id"]: s for s in graph.to_document()["steps"]}["preview"]
+    assert last["when"] == {"metadata": "stage", "not_equals": "blocking"}
+    assert last["requires"] == ["usd"]
+
+
+def test_add_a_scene_validator_as_a_row_or_a_node():
+    graph = Graph.from_document(CHAIN, None, CATALOG)
+    assert graph.add("scale") == "scale"
+    assert ids(graph.rows) == ["ngons", "names", "scale"]
+    assert graph.add("names", row=0) == "names-2"
+    assert ids(graph.rows) == ["names-2", "ngons", "names", "scale"]
+    assert graph.parents("usd") == (BOX,)
+    assert edges(graph)["usd"] == {"scale"}
+
+    apart = graph.add("scale", pos=(500, 600))
+    assert ids(graph.rows) == ["names-2", "ngons", "names", "scale"]
+    assert not graph.node(apart).row
+    assert graph.node(apart).pos == (500, 600)
+    assert graph.parents(apart) == ()
+    assert edges(graph)[apart] == set()
+    with pytest.raises(ValueError, match="pos or row"):
+        graph.add("scale", pos=(0, 0), row=0)
+
+
+def test_add_any_other_plugin():
+    graph = Graph.from_document(CHAIN, None, CATALOG)
+    before = state(graph)
+    for name in ("usd", "usd_check", "freeze"):
+        with pytest.raises(ValueError, match="scene checks box"):
+            graph.add(name, row=0)
+    with pytest.raises(KeyError, match="misspeled"):
+        graph.add("misspeled")
+    assert state(graph) == before
+    assert not graph.can_undo
+
+    new = graph.node(graph.add("usd_check"))
+    assert (new.id, new.plugin, new.kind, new.target) == (
+        "usd_check",
+        "usd_check",
+        "validator",
+        "package",
+    )
+    assert (new.label, new.inputs, new.outputs) == ("Usd Check", ("usd",), ())
+    assert new.takes_files and new.known and not new.row
+    assert new.dccs == ("maya",)
+    assert graph.parents("usd_check") == ()
+    assert not any("usd_check" in (w.source, w.target) for w in graph.wires())
+    assert new.pos not in [n.pos for n in graph.nodes if n.id != "usd_check" and not n.row]
+    assert check("usd_check", after=[]) in graph.to_document()["steps"]
+    assert graph.node(graph.add("freeze")).kind == "action"
+
+
+def test_add_to_an_empty_workflow():
+    graph = opened()
+    graph.add("usd", pos=(0, 0))
+    assert graph.to_document() == document(step("usd"))
+    graph.add("ngons")
+    assert graph.to_document() == document(check("ngons"), step("usd", after=[]))
+
+
+def test_add_does_not_take_an_id_a_step_already_waits_for():
+    # Else the new node would have a child at once.
+    graph = opened(step("alembic", after=["usd"]))
+    assert graph.add("usd") == "usd-2"
+    assert graph.wires() == []
+    # The wait for the missing step can be removed.
+    graph.disconnect("usd", "alembic")
+    assert edges(graph) == {"alembic": set(), "usd-2": set()}
+
+
+def test_add_a_name_two_kinds_share():
+    graph = Graph.from_document(document(), None, [*CATALOG, plugin("action", "usd")])
+    assert graph.node(graph.add("usd")).kind == "extractor"
+    graph = Graph.from_document(document(), None, [*CATALOG, plugin("validator", "usd")])
+    with pytest.raises(ValueError, match="both a validator and an extractor"):
+        graph.add("usd")
+
+
+@pytest.mark.parametrize(
+    "source, target, why",
+    [
+        ("usd", "usd", "itself"),
+        (BOX, BOX, "scene checks box"),
+        ("usd", BOX, "scene checks box"),
+        ("usd", "names", "scene checks box"),
+        (BOX, "names", "scene checks box"),
+        ("names", "alembic", "scene checks box"),  # a wire leaves the box as a whole
+        ("alembic", "usd", "already runs after"),  # a direct and an indirect cycle
+        ("preview", "usd", "already runs after"),
+        ("usd", "alembic", "already"),
+        (BOX, "usd", "already"),
+    ],
+)
+def test_refused_wires(source, target, why):
+    graph = opened(check("ngons"), check("names"), step("usd"), step("alembic"), step("preview"))
+    before = state(graph)
+    reason = graph.can_connect(source, target)
+    assert why in reason
+    with pytest.raises(ValueError) as caught:
+        graph.connect(source, target)
+    assert str(caught.value) == reason
+    assert state(graph) == before
+    assert not graph.can_undo
+
+
+def test_connect_and_disconnect():
+    graph = opened(check("ngons"), step("usd"), step("alembic"), step("preview", requires=["usd"]))
+    assert Wire("usd", "preview", "usd", False) in graph.wires()
+    assert graph.can_connect("usd", "preview") == ""
+    graph.connect("usd", "preview")
+    assert graph.parents("preview") == ("alembic", "usd")
+    assert Wire("usd", "preview", "usd", True) in graph.wires()
+    graph.disconnect("alembic", "preview")
+    assert edges(graph)["preview"] == {"usd"}
+    graph.connect(BOX, "preview")
+    assert edges(graph)["preview"] == {"usd", "ngons"}
+    graph.disconnect(BOX, "preview")
+    graph.disconnect("usd", "preview")
+    assert edges(graph)["preview"] == set()
+    assert graph.missing_inputs() == {"preview": ("usd",)}
+    with pytest.raises(ValueError, match="no wire"):
+        graph.disconnect("usd", "preview")
+    with pytest.raises(KeyError):
+        graph.connect("gone", "usd")
+
+
+def test_remove_drops_wires_and_children_do_not_inherit():
+    graph = opened(check("ngons"), step("usd"), step("alembic"), step("preview"))
+    graph.remove(["alembic"])
+    assert graph.parents("preview") == ()
+    assert edges(graph) == {"ngons": set(), "usd": {"ngons"}, "preview": set()}
+    graph.remove(["usd", "preview"])
+    assert ids(graph.nodes) == ["ngons"]
+    before = state(graph)
+    with pytest.raises(KeyError):
+        graph.remove(["ngons", "gone"])
+    assert state(graph) == before
+
+
+def test_removing_the_last_row_rewires_the_box():
+    graph = opened(
+        check("ngons"),
+        check("names"),
+        check("scale"),
+        step("usd"),
+        step("alembic", after=["scale"]),
+        step("preview", after=["scale", "usd"]),
+    )
+    graph.remove(["scale"])
+    assert edges(graph) == {
+        "ngons": set(),
+        "names": {"ngons"},
+        "usd": {"names"},
+        "alembic": {"names"},
+        "preview": {"names", "usd"},
+    }
+    graph.remove(["ngons", "names"])
+    assert graph.rows == []
+    assert edges(graph) == {"usd": set(), "alembic": set(), "preview": {"usd"}}
+    # The wires are still on the box: a check put back in it runs before them again.
+    graph.add("names")
+    assert edges(graph)["usd"] == edges(graph)["alembic"] == {"names"}
+
+
+def test_move_a_row():
+    graph = opened(check("ngons"), check("names"), check("scale"), step("usd"))
+    graph.move_row("scale", 0)
+    assert ids(graph.rows) == ["scale", "ngons", "names"]
+    assert graph.parents("scale") == ()
+    assert graph.parents("ngons") == ("scale",)
+    assert graph.to_document()["steps"] == [
+        check("scale"),
+        check("ngons"),
+        check("names"),
+        step("usd"),
+    ]
+    graph.move_row("scale", 1)
+    assert ids(graph.rows) == ["ngons", "scale", "names"]
+    graph.move_row("ngons", 9)
+    assert ids(graph.rows) == ["scale", "names", "ngons"]
+    with pytest.raises(ValueError, match="scene checks box"):
+        graph.move_row("usd", 0)
+
+
+def test_a_node_goes_into_the_box_and_a_row_comes_out():
+    graph = opened(check("ngons"), step("usd"), check("names"), step("alembic"))
+    graph.to_box("names", 0)
+    assert ids(graph.rows) == ["names", "ngons"]
+    # What waited for the check now waits for the box; the check no longer waits for usd.
+    assert edges(graph) == {
+        "names": set(),
+        "ngons": {"names"},
+        "usd": {"ngons"},
+        "alembic": {"ngons"},
+    }
+    graph.from_box("ngons", (10, 20))
+    assert ids(graph.rows) == ["names"]
+    assert graph.node("ngons").pos == (10, 20)
+    assert graph.parents("ngons") == ()
+    assert edges(graph) == {
+        "names": set(),
+        "ngons": set(),
+        "usd": {"names"},
+        "alembic": {"names"},
+    }
+    with pytest.raises(ValueError, match="scene checks box"):
+        graph.from_box("usd", (0, 0))
+    with pytest.raises(ValueError, match="already"):
+        graph.to_box("names", 0)
+    for node_id in ("usd", graph.add("sizes")):
+        with pytest.raises(ValueError, match="scene checks box"):
+            graph.to_box(node_id, 0)
+
+
+def test_set_needs_settings_and_info():
+    graph = Graph.from_document(CHAIN, None, CATALOG)
+    graph.add("usd_check")
+    graph.set_needs("usd_check", ["alembic", "usd", "alembic"])
+    assert graph.node("usd_check").needs == ("alembic", "usd")
+    assert graph.node("usd_check").inputs == ("usd", "alembic")
+    graph.set_needs("usd_check", [])
+    assert graph.node("usd_check").inputs == ("usd",)
+
+    settings = {"frames": {"start": 1}}
+    graph.set_settings("usd", settings)
+    settings["frames"]["start"] = 2
+    assert graph.node("usd").settings == {"frames": {"start": 1}}
+    graph.set_settings("usd", {})
+    assert "settings" not in graph.to_document()["steps"][2]
+
+    graph.set_info(label="Model", description="For film.")
+    graph.set_info(description="")
+    assert graph.to_document()["label"] == "Model"
+    assert "description" not in graph.to_document()
+
+
+def test_set_condition_stores_what_the_file_holds():
+    graph = Graph.from_document(CHAIN, None, CATALOG)
+    graph.set_condition(
+        "names", {"source": "context", "key": "dcc", "op": "equals", "value": "maya"}
+    )
+    assert graph.node("names").condition == {"context": "dcc", "equals": "maya"}
+    assert graph.to_document()["steps"][1]["when"] == {"context": "dcc", "equals": "maya"}
+    edges(graph)
+    before = state(graph)
+    for bad in (
+        {"source": "context", "key": "shot", "op": "equals", "value": 1},
+        {"source": "metadata", "key": "", "op": "equals", "value": 1},
+        {"source": "metadata", "key": "stage", "op": "equals", "value": [1]},
+        {"source": "metadata", "key": "stage"},
+    ):
+        with pytest.raises(ValueError, match="when|condition"):
+            graph.set_condition("names", bad)
+    assert state(graph) == before
+    graph.set_condition("names", None)
+    assert graph.node("names").condition is None
+    assert graph.to_document() == CHAIN
+
+
+def test_steps_are_written_in_run_order_with_ties_by_position():
+    graph = opened(check("ngons"))
+    places = {"usd": (300, 50), "alembic": (300, 0), "preview": (100, 90), "freeze": (300, 0)}
+    for name, pos in places.items():
+        graph.add(name, pos=pos)
+    assert written(graph) == {
+        "ngons": None,
+        "preview": [],
+        "alembic": [],
+        "freeze": [],
+        "usd": [],
+    }
+    # Parents first, whatever the positions say; only what differs from the step before it.
+    graph.connect("usd", "preview")
+    graph.connect("alembic", "freeze")
+    graph.connect(BOX, "alembic")
+    assert written(graph) == {
+        "ngons": None,
+        "alembic": None,
+        "freeze": None,
+        "usd": [],
+        "preview": None,
+    }
+
+
+def test_an_edit_writes_after_only_where_it_says_something():
+    graph = Graph.from_document(BRANCHES, None, CATALOG)
+    graph.set_info(label="Model")
+    # The first column, top to bottom: usd, alembic, freeze.
+    assert written(graph) == {
+        "ngons": None,
+        "names": None,
+        "usd": None,
+        "alembic": ["names"],
+        "freeze": [],
+        "usd_check": ["usd", "alembic"],
+    }
+
+
+def test_a_broken_graph_is_edited_and_repaired():
+    graph = opened(
+        step("usd", after=["preview"]),
+        step("preview", after=["usd"]),
+        step("alembic", after=["gone", "usd"]),
+    )
+    graph.set_info(label="Model")
+    assert parse_workflow(graph.to_document())[0].edges() == {
+        "usd": ("preview",),
+        "preview": ("usd",),
+        "alembic": ("gone", "usd"),
+    }
+    graph.disconnect("preview", "usd")
+    graph.disconnect("gone", "alembic")
+    assert edges(graph) == {"usd": set(), "preview": {"usd"}, "alembic": {"usd"}}
+
+
+@pytest.mark.parametrize("doc", [CHAIN, BRANCHES, EVERY_KEY], ids=["chain", "branches", "every"])
+def test_an_unedited_graph_writes_the_opened_document(doc):
+    graph = Graph.from_document(doc, None, CATALOG)
+    assert text(graph.to_document()) == text(doc)
+    assert not graph.dirty and not graph.layout_dirty
+    # Moving nodes, or setting what is set already, is no edit of the document.
+    graph.move("usd", (-900, 900))
+    graph.tidy()
+    node = graph.node("usd")
+    graph.set_settings("usd", node.settings)
+    graph.set_needs("usd", node.needs)
+    graph.set_info(label=graph.label)
+    graph.move_row("ngons", 0)
+    graph.remove([])
+    assert text(graph.to_document()) == text(doc)
+    assert not graph.dirty
+    # An edit taken back gives the file as it was, not as the editor would write it.
+    graph.add("alembic")
+    assert graph.dirty
+    assert graph.undo()
+    assert text(graph.to_document()) == text(doc)
+    assert not graph.dirty
+
+
+def test_undo_redo_walks_every_edit():
+    graph = Graph.from_document(BRANCHES, None, CATALOG)
+    edits = [
+        lambda: graph.add("scale"),
+        lambda: graph.add("preview", pos=(700, 10)),
+        lambda: graph.connect("usd", "preview"),
+        lambda: graph.set_needs("preview", ["usd"]),
+        lambda: graph.set_condition(
+            "preview", {"source": "metadata", "key": "hero", "op": "equals", "value": True}
+        ),
+        lambda: graph.set_settings("usd", {"up": "y"}),
+        lambda: graph.move_row("scale", 0),
+        lambda: graph.from_box("names", (5, 5)),
+        lambda: graph.disconnect(BOX, "alembic"),
+        lambda: graph.remove(["usd", "ngons"]),
+        lambda: graph.to_box("names", 0),
+        lambda: graph.set_info(label="Model"),
+        lambda: graph.tidy(),
+    ]
+    states = [state(graph)]
+    for edit in edits:
+        edit()
+        states.append(state(graph))
+    assert len({text([s[0], s[1]]) for s in states}) == len(states)
+
+    for expected in reversed(states[:-1]):
+        assert graph.can_undo and graph.undo()
+        assert state(graph) == expected
+    assert not graph.can_undo and not graph.undo()
+    for expected in states[1:]:
+        assert graph.can_redo and graph.redo()
+        assert state(graph) == expected
+    assert not graph.can_redo and not graph.redo()
+
+
+def test_a_new_edit_clears_redo():
+    graph = Graph.from_document(CHAIN, None, CATALOG)
+    graph.add("scale")
+    graph.undo()
+    graph.move("usd", (1, 2))  # not an edit
+    assert graph.can_redo
+    graph.set_info(label="Model")
+    assert not graph.can_redo
+
+
+def test_true_and_one_are_different_values():
+    # Python says True == 1; the file and the engine do not.
+    graph = Graph.from_document(CHAIN, None, CATALOG)
+    graph.set_settings("usd", {"triangulate": 1})
+    graph.mark_saved(4)
+    graph.set_settings("usd", {"triangulate": True})
+    assert graph.node("usd").settings["triangulate"] is True
+    assert graph.dirty and graph.can_undo
+
+
+def test_move_changes_the_layout_only():
+    graph = Graph.from_document(CHAIN, None, CATALOG)
+    graph.add("preview", pos=(300, 500))
+    graph.add("freeze", pos=(300, 600))
+    graph.mark_saved(4)
+    before = graph.to_document()
+    graph.move("freeze", (300, 0))  # it would now win the tie, but a move writes no step
+    assert graph.to_document() == before
+    assert graph.layout_dirty and not graph.dirty
+    assert graph.to_layout()["positions"]["freeze"] == [300, 0]
+    graph.mark_saved(4)
+    assert not graph.layout_dirty
+    with pytest.raises(ValueError, match="scene checks box"):
+        graph.move("ngons", (0, 0))
+
+
+def test_tidy_lays_out_every_node_and_can_be_undone():
+    layout = {"positions": {"usd": [900, 900], "alembic": [-5, 3]}}
+    graph = Graph.from_document(CHAIN, layout, CATALOG)
+    graph.tidy()
+    assert graph.to_layout() == Graph.from_document(CHAIN, None, CATALOG).to_layout()
+    assert graph.layout_dirty and not graph.dirty
+    graph.undo()
+    assert graph.to_layout() == layout
+    assert not graph.layout_dirty
+
+
+def test_mark_saved_makes_the_current_state_the_clean_one():
+    graph = Graph.from_document(CHAIN, None, CATALOG)
+    graph.add("preview")
+    assert graph.dirty and graph.layout_dirty
+    graph.mark_saved(4)
+    assert graph.version == graph.to_document()["version"] == 4
+    assert not graph.dirty and not graph.layout_dirty
+    graph.undo()
+    assert graph.version == 4  # the file's version is not part of the edit
+    assert graph.dirty and graph.layout_dirty
+    graph.redo()
+    assert not graph.dirty and not graph.layout_dirty
+
+
+def test_a_lone_check_right_after_the_box_reopens_as_its_last_row():
+    # The file has no box, only steps: a scene validator that alone waits for the last row
+    # is what one more row looks like. It runs the same.
+    graph = opened(check("ngons"), step("usd", after=[]))
+    graph.add("names", pos=(100, -100))
+    graph.connect(BOX, "names")
+    assert not graph.node("names").row
+    again = Graph.from_document(graph.to_document(), graph.to_layout(), CATALOG)
+    assert ids(again.rows) == ["ngons", "names"]
+    assert edges(again) == edges(graph) == {"ngons": set(), "names": {"ngons"}, "usd": set()}
+    # With another step waiting for the box, the check stays a node.
+    graph.connect(BOX, "usd")
+    again = Graph.from_document(graph.to_document(), graph.to_layout(), CATALOG)
+    assert ids(again.rows) == ["ngons"]
+
+
+def test_the_file_always_says_what_the_graph_shows():
+    """Random edits: the written edges are the graph's own, and the steps are listed as the
+    engine runs them."""
+    rng = random.Random(199)
+    for _ in range(30):
+        graph = Graph.from_document(rng.choice([CHAIN, BRANCHES, EVERY_KEY]), None, CATALOG)
+        for _ in range(25):
+            all_ids = [n.id for n in graph.nodes]
+            row_ids = [n.id for n in graph.rows]
+            pos = (rng.randrange(5) * 100, rng.randrange(5) * 100)
+            action = rng.randrange(7)
+            if action == 0:
+                name = rng.choice(CATALOG)["name"]
+                graph.add(name, pos=rng.choice([None, pos]))
+            elif action == 1 and len(all_ids) > 3:
+                graph.remove(rng.sample(all_ids, 2))
+            elif action in (2, 3) and all_ids:
+                source, target = rng.choice([BOX, *all_ids]), rng.choice(all_ids)
+                if not graph.can_connect(source, target):
+                    graph.connect(source, target)
+            elif action == 4 and graph.wires():
+                wire = rng.choice(graph.wires())
+                if wire.direct:
+                    graph.disconnect(wire.source, wire.target)
+            elif action == 5 and row_ids:
+                graph.from_box(rng.choice(row_ids), pos)
+            elif action == 6:
+                checks = [n.id for n in graph.nodes if n.target == "scene" and not n.row]
+                if checks:
+                    graph.to_box(rng.choice(checks), rng.randrange(3))
+            last = {graph.rows[-1].id} if graph.rows else set()
+            shown = {
+                n.id: set().union(*(last if p == BOX else {p} for p in graph.parents(n.id)))
+                for n in graph.nodes
+            }
+            assert edges(graph) == shown
+            workflow = parse_workflow(graph.to_document())[0]
+            assert [s.id for s in workflow.order()] == ids(graph.nodes)
+            assert ids(graph.nodes)[: len(graph.rows)] == ids(graph.rows)
+        while graph.undo():
+            pass
+        assert not graph.dirty and not graph.layout_dirty

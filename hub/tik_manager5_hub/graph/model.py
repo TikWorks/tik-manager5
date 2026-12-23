@@ -5,17 +5,25 @@
 :meth:`Graph.to_document` and :meth:`Graph.to_layout` give them back. What is stored is
 only which step runs after which: the box and the file wires are worked out from that and
 from the element roles the plugins require and produce.
+
+A graph nobody edited gives back the document it was opened from. The first edit puts every
+step in run order and writes ``after`` only where it says something (``Graph._arrange``).
+Moving a node is not an edit: it never changes the document, so the steps keep the order
+the last edit gave them.
 """
 
 from __future__ import annotations
 
 import copy
-from collections.abc import Mapping, Sequence
+import json
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
 from tik_manager5.workflows import Step, Workflow, WorkflowError, parse_workflow
-from tik_manager5_hub.graph.layout import automatic_positions
+from tik_manager5.workflows.model import Condition, step_id_for
+from tik_manager5_hub.graph.layout import automatic_positions, free_position
 
 __all__ = ["BOX", "Graph", "Node", "Wire"]
 
@@ -69,13 +77,19 @@ class Graph:
         self.description = ""
         self.version = 1
         self.dcc = "*"
-        #: Every step, in the file's order.
+        #: Every step, in the file's order: the rows of the box are the first ones.
         self.nodes: list[Node] = []
-        #: Node id -> what it runs after, as the file lists it, with BOX for the last row.
+        #: Node id -> what it runs after, each once, with BOX for the last row. A wire from
+        #: BOX stays while the box is empty, and then means nothing.
         self._parents: dict[str, tuple[str, ...]] = {}
-        #: The nodes whose step says ``after``. The others run after the step before them.
-        self._explicit: set[str] = set()
+        #: Node id -> its step's ``after``, for the steps that say it. The others run after
+        #: the step before them.
+        self._written: dict[str, tuple[str, ...]] = {}
         self._extra: dict[str, Any] = {}
+        self._catalog: list[Mapping] = []
+        self._undo: list[tuple] = []
+        self._redo: list[tuple] = []
+        self._mark_clean()
 
     # -- reading ---------------------------------------------------------------
 
@@ -101,10 +115,11 @@ class Graph:
         graph.version = workflow.version
         graph.dcc = workflow.dcc
         graph._extra = {k: v for k, v in workflow.to_dict().items() if k not in _WORKFLOW_FIELDS}
+        graph._catalog = list(catalog)
         graph.nodes = [_node(s, catalog) for s in workflow.steps]
-        graph._explicit = {s.id for s in workflow.steps if s.after is not None}
+        graph._written = {s.id: s.after for s in workflow.steps if s.after is not None}
 
-        edges = workflow.edges()
+        edges = {i: tuple(dict.fromkeys(after)) for i, after in workflow.edges().items()}
         rows = _box_rows(graph.nodes, edges)
         for node in graph.nodes[:rows]:
             node.row = True
@@ -120,6 +135,7 @@ class Graph:
         for node in graph.nodes:
             if not node.row:
                 node.pos = placed[node.id]
+        graph._mark_clean()
         return graph
 
     @property
@@ -136,7 +152,7 @@ class Graph:
     def parents(self, node_id: str) -> tuple[str, ...]:
         """What the node runs directly after. BOX stands for the scene checks box; a row
         has the row above it. A step the file names but does not have is included."""
-        return tuple(dict.fromkeys(self._parents[node_id]))
+        return self._parents[node_id]
 
     def wires(self) -> list[Wire]:
         """Every wire of the graph. For each role a node needs, a file wire from the nearest
@@ -185,6 +201,258 @@ class Graph:
                 out[node.id] = missing
         return out
 
+    # -- editing ---------------------------------------------------------------
+
+    def add(
+        self,
+        plugin: str,
+        *,
+        pos: tuple[float, float] | None = None,
+        row: int | None = None,
+    ) -> str:
+        """Add a step that runs ``plugin``, without wires, and return its id. A scene
+        validator goes into the box, at index ``row`` or last, unless it is given a ``pos``."""
+        kinds = _kinds(plugin, self._catalog)
+        if not kinds:
+            raise KeyError(plugin)
+        if len(kinds) > 1:
+            raise ValueError(f"both a validator and an extractor are called {plugin!r}")
+        # An id a step already waits for (a missing step) would give the new node a child.
+        taken = {n.id for n in self.nodes}.union(*self._parents.values())
+        node = _node(Step(step_id_for(plugin, tuple(taken)), plugin, kind=kinds[0]), self._catalog)
+        if row is not None:
+            _must_be_scene_check(node)
+            if pos is not None:
+                raise ValueError("give pos or row, not both")
+        with self._edit():
+            self._parents[node.id] = ()
+            if _is_scene_check(node) and pos is None:
+                self._insert_row(node, len(self.rows) if row is None else row)
+            else:
+                node.pos = free_position([n.pos for n in self.nodes if not n.row])
+                if pos is not None:
+                    node.pos = _pair(pos)
+                self.nodes.append(node)
+        return node.id
+
+    def remove(self, node_ids: Iterable[str]) -> None:
+        """Remove steps and their wires. What ran after one does not inherit what it waited
+        for; the wires of the box stay on the box."""
+        gone = {self.node(node_id).id for node_id in node_ids}
+        with self._edit():
+            self.nodes = [n for n in self.nodes if n.id not in gone]
+            self._parents = {
+                node_id: tuple(p for p in parents if p not in gone)
+                for node_id, parents in self._parents.items()
+                if node_id not in gone
+            }
+
+    def can_connect(self, source: str, target: str) -> str:
+        """Why ``target`` cannot be made to run after ``source``, or "" when it can."""
+        if target == BOX or self.node(target).row:
+            return "Nothing can be wired into the scene checks box: it runs first."
+        if source == target:
+            return "A step cannot run after itself."
+        if source != BOX and self.node(source).row:
+            return "A check in the scene checks box has no wires of its own: wire from the box."
+        if source in self._parents[target]:
+            return "These two are already wired."
+        if source != BOX and target in self._ancestors(source):
+            return f"{source} already runs after {target}: the steps would wait for each other."
+        return ""
+
+    def connect(self, source: str, target: str) -> None:
+        """Make ``target`` run after ``source``, a node or BOX. Whether that shows as a file
+        wire follows from the roles."""
+        refused = self.can_connect(source, target)
+        if refused:
+            raise ValueError(refused)
+        with self._edit():
+            self._parents[target] += (source,)
+
+    def disconnect(self, source: str, target: str) -> None:
+        """Remove the direct wire between two nodes. ``source`` may be a missing step."""
+        if self.node(target).row or source not in self._parents[target]:
+            raise ValueError(f"There is no wire from {source} to {target}.")
+        with self._edit():
+            self._parents[target] = tuple(p for p in self._parents[target] if p != source)
+
+    def move_row(self, node_id: str, index: int) -> None:
+        """Move a row of the box so that it is at ``index``."""
+        node = self._row(node_id)
+        with self._edit():
+            self.nodes.remove(node)
+            self._insert_row(node, index)
+
+    def to_box(self, node_id: str, index: int) -> None:
+        """Make a scene validator's node a row. It no longer waits for anything outside the
+        box, and what waited for it waits for the box."""
+        node = self.node(node_id)
+        _must_be_scene_check(node)
+        if node.row:
+            raise ValueError(f"{node_id} is already in the scene checks box.")
+        with self._edit():
+            self.nodes.remove(node)
+            self._insert_row(node, index)
+            for other, parents in self._parents.items():
+                renamed = (BOX if p == node_id else p for p in parents)
+                self._parents[other] = tuple(dict.fromkeys(renamed))
+
+    def from_box(self, node_id: str, pos: tuple[float, float]) -> None:
+        """Take a row out of the box, as a node without wires. The box keeps its own."""
+        node = self._row(node_id)
+        with self._edit():
+            node.row = False
+            node.pos = _pair(pos)
+            self._parents[node_id] = ()
+
+    def set_needs(self, node_id: str, roles: Sequence[str]) -> None:
+        """Set the roles the step needs besides its plugin's: its ``requires``."""
+        node = self.node(node_id)
+        with self._edit():
+            node.needs = tuple(dict.fromkeys(roles))
+            node.inputs = _inputs(_entry(node.plugin, node.kind, self._catalog), node.needs)
+
+    def set_condition(self, node_id: str, condition: Mapping | None) -> None:
+        """Set when the step runs: ``source``, ``key``, ``op`` and ``value``, or None for
+        always. Raises :class:`ValueError` for one the engine would not read."""
+        node = self.node(node_id)
+        stored = None if condition is None else _stored_condition(condition)
+        with self._edit():
+            node.condition = stored
+
+    def set_settings(self, node_id: str, settings: Mapping) -> None:
+        """Set the step's own plugin settings."""
+        node = self.node(node_id)
+        plain = json.loads(json.dumps(dict(settings)))
+        with self._edit():
+            node.settings = plain
+
+    def set_info(self, *, label: str | None = None, description: str | None = None) -> None:
+        """Set the workflow's label, its description, or both."""
+        with self._edit():
+            if label is not None:
+                self.label = label
+            if description is not None:
+                self.description = description
+
+    def move(self, node_id: str, pos: tuple[float, float]) -> None:
+        """Put a node somewhere else. Only the layout changes: this is not an undo step."""
+        node = self.node(node_id)
+        if node.row:
+            raise ValueError(f"{node_id} is in the scene checks box, which places it.")
+        node.pos = _pair(pos)
+
+    def tidy(self) -> None:
+        """Place every node automatically. An undo step, but the document stays the same."""
+        with self._edit(arrange=False):
+            placed = self._automatic_positions()
+            for node in self.nodes:
+                if not node.row:
+                    node.pos = placed[node.id]
+
+    # -- undo and saving -------------------------------------------------------
+
+    @property
+    def can_undo(self) -> bool:
+        return bool(self._undo)
+
+    @property
+    def can_redo(self) -> bool:
+        return bool(self._redo)
+
+    def undo(self) -> bool:
+        """Take back the last edit. False when there is none."""
+        return self._swap(self._undo, self._redo)
+
+    def redo(self) -> bool:
+        """Make the last edit taken back again. False when there is none."""
+        return self._swap(self._redo, self._undo)
+
+    @property
+    def dirty(self) -> bool:
+        """Whether the document differs from the one opened or last marked saved."""
+        return _text(self.to_document()) != self._clean_document
+
+    @property
+    def layout_dirty(self) -> bool:
+        """Whether the layout differs from the one opened or last marked saved."""
+        return _text(self.to_layout()) != self._clean_layout
+
+    def mark_saved(self, version: int) -> None:
+        """The graph as it is now is in the file, which has this ``version``."""
+        self.version = version
+        self._mark_clean()
+
+    def _mark_clean(self) -> None:
+        self._clean_document = _text(self.to_document())
+        self._clean_layout = _text(self.to_layout())
+
+    def _state(self) -> tuple:
+        """What an edit can change, and undo brings back."""
+        return (self.nodes, self._parents, self._written, self.label, self.description)
+
+    def _set_state(self, state: tuple) -> None:
+        self.nodes, self._parents, self._written, self.label, self.description = state
+
+    def _swap(self, source: list[tuple], target: list[tuple]) -> bool:
+        if not source:
+            return False
+        target.append(self._state())
+        self._set_state(source.pop())
+        return True
+
+    @contextmanager
+    def _edit(self, *, arrange: bool = True) -> Iterator[None]:
+        """One undo step. An edit that changes nothing is none, so that setting what is set
+        already does not rewrite a hand-written file."""
+        before = copy.deepcopy(self._state())
+        yield
+        if _state_text(self._state()) == _state_text(before):
+            return
+        if arrange:
+            self._arrange()
+        self._undo.append(before)
+        self._redo.clear()
+
+    def _arrange(self) -> None:
+        """Put the steps in the order they are written: the rows, then the other nodes in
+        run order, ties left to right, top to bottom, then by id. ``after`` is written where
+        it differs from the step before."""
+        rows = self.rows
+        for i, row in enumerate(rows):
+            self._parents[row.id] = (rows[i - 1].id,) if i else ()
+        left = [n for n in self.nodes if not n.row]
+        ordered: list[Node] = []
+        while left:
+            waiting = {n.id for n in left}
+            ready = [n for n in left if waiting.isdisjoint(self._parents[n.id])]
+            if not ready:  # a cycle, to be repaired: keep the order there is
+                ordered += left
+                break
+            first = min(ready, key=lambda n: (n.pos, n.id))
+            ordered.append(first)
+            left.remove(first)
+        self.nodes = rows + ordered
+        self._written = {}
+        before: tuple[str, ...] = ()
+        for node in self.nodes:
+            after = self._after(node.id)
+            if after != before:
+                self._written[node.id] = after
+            before = (node.id,)
+
+    def _insert_row(self, node: Node, index: int) -> None:
+        node.row = True
+        node.pos = (0.0, 0.0)
+        self.nodes.insert(min(max(index, 0), len(self.rows)), node)
+
+    def _row(self, node_id: str) -> Node:
+        node = self.node(node_id)
+        if not node.row:
+            raise ValueError(f"{node_id} is not in the scene checks box.")
+        return node
+
     # -- writing ---------------------------------------------------------------
 
     def to_document(self) -> dict:
@@ -210,8 +478,8 @@ class Graph:
 
     def _step(self, node: Node) -> dict[str, Any]:
         out: dict[str, Any] = {"id": node.id, "plugin": node.plugin, **copy.deepcopy(node.extra)}
-        if node.id in self._explicit:
-            out["after"] = list(self._after(node.id))
+        if node.id in self._written:
+            out["after"] = list(self._written[node.id])
         if node.condition is not None:
             out["when"] = dict(node.condition)
         if node.needs:
@@ -262,13 +530,29 @@ class Graph:
         return automatic_positions(order, self._parents, box=bool(rows))
 
 
+def _kinds(plugin: str, catalog: Sequence[Mapping]) -> list[str]:
+    """The kinds a step without a ``kind`` may mean, as the engine looks them up: a validator
+    or an extractor, and an action only when there is neither."""
+    found = {e["kind"] for e in catalog if e["name"] == plugin}
+    return [k for k in ("validator", "extractor") if k in found] or sorted(found)
+
+
+def _entry(plugin: str, kind: str, catalog: Sequence[Mapping]) -> Mapping[str, Any] | None:
+    """The catalog's entry for a step; None when it has none, or cannot tell which."""
+    kinds = [kind] if kind else _kinds(plugin, catalog)
+    if len(kinds) != 1:
+        return None
+    entries = (e for e in catalog if e["name"] == plugin and e["kind"] == kinds[0])
+    return next(entries, None)
+
+
+def _inputs(entry: Mapping[str, Any] | None, needs: Sequence[str]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys((*(entry or {}).get("requires", ()), *needs)))
+
+
 def _node(step: Step, catalog: Sequence[Mapping]) -> Node:
-    """The node of one step. A step without a ``kind`` has its plugin's, when only one
-    plugin has that name."""
-    entries = [
-        e for e in catalog if e["name"] == step.plugin and (not step.kind or e["kind"] == step.kind)
-    ]
-    entry = entries[0] if len(entries) == 1 else None
+    """The node of one step, with its plugin's entry in the catalog when there is one."""
+    entry = _entry(step.plugin, step.kind, catalog)
     plugin: Mapping[str, Any] = entry or {}
     kind = step.kind or plugin.get("kind", "")
     target = plugin.get("target", "")
@@ -281,7 +565,7 @@ def _node(step: Step, catalog: Sequence[Mapping]) -> Node:
         label=plugin.get("label") or step.plugin,
         target=target,
         row=False,
-        inputs=tuple(dict.fromkeys((*plugin.get("requires", ()), *step.requires))),
+        inputs=_inputs(entry, step.requires),
         needs=step.requires,
         outputs=tuple(outputs),
         takes_files=kind == "validator" and target == "package",
@@ -294,15 +578,54 @@ def _node(step: Step, catalog: Sequence[Mapping]) -> Node:
     )
 
 
+def _is_scene_check(node: Node) -> bool:
+    """Whether the node can be a row of the box. A validator nobody knows is taken for one."""
+    return node.kind == "validator" and (node.target == "scene" or not node.known)
+
+
+def _must_be_scene_check(node: Node) -> None:
+    if not _is_scene_check(node):
+        raise ValueError(
+            f"{node.plugin} does not check the scene: the scene checks box is for "
+            "validations that do."
+        )
+
+
+def _stored_condition(condition: Mapping) -> dict[str, Any]:
+    """A condition as a step's ``when`` holds it, read by the engine's own parser."""
+    if set(condition) != {"source", "key", "op", "value"}:
+        raise ValueError("a condition has a source, a key, an op and a value")
+    when = Condition(**condition).to_dict()
+    step = {"id": "step", "plugin": "step", "when": when}
+    workflow, problems = parse_workflow({"name": "check", "steps": [step]})
+    if workflow is None or problems:
+        raise ValueError("; ".join(p.message for p in problems))
+    return when
+
+
+def _pair(pos: Sequence[float]) -> tuple[float, float]:
+    x, y = pos
+    return (x, y)
+
+
+def _text(value: Any) -> str:
+    """JSON to compare by: unlike ``==`` it tells true from 1."""
+    return json.dumps(value, sort_keys=True)
+
+
+def _state_text(state: tuple) -> str:
+    nodes, *rest = state
+    return _text([[vars(n) for n in nodes], *rest])
+
+
 def _box_rows(nodes: Sequence[Node], edges: Mapping[str, tuple[str, ...]]) -> int:
     """How many of the first steps are rows of the scene checks box: the scene validators
     that follow each other from the start, as long as every other step that waits for a row
     waits for the last one. A wire can only leave the box as a whole."""
     count = 0
     for node in nodes:
-        scene = node.kind == "validator" and (node.target == "scene" or not node.known)
         before = {nodes[count - 1].id} if count else set()
-        if not scene or set(edges[node.id]) != before:
+        if not _is_scene_check(node) or set(edges[node.id]) != before:
             break
         count += 1
     while count > 1:
