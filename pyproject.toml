@@ -17,7 +17,8 @@ requires-python = ">=3.9"
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.6", "pyyaml>=6"]
+# pytest 9.1 loses conftest fixtures when several test paths are given (pytest #14635, fixed in 9.2).
+dev = ["pytest>=8,!=9.1.*", "ruff>=0.6", "pyyaml>=6"]
 
 [project.scripts]
 tik = "tik_manager5.cli:main"
