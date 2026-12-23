@@ -290,6 +290,8 @@ def pictures(s: Studio) -> None:
     s.shot("history", history)
     history.close()
 
+    _review(s)
+
     # The project menu.
     s.dialog("plugins", w.show_plugins, size=(1100, 640))
     s.dialog("palette", w.show_palette)
@@ -302,6 +304,7 @@ def pictures(s: Studio) -> None:
         ("settings-localization", "user/localization"),
         ("settings-dccs", "user/dccs"),
         ("settings-preview", "project/preview"),
+        ("settings-review", "project/review"),
         ("settings-publish", "project/publish"),
         ("settings-categories", "project/categories"),
         ("settings-metadata", "project/metadata"),
@@ -321,6 +324,69 @@ def pictures(s: Studio) -> None:
         size=(1180, 720),
     )
     s.dialog("category-publish", lambda: _category_publish(s), size=(1080, 680))
+
+
+def _review(s: Studio) -> None:
+    """Send to Review, To review, the review window with a note being drawn, and the notes as
+    the artist finds them on the version."""
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    w = s.window
+    tree, works, details = w.tree_panel, w.works_panel, w.details
+    s.go("light_work")
+    s.dialog(
+        "review-send",
+        lambda: w.send_to_review(works.selected_version()),
+        prepare=_name("note", "Warmer beam: is the sea dark enough?"),
+    )
+    tree.set_mode("review")
+    s.settle(0.5)
+    tree.tree.setCurrentItem(tree._review_items[s.info["review_waiting"]])
+    s.settle(0.8)
+    s.shot("to-review")
+    if not s.wanted or "review-window" in s.wanted:
+        w.open_review(tree.review_ids(), s.info["review_waiting"])
+        review = w.review_window
+        review.resize(1360, 800)
+
+        def until(ready, what: str) -> None:
+            end = time.monotonic() + 30
+            while not ready():
+                if time.monotonic() > end:
+                    raise SystemExit(f"review-window: {what}")
+                s.settle(0.1)
+
+        until(lambda: review.shown_frame() == 0, "no first frame (is ffmpeg installed?)")
+        review.setFocus()
+        for _ in range(30):
+            QTest.keyClick(review, Qt.Key.Key_Right)
+        until(lambda: review.shown_frame() == 30, "frame 30 did not show")
+        canvas, box = review.canvas, review.canvas.picture_rect()
+
+        def drag(*points) -> None:
+            spots = [
+                QPoint(round(box.left() + x * box.width()), round(box.top() + y * box.height()))
+                for x, y in points
+            ]
+            QTest.mousePress(canvas, Qt.MouseButton.LeftButton, pos=spots[0])
+            for spot in spots[1:]:
+                QTest.mouseMove(canvas, spot)
+            QTest.mouseRelease(canvas, Qt.MouseButton.LeftButton, pos=spots[-1])
+
+        review.tool_buttons["circle"].click()
+        drag((0.40, 0.52), (0.46, 0.60), (0.52, 0.70))
+        review.tool_buttons["arrow"].click()
+        drag((0.70, 0.36), (0.60, 0.50), (0.54, 0.58))
+        review.note_box.setPlainText("The hand is on the rail now. Ease it in over 4 frames")
+        s.shot("review-window", review)
+        review.note_box.clear()
+        canvas.clear()
+        review.close()
+    tree.set_mode("all")
+    w.reveal_work(s.info["review_work"], s.info["review_retake"])
+    s.settle(0.6)
+    s.shot("review-notes", crop=[details], height=610)
 
 
 def first_run(s: Studio) -> None:

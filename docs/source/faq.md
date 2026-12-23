@@ -169,6 +169,22 @@ it, to be safe. If you really took it out, click **Remove** in the Scene Invento
 
 Tik Manager needs ffmpeg to make one. Set it in **Settings > Project > Preview > ffmpeg path**.
 
+#### There is no "To review" above the tree
+
+It is shown to people who may review somewhere in the project: leads and supervisors, or everyone when
+there is no studio. Ask whoever manages people for the role. Sending your own work
+[for review](user_guide/review.md) needs no role.
+
+#### I cannot approve my own version
+
+That is on purpose: someone else approves it. A project where you work alone can allow it in
+**Settings > Project > Review > Allow approving your own work**.
+
+#### The review window shows one picture and "ffmpeg was not found"
+
+It reads the frames of a movie with ffmpeg. Set it in **Settings > Project > Preview > ffmpeg path**.
+Until then you can still write notes and decide.
+
 #### A yellow conflict mark
 
 Two people changed the same thing at the same moment, for example a note. The later one counts, and nothing is lost. Right-click and

@@ -43,6 +43,14 @@ Publish
 Publish version
   One handed-over state of a work. Checked, numbered and never changed again.
 
+Retake
+  A reviewer's answer that a version needs another pass, with the notes that say why. Also the status of a
+  task that got one.
+
+Review
+  Showing a version to the people who may approve it. They answer with **Approve** or **Retake**. See
+  [Review](review.md).
+
 Studio
   A folder with the people, roles, settings and plugins that several projects share. Tik Manager 4 called it the
   commons.

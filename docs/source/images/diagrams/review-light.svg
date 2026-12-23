@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 740 162" width="740" height="162" font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" role="img">
+<title>Send, review, approve or retake</title>
+<rect x="10" y="12" width="162" height="78" rx="7" fill="#fff1e2" stroke="#e8862a" stroke-width="1.4"/>
+<text x="91.0" y="40.5" font-size="15" text-anchor="middle" font-weight="600" fill="#5f3000">Send to Review</text>
+<text x="91.0" y="58.0" font-size="11.5" text-anchor="middle" font-weight="400" fill="#5f3000" opacity=".86">the artist, from</text>
+<text x="91.0" y="74.5" font-size="11.5" text-anchor="middle" font-weight="400" fill="#5f3000" opacity=".86">the DCC or the hub</text>
+<rect x="196" y="12" width="162" height="78" rx="7" fill="#ffffff" stroke="#c9d0d7" stroke-width="1.4"/>
+<text x="277.0" y="40.5" font-size="15" text-anchor="middle" font-weight="600" fill="#1f2328">To review</text>
+<text x="277.0" y="58.0" font-size="11.5" text-anchor="middle" font-weight="400" fill="#1f2328" opacity=".86">the reviewer&#x27;s list,</text>
+<text x="277.0" y="74.5" font-size="11.5" text-anchor="middle" font-weight="400" fill="#1f2328" opacity=".86">by day</text>
+<path d="M172 51 L193 51" fill="none" stroke="#9aa3ad" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M186 46 L194 51 L186 56 Z" fill="#9aa3ad"/>
+<rect x="382" y="12" width="162" height="78" rx="7" fill="#ffffff" stroke="#c9d0d7" stroke-width="1.4"/>
+<text x="463.0" y="40.5" font-size="15" text-anchor="middle" font-weight="600" fill="#1f2328">Review window</text>
+<text x="463.0" y="58.0" font-size="11.5" text-anchor="middle" font-weight="400" fill="#1f2328" opacity=".86">look, draw,</text>
+<text x="463.0" y="74.5" font-size="11.5" text-anchor="middle" font-weight="400" fill="#1f2328" opacity=".86">write notes</text>
+<path d="M358 51 L379 51" fill="none" stroke="#9aa3ad" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M372 46 L380 51 L372 56 Z" fill="#9aa3ad"/>
+<rect x="568" y="12" width="162" height="78" rx="7" fill="#e6f6ea" stroke="#3c9a56" stroke-width="1.4"/>
+<text x="649.0" y="40.5" font-size="15" text-anchor="middle" font-weight="600" fill="#134a24">Approve</text>
+<text x="649.0" y="58.0" font-size="11.5" text-anchor="middle" font-weight="400" fill="#134a24" opacity=".86">the version</text>
+<text x="649.0" y="74.5" font-size="11.5" text-anchor="middle" font-weight="400" fill="#134a24" opacity=".86">is approved</text>
+<path d="M544 51 L565 51" fill="none" stroke="#9aa3ad" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M558 46 L566 51 L558 56 Z" fill="#9aa3ad"/>
+<path d="M463 90 L463 132 L91 132 L91 93" fill="none" stroke="#9aa3ad" stroke-width="1.8" stroke-linejoin="round" stroke-dasharray="5 4"/>
+<path d="M96 100 L91 92 L86 100 Z" fill="#9aa3ad"/>
+<text x="277" y="152" font-size="12" text-anchor="middle" font-weight="400" fill="#5c6570">Retake: the notes go back, the next version answers them</text>
+</svg>

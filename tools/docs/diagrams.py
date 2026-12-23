@@ -281,6 +281,25 @@ def publish(s: Sheet) -> None:
     s.words(377, 126, "A failure leaves no half publish.", 12, "middle", tone="muted")
 
 
+def review(s: Sheet) -> None:
+    steps = [
+        ("Send to Review", ("the artist, from", "the DCC or the hub"), "work"),
+        ("To review", ("the reviewer's list,", "by day"), "plain"),
+        ("Review window", ("look, draw,", "write notes"), "plain"),
+        ("Approve", ("the version", "is approved"), "good"),
+    ]
+    for i, (name, lines, tone) in enumerate(steps):
+        x = 10 + i * 186
+        s.box(x, 12, 162, 78, name, *lines, tone=tone, size=15)
+        if i:
+            s.arrow((x - 24, 51), (x - 3, 51))
+    s.arrow((463, 90), (463, 132), (91, 132), (91, 93), dash=True)
+    s.words(
+        277, 152, "Retake: the notes go back, the next version answers them", 12, "middle",
+        tone="muted",
+    )  # fmt: skip
+
+
 def pointers(s: Sheet) -> None:
     for i in range(5):
         s.box(150 + i * 120, 66, 96, 50, f"v00{i + 1}", tone="publish", size=15)
@@ -457,6 +476,7 @@ DIAGRAMS = {
     "loop": (loop, 740, 156, "Save, publish, use"),
     "one-hub": (one_hub, 760, 298, "One hub for every application"),
     "publish": (publish, 754, 136, "What happens when you publish"),
+    "review": (review, 740, 162, "Send, review, approve or retake"),
     "pointers": (pointers, 754, 186, "Live and promoted point at a publish version"),
     "dependencies": (dependencies, 760, 196, "What a shot is made from"),
     "studio": (studio, 760, 196, "A studio and its projects"),
