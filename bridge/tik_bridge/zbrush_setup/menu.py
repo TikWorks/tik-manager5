@@ -1,6 +1,6 @@
-"""The Tik Manager subpalette in ZBrush's ZPlugin menu, with TM4's three actions.
-``tik_manager5.py`` (in a ``ZBRUSH_PLUGIN_PATH`` folder) calls :func:`install` when ZBrush
-starts.
+"""The Tik Manager subpalette in ZBrush's ZPlugin menu, with TM4's three actions and
+Send to Review. ``tik_manager5.py`` (in a ``ZBRUSH_PLUGIN_PATH`` folder) calls
+:func:`install` when ZBrush starts.
 
 Python 3.9 syntax: this runs inside ZBrush.
 """

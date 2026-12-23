@@ -8,6 +8,7 @@ brings the open hub to the front. TM4's "New Version" and "Publish Scene" open o
 hub's New Version dialog or Publish window for the open work version, in front of
 the DCC (``tik-hub --dialog``), as TM4's shelf opened its publish window. Without a UI
 (a batch DCC), or when the hub cannot start, they ask for notes in the DCC and run here.
+"Send to Review" (TM5-200) opens the hub's dialog the same way, and only that way.
 
 Each DCC gives :class:`HubAttach` its handler and how to talk in it: run on the main
 thread, show a message, flash a status line, ask for notes.
@@ -40,12 +41,15 @@ __all__ = [
 LAUNCH_RUNTIME_ENV = "TIK_HUB_RUNTIME_DIR"
 
 #: The menu actions that open a hub dialog -> ``tik-hub --dialog``'s name for it.
-DIALOGS = {"increment_version": "increment", "publish": "publish"}
+DIALOGS = {"increment_version": "increment", "publish": "publish", "send_to_review": "review"}
 
 NOT_A_WORK_VERSION = (
     "This scene is not a Tik Manager work version yet. Use Save New Work in Tik Manager to "
     "save it into a category, or Ingest Version to add it to a work."
 )
+#: Send to Review on a scene that is no work version, and in a DCC without a window.
+SAVE_FIRST = "Save the scene as a work first."
+NEEDS_WINDOW = "Send to Review needs the hub's window. Without one, use: tik review send"
 
 
 def main_window_handle(handler) -> Optional[int]:
@@ -273,8 +277,9 @@ class HubAttach:
         return result
 
     def show_dialog(self, action: str):
-        """New Version or Publish Scene: the hub's own dialog for the open scene, alone and
-        in front of the DCC. None while one is still open; else the launch's result."""
+        """New Version, Publish Scene or Send to Review: the hub's own dialog for the open
+        scene, alone and in front of the DCC. None while one is still open; else the
+        launch's result."""
         started = self.host()
         if started is None:
             return None
@@ -315,18 +320,29 @@ class HubAttach:
 
     def run_action(self, action: str, notes: Optional[str] = None):
         """TM4's New Version and Publish Scene (and ``open_hub``): the hub's dialog for the
-        open work version. ``notes`` (or a DCC without a UI) runs it here, with no dialog."""
+        open work version. ``notes`` (or a DCC without a UI) runs it here, with no dialog.
+        Send to Review is the hub's dialog only: ``notes`` are not for it."""
         if action in ("open_hub", "show_hub", "panel"):
             return self.show_hub()
         if action == "save":  # earlier builds' Save: TM4 has none; New Version saves
             action = "increment_version"
-        if action not in ("increment_version", "publish"):
+        if action not in DIALOGS:
             raise ValueError("unknown action %r" % action)
         session = self.session()
         ctx = session.context() if session is not None else None
         if ctx is None:
-            self.tell(NOT_A_WORK_VERSION)  # only the warning, as TM4: no hub after it
+            # only the warning, as TM4: no hub after it
+            self.tell(SAVE_FIRST if action == "send_to_review" else NOT_A_WORK_VERSION)
             return None
+        if action == "send_to_review":
+            session.close()
+            if self.has_ui():
+                launched = self.show_dialog(action)
+            else:
+                launched = _session.ActionResult(action, False, NEEDS_WINDOW)
+            if launched is not None and not launched.ok:
+                self.tell(launched.message)
+            return launched
         if notes is None and self.has_ui():
             launched = self.show_dialog(action)
             if launched is None or launched.ok:

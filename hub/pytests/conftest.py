@@ -169,11 +169,13 @@ class DialogDriver:
     """Answers the next dialogs the hub opens: fills fields, then presses the main button.
 
     ``answers`` is a list of ``{field: value}`` (or None to cancel), one per dialog.
+    ``_before`` is called with the filled dialog; ``_press`` names an ``add_choice_button``
+    to press instead of the main button.
     """
 
     def __init__(self, monkeypatch):
         from PySide6.QtCore import QEventLoop, QTimer
-        from PySide6.QtWidgets import QDialog
+        from PySide6.QtWidgets import QDialog, QPushButton
 
         from tik_manager5_hub.views import dialogs
 
@@ -202,6 +204,9 @@ class DialogDriver:
                     widget.setText(value)
             if callable(answer.get("_before")):
                 answer["_before"](dialog)
+            if answer.get("_press"):
+                dialog.findChild(QPushButton, f"choice_{answer['_press']}").click()
+                return dialog.result()
             dialog.recheck()
             loop = QEventLoop()
             dialog.finished.connect(loop.quit)

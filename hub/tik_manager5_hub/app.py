@@ -2,7 +2,7 @@
 
 ``tik-hub [PROJECT_ROOT] [--focus ID] [--runtime-dir DIR] [--smoke] [--version]``
 ``tik-hub --pick KIND [--extensions .tr,.trg] [--published] [PROJECT_ROOT]``
-``tik-hub --dialog publish|increment --runtime-dir DIR [PROJECT_ROOT]``
+``tik-hub --dialog publish|increment|review --runtime-dir DIR [PROJECT_ROOT]``
 ``tik-hub --new-work DCC --category ID [--name NAME] PROJECT_ROOT``
 
 Also reads ``TIK_PROJECT_ROOT`` and ``TIK_FOCUS_ID``, which a DCC's shelf sets. With
@@ -11,9 +11,10 @@ Also reads ``TIK_PROJECT_ROOT`` and ``TIK_FOCUS_ID``, which a DCC's shelf sets. 
 its project picker. ``--pick`` shows only the version picker (TM5-168) and prints the
 chosen version as one JSON line (``tik_bridge.picker``), exiting 1 when cancelled;
 ``--published`` offers only published versions (a field that only reads).
-``--dialog`` is a DCC menu's Publish Scene or New Version: only that dialog of the hub,
-in front of the DCC, and the hub exits when it closes (``scene_dialogs``); the full hub
-opens instead when the DCC's scene is no work version. ``--new-work`` is Save New Work for
+``--dialog`` is a DCC menu's Publish Scene, New Version or Send to Review: only that dialog
+of the hub, in front of the DCC, and the hub exits when it closes (``scene_dialogs``); the
+full hub opens instead when the DCC's scene is no work version (Send to Review says to save
+it first). ``--new-work`` is Save New Work for
 a file the DCC writes itself (Trigger's data): only that dialog, starting at
 ``--category``; it prints where and what name as one JSON line and writes nothing
 (``data_work``). ``--smoke`` opens the project with
@@ -48,7 +49,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--version", action="store_true", help="print the version and exit")
     parser.add_argument("--pick", metavar="KIND", help="pick a version's path and print it")
     parser.add_argument(
-        "--dialog", choices=("publish", "increment"), help="show only this scene dialog"
+        "--dialog",
+        choices=("publish", "increment", "review"),
+        help="show only this scene dialog",
     )
     parser.add_argument("--extensions", default="", help="with --pick: .tr,.trg (any if empty)")
     parser.add_argument(

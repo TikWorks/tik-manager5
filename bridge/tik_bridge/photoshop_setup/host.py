@@ -3,8 +3,8 @@
 It runs in Tik Manager's own Python (Photoshop has none): it serves the panel's link
 (``tik_bridge.photoshop_link``), and through it the hub attachment every DCC has
 (``tik_bridge.hub_attach``): **Tik Manager** opens the hub attached to Photoshop (owned
-by its window on Windows), **New Version** and **Publish Scene** open only the hub's
-New Version dialog or Publish window for the open document. It stops on its own
+by its window on Windows), **New Version**, **Publish Scene** and **Send to Review** open
+only the hub's own dialog for the open document. It stops on its own
 when no panel has been connected and no hub has been open for a while.
 
 Run ``python -m tik_bridge.photoshop_setup.host`` (the installed launcher does).
@@ -70,7 +70,7 @@ ATTACH = HubAttach(
     ask_notes=_ask_notes,
 )
 
-ACTIONS = ("open_hub", "increment_version", "publish")
+ACTIONS = ("open_hub", "increment_version", "publish", "send_to_review")
 
 
 def on_message(message: Dict[str, Any]) -> None:

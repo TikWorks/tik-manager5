@@ -1,10 +1,10 @@
-"""A DCC menu's Publish Scene and New Version (``tik-hub --dialog``): only the hub's dialog,
-attached to the DCC, and nothing else of the hub."""
+"""A DCC menu's Publish Scene, New Version and Send to Review (``tik-hub --dialog``):
+only the hub's dialog, attached to the DCC, and nothing else of the hub."""
 
 from __future__ import annotations
 
 import pytest
-from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox, QPushButton
 
 from tik_manager5_hub import app
 from tik_manager5_hub.scene_dialogs import SceneDialogs, run_scene_dialog
@@ -36,6 +36,7 @@ def _no_main_window():
 def test_dialog_flag_is_parsed():
     assert app.parse_args(["--dialog", "publish"]).dialog == "publish"
     assert app.parse_args(["--dialog", "increment", "--runtime-dir", "x"]).dialog == "increment"
+    assert app.parse_args(["--dialog", "review"]).dialog == "review"
     with pytest.raises(SystemExit):
         app.parse_args(["--dialog", "explode"])
 
@@ -81,6 +82,175 @@ def test_a_scene_that_is_no_work_version_opens_the_full_hub(qtbot, maya_api, pro
     assert run_scene_dialog(maya_api, "publish", str(project[0])) is None
     assert not maya_api.is_open
     assert run_scene_dialog(maya_api, "publish", None) is None
+
+
+# -- Send to Review ----------------------------------------------------------------------
+@pytest.fixture
+def boxes(monkeypatch):
+    """The text of every message box."""
+    said = []
+    for kind in ("information", "warning"):
+        monkeypatch.setattr(QMessageBox, kind, lambda _parent, _title, text: said.append(text))
+    return said
+
+
+def _texts(dialog):
+    return [label.text() for label in dialog.findChildren(QLabel) if not label.isHidden()]
+
+
+def _offered(dialog):
+    names = [button.objectName() for button in dialog.findChildren(QPushButton)]
+    return [name for name in names if name.startswith("choice_")]
+
+
+def _states(api, root, *version_ids):
+    api.open_project(root)
+    answers = [api.call("reviews.get", version_id=v)["reviews"] for v in version_ids]
+    api.close_project()
+    return answers
+
+
+def _scene(api, root):
+    api.open_project(root)
+    context = api.raw("dcc.state", handle=api.handle)["context"]
+    api.close_project()
+    return context
+
+
+PREVIEW = {"start": "1", "end": "2", "label": "blocking"}
+CHANGED = "The scene has changes that are not in v001."
+NO_PREVIEW = "No preview: reviewers will see the thumbnail."
+
+
+def test_dialog_review_sends_the_open_scenes_version(qtbot, maya_api, project, dialogs, boxes):
+    root, info = str(project[0]), project[1]
+    saved = _save_first_version(maya_api, root, info)
+    dialogs.answers = [{"note": "Look at the landing"}]
+    assert run_scene_dialog(maya_api, "review", root) == 0
+    (shown,) = dialogs.seen
+    assert shown.windowTitle() == "Send to Review"
+    assert isinstance(shown.parentWidget(), SceneDialogs)
+    assert any(text.endswith("menu / v001") for text in _texts(shown))
+    assert NO_PREVIEW in _texts(shown) and CHANGED not in _texts(shown)
+    assert _offered(shown) == ["choice_preview"]
+    assert shown._thumb_path and _no_main_window() and boxes == []
+    ((review,),) = _states(maya_api, root, saved["work_version_id"])
+    assert review["state"] == "in_review" and review["note"] == "Look at the landing"
+    # The scene is neither saved nor versioned by sending it.
+    assert _scene(maya_api, root)["number"] == 1
+    # Again: it says that it was sent.
+    assert run_scene_dialog(maya_api, "review", root) == 0
+    assert len(dialogs.seen) == 1 and boxes == ["v001 is in review already."]
+
+
+def test_dialog_review_offers_new_version_when_the_scene_is_dirty(
+    qtbot, maya_api, fake_maya, project, dialogs, boxes
+):
+    root, info = str(project[0]), project[1]
+    first = _save_first_version(maya_api, root, info)["work_version_id"]
+    (fake_maya / "edited").touch()
+    dialogs.answers = [
+        {"note": "Look at the landing", "_press": "new_version"},
+        {"notes": "Landing"},
+        {},
+    ]
+    assert run_scene_dialog(maya_api, "review", root) == 0
+    ask, version, again = dialogs.seen
+    assert CHANGED in _texts(ask)
+    assert ask.findChild(QPushButton, "choice_new_version").text() == "New Version first"
+    assert version.windowTitle() == "New Version"
+    assert any(text.endswith("menu / v002") for text in _texts(again))
+    assert _offered(again) == ["choice_preview"]  # nothing unsaved any more
+    second = _scene(maya_api, root)["work_version_id"]
+    old, (sent,) = _states(maya_api, root, first, second)
+    assert old == [] and sent["note"] == "Look at the landing"  # what was typed is kept
+
+
+def test_dialog_review_sends_the_saved_version_of_a_dirty_scene(
+    qtbot, maya_api, fake_maya, project, dialogs, boxes
+):
+    root, info = str(project[0]), project[1]
+    first = _save_first_version(maya_api, root, info)["work_version_id"]
+    (fake_maya / "edited").touch()
+    # New Version cancelled: back in Send to Review, on the same version.
+    dialogs.answers = [{"_press": "new_version"}, None, {}]
+    assert run_scene_dialog(maya_api, "review", root) == 0
+    assert CHANGED in _texts(dialogs.seen[2])
+    assert len(_states(maya_api, root, first)[0]) == 1
+    # In review already, with changes since: New Version comes first.
+    dialogs.answers = [{}, {"notes": "More"}, None]
+    assert run_scene_dialog(maya_api, "review", root) == 0
+    question, version, again = dialogs.seen[3:]
+    assert "v001 is in review already." in _texts(question) and CHANGED in _texts(question)
+    assert question.ok_button.text() == "New Version first"
+    assert version.windowTitle() == "New Version" and again.windowTitle() == "Send to Review"
+
+
+def test_dialog_review_makes_a_preview_first(qtbot, maya_api, project, dialogs, boxes, settings):
+    from tik_manager5_hub.actions import ui_state
+
+    root, info = str(project[0]), project[1]
+    first = _save_first_version(maya_api, root, info)["work_version_id"]
+    ui_state(settings)["preview_send_to_review"] = True  # ticked last time in the hub
+    dialogs.answers = [{"note": "Look at the landing", "_press": "preview"}, PREVIEW, {}]
+    assert run_scene_dialog(maya_api, "review", root, settings) == 0
+    ask, preview, again = dialogs.seen
+    assert ask.findChild(QPushButton, "choice_preview").text() == "Create Preview first"
+    # Send to Review sends it, with what was typed there.
+    assert preview.windowTitle() == "Create Preview" and not preview.value("send_review")
+    assert ui_state(settings)["preview_send_to_review"] is True
+    assert NO_PREVIEW not in _texts(again) and _offered(again) == []
+    ((review,),) = _states(maya_api, root, first)
+    assert review["note"] == "Look at the landing" and boxes == []
+
+
+def test_dialog_review_ends_when_create_preview_sent_it(qtbot, maya_api, project, dialogs, boxes):
+    root, info = str(project[0]), project[1]
+    first = _save_first_version(maya_api, root, info)["work_version_id"]
+    dialogs.answers = [{"_press": "preview"}, dict(PREVIEW, send_review=True)]
+    assert run_scene_dialog(maya_api, "review", root) == 0
+    assert len(dialogs.seen) == 2 and boxes == []
+    ((review,),) = _states(maya_api, root, first)
+    assert review["note"] == "blocking"
+
+
+def test_dialog_review_with_an_older_bridge_still_sends_the_preview(
+    qtbot, maya_api, project, dialogs, boxes, monkeypatch
+):
+    root, info = str(project[0]), project[1]
+    _save_first_version(maya_api, root, info)
+    transport = maya_api._transport
+
+    def older(method, params):
+        answer = transport(method, params)
+        if method == "dcc.create_preview":
+            return {k: v for k, v in answer.items() if k not in ("version_id", "preview_id")}
+        return answer
+
+    monkeypatch.setattr(maya_api, "_transport", older)
+    dialogs.answers = [{"_press": "preview"}, dict(PREVIEW, send_review=True), {}]
+    assert run_scene_dialog(maya_api, "review", root) == 0
+    assert boxes == ["Made a preview. Not sent to review: update Tik Manager in this DCC."]
+    assert NO_PREVIEW not in _texts(dialogs.seen[2])
+
+
+def test_dialog_review_offers_no_preview_a_dcc_cannot_make(
+    qtbot, maya_api, project, dialogs, boxes
+):
+    root, info = str(project[0]), project[1]
+    _save_first_version(maya_api, root, info)
+    maya_api.dcc = dict(maya_api.dcc, can_preview=False)
+    dialogs.answers = [None]
+    assert run_scene_dialog(maya_api, "review", root) == 0
+    assert _offered(dialogs.seen[0]) == [] and NO_PREVIEW in _texts(dialogs.seen[0])
+
+
+def test_dialog_review_without_a_work_says_so(qtbot, maya_api, project, dialogs, boxes):
+    # The stand-in Maya starts on an untitled scene.
+    assert run_scene_dialog(maya_api, "review", str(project[0])) == 0
+    assert run_scene_dialog(maya_api, "review", None) == 0
+    assert boxes == ["Save the scene as a work first."] * 2
+    assert dialogs.seen == [] and not maya_api.is_open
 
 
 def test_dialogs_come_up_owned_by_the_dcc(qtbot, maya_api, monkeypatch):

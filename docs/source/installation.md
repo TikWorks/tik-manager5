@@ -78,7 +78,8 @@ Start one of your applications. There is a **Tik Manager** menu in its menu bar:
 :alt: The Tik Manager menu in Blender's top bar, with Tik Manager, New Version and Publish Scene
 :width: 100%
 
-The menu in Blender. Every application gets the same three tools. A few keep them in another
+The menu in Blender. Every application gets the same tools, **Send to Review**
+below these three. A few keep them in another
 place: see [your application's page](#your-application).
 ```
 
@@ -104,13 +105,14 @@ empty if you have none) and how people are known. **Skip for Now** is fine. All 
 
 ## Your application
 
-Every application gets the same three tools, usually in a **Tik Manager** menu:
+Every application gets the same four tools, usually in a **Tik Manager** menu:
 
 | | |
 |---|---|
 | **Tik Manager** | Opens the hub, attached to this application and in front of it. |
 | **New Version** | Saves the open scene as its next work version. |
 | **Publish Scene** | Checks, writes and publishes the open work version. |
+| **Send to Review** | Sends the open work version for review, as it was last saved. |
 
 What you do with them is the same everywhere, and is described in the [User Guide](user_guide.md). These
 pages say what is particular to each application.

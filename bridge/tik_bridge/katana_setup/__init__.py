@@ -7,8 +7,8 @@ into ``Shelves`` and edit the icon paths in each shelf script. ``install()`` (ru
 - a marked block in ``init.py``, which puts the bridge (and the engine) on ``sys.path``
   and hooks the project events (``tik_bridge.katana_setup.startup``); the rest of the
   file, TM4's block included, is left alone;
-- ``Shelves/tik_manager5`` with TM4's three shelf actions: Tik Manager, New Version and
-  Publish.
+- ``Shelves/tik_manager5`` with TM4's three shelf actions (Tik Manager, New Version and
+  Publish) and Send to Review.
 
 Python 3.9 syntax. Nothing here imports ``Katana``.
 """

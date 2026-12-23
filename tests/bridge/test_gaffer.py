@@ -292,6 +292,7 @@ def test_menu_and_signals(app, script, monkeypatch):
         "/Tik Manager/Tik Manager",
         "/Tik Manager/New Version",
         "/Tik Manager/Publish Scene",
+        "/Tik Manager/Send to Review",
     ]
     second = fake_gaffer.ScriptNode("second")
     app.container.add(second)
@@ -299,7 +300,8 @@ def test_menu_and_signals(app, script, monkeypatch):
     monkeypatch.setattr(launch.ATTACH, "run_action", lambda action, notes=None: ran.append(action))
     clicked_in = types.SimpleNamespace(ancestor=lambda kind: fake_gaffer.ScriptWindow(second))
     items[2][1]["command"](clicked_in)
-    assert ran == ["publish"] and current_script() is second
+    items[3][1]["command"](clicked_in)
+    assert ran == ["publish", "send_to_review"] and current_script() is second
     monkeypatch.setattr(launch.ATTACH, "run_action", lambda *a: 1 / 0)
     items[1][1]["command"](clicked_in)  # the error is printed, Gaffer goes on
 

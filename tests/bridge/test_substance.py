@@ -383,12 +383,18 @@ def test_menu_and_events(painter, monkeypatch):
     plugin.start_plugin()
     (menu,) = menus
     assert menu.title == "Tik Manager"
-    assert [a.label for a in menu.actions] == ["Tik Manager", "New Version", "Publish Scene"]
+    assert [a.label for a in menu.actions] == [
+        "Tik Manager",
+        "New Version",
+        "Publish Scene",
+        "Send to Review",
+    ]
 
     ran = []
     monkeypatch.setattr(launch.ATTACH, "run_action", lambda action, notes=None: ran.append(action))
     menu.actions[2].slots[0](False)
-    assert ran == ["publish"]
+    menu.actions[3].slots[0](False)
+    assert ran == ["publish", "send_to_review"]
     monkeypatch.setattr(launch.ATTACH, "run_action", lambda *a: 1 / 0)
     menu.actions[1].slots[0](False)  # the error is printed, Substance Painter goes on
 

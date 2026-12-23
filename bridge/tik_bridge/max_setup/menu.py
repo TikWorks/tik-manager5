@@ -22,6 +22,12 @@ ACTIONS: List[Tuple[str, str, str, str]] = [
     ("tik_manager5_hub", "Tik Manager", "Open the Tik Manager hub", "show_hub"),
     ("tik_manager5_new_version", "New Version", "Save the next work version", "new_version"),
     ("tik_manager5_publish", "Publish Scene", "Publish the open work version", "publish"),
+    (
+        "tik_manager5_send_to_review",
+        "Send to Review",
+        "Send the open work version for review",
+        "send_to_review",
+    ),
 ]
 #: The 3ds Max 2025+ menu ids (fixed, so a restart finds the same menu).
 MENU_ID = "4f1c2a6e-7d3b-4c58-9a1e-2b6f0d3c5a71"
@@ -29,6 +35,7 @@ ITEM_IDS = [
     "4f1c2a6e-7d3b-4c58-9a1e-2b6f0d3c5a72",
     "4f1c2a6e-7d3b-4c58-9a1e-2b6f0d3c5a73",
     "4f1c2a6e-7d3b-4c58-9a1e-2b6f0d3c5a74",
+    "4f1c2a6e-7d3b-4c58-9a1e-2b6f0d3c5a75",
 ]
 #: The action table macroscripts live in.
 MACRO_TABLE = 647394

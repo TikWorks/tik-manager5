@@ -395,7 +395,7 @@ async function connect(launch) {
 
 async function run(name) {
   if (!(await connect(true))) return;
-  // New Version and Publish Scene open the hub's own dialog for them.
+  // New Version, Publish Scene and Send to Review open the hub's own dialog for them.
   show("Opening Tik Manager...");
   send({ type: "action", action: name });
 }
@@ -403,6 +403,7 @@ async function run(name) {
 document.getElementById("hub").addEventListener("click", () => run("open_hub"));
 document.getElementById("new_version").addEventListener("click", () => run("increment_version"));
 document.getElementById("publish").addEventListener("click", () => run("publish"));
+document.getElementById("send_to_review").addEventListener("click", () => run("send_to_review"));
 
 /* Tell an attached hub when the document changes (debounced). When another document is
  * the open one ("replaced"), the ingests held for the one before never came into it

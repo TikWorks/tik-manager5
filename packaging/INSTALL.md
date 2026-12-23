@@ -63,7 +63,7 @@ The same as macOS, plus a **Tik Manager Hub** entry in your applications menu.
    brings a Tik Manager 4 project in (it is copied, the TM4 project is left alone).
 3. Right-click the tree for **New Subproject** and **New Task**, pick a task and a
    category, then **Launch** a DCC for it. Inside the DCC, the Tik Manager menu has
-   **Save New Work**, **New Version** and **Publish Scene**.
+   **Save New Work**, **New Version**, **Publish Scene** and **Send to Review**.
 
 ## Reporting a problem
 

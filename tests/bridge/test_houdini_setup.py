@@ -169,6 +169,7 @@ def test_generated_files_include_pythonrc_for_each_python():
         "Tik Manager",
         "New Version",
         "Publish Scene",
+        "Send to Review",
     ]
 
 

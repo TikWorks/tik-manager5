@@ -28,7 +28,8 @@ __all__ = [
 class ShelfAction(NamedTuple):
     key: str
     label: str
-    #: ``open_hub``, or a ``run_action`` name (``increment_version``, ``publish``).
+    #: ``open_hub``, or a ``run_action`` name (``increment_version``, ``publish``,
+    #: ``send_to_review``).
     action: str
     icon: str
     #: ``Ctrl+Alt+Shift+T``: the default hotkey; "" for none.
@@ -36,7 +37,8 @@ class ShelfAction(NamedTuple):
     tooltip: str
 
 
-#: In TM4's order: the hub (TM4's Main UI), New Version, Publish Scene.
+#: In TM4's order: the hub (TM4's Main UI), New Version, Publish Scene; then TM5's
+#: Send to Review (TM5-200).
 SHELF_ACTIONS: Tuple[ShelfAction, ...] = (
     ShelfAction(
         "hub",
@@ -61,6 +63,14 @@ SHELF_ACTIONS: Tuple[ShelfAction, ...] = (
         _icons.PUBLISH,
         "Ctrl+Alt+Shift+P",
         "Validate, extract and publish the open work version",
+    ),
+    ShelfAction(
+        "send_to_review",
+        "Send to Review",
+        "send_to_review",
+        _icons.REVIEW,
+        "",
+        "Send the open work version for review",
     ),
 )
 

@@ -1,6 +1,6 @@
-"""The Tik Manager menu in Mari's menu bar (TM4's three actions, under ``MainWindow/Tik
-Manager``) and the project signals that refresh an attached hub. Mari's Scripts folder
-script calls :func:`install`.
+"""The Tik Manager menu in Mari's menu bar (TM4's three actions and Send to Review,
+under ``MainWindow/Tik Manager``) and the project signals that refresh an attached hub. Mari's
+Scripts folder script calls :func:`install`.
 
 Python 3.9 syntax: this runs inside Mari.
 """

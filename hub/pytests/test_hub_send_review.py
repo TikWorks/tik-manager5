@@ -315,6 +315,23 @@ def test_open_note_rows(qtbot):
     assert widget.ticked() == ["b"]
 
 
+def test_what_was_typed_fills_the_dialog_that_opens_next(qtbot):
+    from tik_manager5_hub.views.send_review import SendReviewDialog
+
+    note = {"text": "arm pops", "frame": None, "version_number": 1, "version_kind": "work_version"}
+    options = {
+        "previews": [{"id": "new", "label": ""}, {"id": "old", "label": ""}],
+        "people": [{"id": "jane", "name": "Jane Doe"}],
+        "open_notes": [dict(note, id="a"), dict(note, id="b")],
+    }
+    kept = {"note": "Landing", "preview": "old", "reviewers": ["jane"], "answered": ["b", "gone"]}
+    version = {"kind": "work_version", "label": "main v002"}
+    dialog = SendReviewDialog(None, options, version, kept=kept)
+    qtbot.addWidget(dialog)
+    assert dialog.values() == dict(kept, answered=["b"])
+    assert dialog.people_button.text() == "Jane Doe"
+
+
 # -- Create Preview ----------------------------------------------------------------------
 def test_create_preview_tick_sends_with_the_label(maya_window, jane, dialogs, settings):
     window = maya_window

@@ -2,7 +2,7 @@
 
 TM4 added a "TikManager4" menu to the Nodes toolbar with Main UI, New Version
 and Publish. This adds the same three (Tik Manager opens the hub attached to this
-Nuke) to a "Tik Manager" menu in the main menu bar and in the Nodes toolbar, and
+Nuke) and Send to Review to a "Tik Manager" menu in the main menu bar and in the Nodes toolbar, and
 registers the script callbacks (``startup.run``). Idempotent: ``addCommand``
 replaces an item of the same name.
 

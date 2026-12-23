@@ -332,8 +332,8 @@ def launch_hub(
     """Start the hub, on ``project_root`` when given (focused on ``focus_id``), else on its
     own project picker. ``TIK_HUB_COMMAND`` (or ``hub_command``) wins over ``hub_finder``.
     ``runtime_dir`` is where a DCC host's discovery file is: the hub attaches to that DCC.
-    ``dialog`` (``publish``, ``increment``) shows only that dialog of the hub for the DCC's
-    open scene (``tik-hub --dialog``)."""
+    ``dialog`` (``publish``, ``increment``, ``review``) shows only that dialog of the hub
+    for the DCC's open scene (``tik-hub --dialog``)."""
     command = hub_command if hub_command is not None else os.environ.get(HUB_ENV)
     if command:
         args = split_command(command)

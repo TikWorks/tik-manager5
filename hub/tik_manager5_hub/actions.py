@@ -72,6 +72,7 @@ from tik_manager5_hub.workers import POLL_MS, Poller
 
 if TYPE_CHECKING:
     from tik_manager5_hub.main_window import MainWindow
+    from tik_manager5_hub.views.send_review import SendReviewDialog
 
 __all__ = [
     "CategoryPicker",
@@ -1829,11 +1830,22 @@ class ReviewActions:
     imported only when a dialog that needs it opens, ``views.review_window`` (and with it the
     drawing canvas and the frame cache) only when a review is opened."""
 
-    def send_to_review(self: MainWindow, version: dict[str, Any]) -> bool:
-        """The Send to Review dialog for a work version or publish version; True once sent."""
+    def _send_dialog(
+        self: MainWindow, options: dict[str, Any], version: dict[str, Any], **scene: Any
+    ) -> SendReviewDialog:
+        """The Send to Review dialog, whose Send sends ``version``."""
         from tik_manager5_hub.views.send_review import SendReviewDialog
 
         api = self.api
+        dialog = SendReviewDialog(self, options, version, **scene)
+        dialog.background = self.background
+        dialog.apply = lambda _d: api.call(
+            "reviews.send", version_id=version["id"], **dialog.chosen
+        )
+        return dialog
+
+    def send_to_review(self: MainWindow, version: dict[str, Any]) -> bool:
+        """The Send to Review dialog for a work version or publish version; True once sent."""
         number = str(version.get("number_text") or "")
         try:
             options = self.ask_dcc("reviews.send_options", version_id=version["id"])
@@ -1852,11 +1864,7 @@ class ReviewActions:
             self.set_status(f"{number} is in review already")
             return False
         work = str((self.works_panel.selected_work() or {}).get("label", ""))
-        dialog = SendReviewDialog(self, options, dict(version, label=f"{work} {number}".strip()))
-        dialog.background = self.background
-        dialog.apply = lambda _d: api.call(
-            "reviews.send", version_id=version["id"], **dialog.chosen
-        )
+        dialog = self._send_dialog(options, dict(version, label=f"{work} {number}".strip()))
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return False
         self.refresh_versions(version["id"])
@@ -2736,9 +2744,11 @@ class DccActions(ReviewActions):
         dialog.exec()
         self.refresh_dcc_state_later()
 
-    def create_preview(self: MainWindow) -> bool:
+    def create_preview(self: MainWindow, sent_next: bool = False) -> bool:
         """TM4's Create Preview (TM5-152): playblast the open scene, with the cameras, frame
-        range and resolution picked here, into a new preview of its work version."""
+        range and resolution picked here, into a new preview of its work version.
+        ``sent_next``: Send to Review asked for it and sends it, so the tick starts off,
+        whatever it was last time, and is not remembered."""
         ctx = (self.dcc_state or {}).get("context")
         if not ctx:
             return False
@@ -2773,7 +2783,9 @@ class DccActions(ReviewActions):
         dialog.add_text("resolution", "Resolution", f"{width}x{height}", "1920x1080")
         dialog.add_text("label", "Label", "", "blocking, for review, camera test...")
         remembered = "preview_send_to_review"
-        dialog.add_check("send_review", "Send to Review", self._ticked_last_time(remembered))
+        dialog.add_check(
+            "send_review", "Send to Review", not sent_next and self._ticked_last_time(remembered)
+        )
 
         def read(d):
             start = _number(d.value("start"))
@@ -2828,7 +2840,8 @@ class DccActions(ReviewActions):
         dialog.recheck()
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return False
-        self._remember_tick(remembered, dialog.value("send_review"))
+        if not sent_next:
+            self._remember_tick(remembered, dialog.value("send_review"))
         result = dict(dialog.result_value or {}, work_id=ctx.get("work_id"))
         self._after_made(result, "Made a preview", result.pop("review_problem", ""))
         return True

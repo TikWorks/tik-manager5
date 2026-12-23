@@ -26,6 +26,13 @@ from tik_bridge.houdini_setup import launch
 launch.run_action('publish')
 ]]></scriptCode>
       </scriptItem>
+      <scriptItem id="tik5_send_to_review">
+        <label>Send to Review</label>
+        <scriptCode><![CDATA[
+from tik_bridge.houdini_setup import launch
+launch.run_action('send_to_review')
+]]></scriptCode>
+      </scriptItem>
     </subMenu>
   </menuBar>
 </mainMenu>

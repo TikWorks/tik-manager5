@@ -373,10 +373,11 @@ def test_addon_registers_with_fake_bpy(bpy, monkeypatch):
     assert set(addon.TIK_OT_publish.__annotations__) == {"notes"}
     addon.register()
     assert registered == list(addon.CLASSES)
-    assert [c.bl_label for c in addon.CLASSES[:3]] == [
+    assert [c.bl_label for c in addon.CLASSES[:4]] == [
         "Tik Manager",
         "New Version",
         "Publish Scene",
+        "Send to Review",
     ]
     assert len(menus) == 1 and len(bpy.app.handlers.load_post) == 1
     # The hub starts Blender on a scene; loading it must not drop the attach timer.
@@ -397,6 +398,8 @@ def test_addon_registers_with_fake_bpy(bpy, monkeypatch):
     on_load(None)
     assert calls == ["replaced", "refresh", "notify"]
 
+    from tik_bridge import actions as shelf
+
     # The operators report what the attachment said; the dialog's notes reach the action.
     ran, reports = [], []
     monkeypatch.setattr(launch, "run_action", lambda action, notes: ran.append((action, notes)))
@@ -405,6 +408,14 @@ def test_addon_registers_with_fake_bpy(bpy, monkeypatch):
     operator.report = lambda level, message: reports.append((level, message))
     assert operator.execute(types.SimpleNamespace()) == {"FINISHED"}
     assert ran == [("publish", "ready")]
+    review = addon.TIK_OT_send_to_review()  # sends nothing itself: it has no notes to give
+    assert review.execute(types.SimpleNamespace()) == {"FINISHED"}
+    assert ran[-1] == ("send_to_review", None)
+    drawn = []
+    layout = types.SimpleNamespace(operator=lambda name, text: drawn.append((name, text)))
+    addon._draw_actions(layout)
+    assert drawn[2:] == [("tik.publish", "Publish Scene"), ("tik.send_to_review", "Send to Review")]
+    assert set(addon._OPERATORS) == {a.key for a in shelf.SHELF_ACTIONS}
     monkeypatch.setattr(launch, "show_hub", lambda: launch._tell("Tik Manager needs a hub"))
     hub = addon.TIK_OT_hub()
     hub.report = lambda level, message: reports.append((level, message))

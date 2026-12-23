@@ -2,8 +2,9 @@
 
 TM4's three tools: **Tik Manager** opens the hub attached to this Blender, **New
 Version** and **Publish Scene** open only the hub's New Version dialog or Publish
-window for the open file (a script can pass ``notes`` to run them without it). The
-panel (3D View sidebar, "Tik" tab) also shows where the open file sits in the project.
+window for the open file (a script can pass ``notes`` to run them without it), and **Send
+to Review** opens the hub's dialog of that name. The panel (3D View sidebar, "Tik" tab)
+also shows where the open file sits in the project.
 
 Install with ``tik_bridge.blender_setup.install_addon()`` (it fills in
 ``TIK_PATHS``), or set ``TIK_BRIDGE_PATH`` to the ``bridge`` folder, then
@@ -23,7 +24,7 @@ bl_info = {
     "version": (5, 0, 0),
     "blender": (3, 0, 0),
     "location": "View3D > Sidebar > Tik; Top bar > Tik Manager",
-    "description": "Tik Manager hub, New Version and Publish Scene.",
+    "description": "Tik Manager hub, New Version, Publish Scene and Send to Review.",
     "category": "System",
 }
 
@@ -114,6 +115,17 @@ class TIK_OT_publish(_NotesOperator, bpy.types.Operator):
     __annotations__ = _notes()
 
 
+class TIK_OT_send_to_review(bpy.types.Operator):
+    """Send the open work version for review"""
+
+    bl_idname = "tik.send_to_review"
+    bl_label = "Send to Review"
+
+    def execute(self, context):
+        launch = _launch()
+        return _report(self, launch.report(lambda: launch.run_action("send_to_review", None)))
+
+
 class TIK_OT_refresh(bpy.types.Operator):
     """Read where the open file sits in the project again"""
 
@@ -129,6 +141,7 @@ def _draw_actions(layout):
     layout.operator("tik.hub", text="Tik Manager")
     layout.operator("tik.new_version", text="New Version")
     layout.operator("tik.publish", text="Publish Scene")
+    layout.operator("tik.send_to_review", text="Send to Review")
 
 
 class TIK_PT_panel(bpy.types.Panel):
@@ -183,6 +196,7 @@ CLASSES = (
     TIK_OT_hub,
     TIK_OT_new_version,
     TIK_OT_publish,
+    TIK_OT_send_to_review,
     TIK_OT_refresh,
     TIK_PT_panel,
     TIK_MT_menu,
@@ -192,7 +206,12 @@ CLASSES = (
 #: The keymap items this add-on added, removed again on unregister.
 _KEYMAPS = []
 #: Which operator each action of ``tik_bridge.actions`` runs.
-_OPERATORS = {"hub": "tik.hub", "new_version": "tik.new_version", "publish": "tik.publish"}
+_OPERATORS = {
+    "hub": "tik.hub",
+    "new_version": "tik.new_version",
+    "publish": "tik.publish",
+    "send_to_review": "tik.send_to_review",
+}
 
 
 def _register_hotkeys():

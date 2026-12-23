@@ -7,6 +7,7 @@ answer of ``reviews.send_options`` and hands back what to send; it never calls t
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import Any
 
 from PySide6.QtCore import QSize, Qt
@@ -101,14 +102,15 @@ class OpenNotes(QWidget):
         layout.addWidget(self._scroll)
         self.hide()
 
-    def set_notes(self, notes: list[dict[str, Any]]) -> None:
-        """Show ``reviews.open_notes``' rows, none ticked."""
+    def set_notes(self, notes: list[dict[str, Any]], ticked: Collection[str] = ()) -> None:
+        """Show ``reviews.open_notes``' rows, none ticked but the ids in ``ticked``."""
         rows = QWidget()
         column = QVBoxLayout(rows)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(0)
         self._ticks = [_NoteTick(note) for note in notes]
         for tick in self._ticks:
+            tick.setChecked(tick.note_id in ticked)
             column.addWidget(tick)
         column.addStretch(1)
         self._scroll.setWidget(rows)  # deletes the rows shown before
@@ -128,21 +130,39 @@ def _own_previews(version: dict[str, Any]) -> bool:
 
 class SendReviewDialog(FormDialog):
     """``options`` is ``reviews.send_options``' answer. ``chosen`` holds ``values()`` as they
-    were when Send was pressed, for ``apply``, which runs off the UI thread."""
+    were when Send was pressed, for ``apply``, which runs off the UI thread.
 
-    def __init__(self, parent: QWidget | None, options: dict[str, Any], version: dict[str, Any]):
+    From a DCC's menu (``scene_dialogs``): ``changed`` names the version the scene has
+    unsaved changes on top of, and offers New Version first; ``can_preview`` offers Create
+    Preview first when there is no preview. Either closes the dialog with its ``choice``, and
+    ``kept``, the ``values()`` it had, fills the one that opens after it."""
+
+    def __init__(
+        self,
+        parent: QWidget | None,
+        options: dict[str, Any],
+        version: dict[str, Any],
+        *,
+        changed: str = "",
+        can_preview: bool = False,
+        kept: dict[str, Any] | None = None,
+    ):
+        kept = kept or {}
         name = str(version.get("label") or version.get("number_text") or "")
         super().__init__(parent, "Send to Review", name, action="Send")
         self.busy_text = "Sending..."
         self.chosen: dict[str, Any] = {}
         #: The ids of the people asked; none: everyone.
-        self.reviewers: list[str] = []
+        self.reviewers: list[str] = list(kept.get("reviewers") or [])
         self._people = list(options.get("people") or [])
         self._picker: PeoplePicker | None = None
         self._thumb_path = str(version.get("thumb") or version.get("thumbnail_path") or "")
         self._thumb = QLabel()
         self._thumb.hide()
         self.body.addWidget(self._thumb)
+        if changed:
+            self.add_hint("changed", f"The scene has changes that are not in {changed}.")
+            self.add_choice_button("new_version", "New Version first")
 
         previews = list(options.get("previews") or [])
         self._only_preview = previews[0]["id"] if len(previews) == 1 else None
@@ -151,10 +171,12 @@ class SendReviewDialog(FormDialog):
             names = [p.get("label") or f"Preview {count - i}" for i, p in enumerate(previews)]
             names[0] += " (newest)"
             choices = [(text, p["id"]) for text, p in zip(names, previews)]
-            self.add_choice("preview", "Preview", choices)
+            self.add_choice("preview", "Preview", choices, kept.get("preview"))
         elif not previews and not _own_previews(version):
             self.add_hint("no_preview", "No preview: reviewers will see the thumbnail.")
-        self.add_text("note", "Note", placeholder="What to look at")
+            if can_preview:
+                self.add_choice_button("preview", "Create Preview first")
+        self.add_text("note", "Note", str(kept.get("note") or ""), "What to look at")
 
         self._label("For")
         self.people_button = QPushButton()
@@ -172,7 +194,7 @@ class SendReviewDialog(FormDialog):
 
         self.open_notes = OpenNotes()
         self.add_widget(self.open_notes)
-        self.open_notes.set_notes(list(options.get("open_notes") or []))
+        self.open_notes.set_notes(list(options.get("open_notes") or []), kept.get("answered") or ())
         # Last: a thumbnail read while icons load on this thread can hang both (views.thumbs).
         if self._thumb_path:
             thumbnails().loaded.connect(self._thumbnail_loaded)
