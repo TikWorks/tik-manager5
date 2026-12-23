@@ -752,7 +752,8 @@ class Projects:
         """TM4's owner rules for a plain annotation: deleting, restoring and renaming
         your own work, editing your own notes (``tik_manager5.engine.deletion``); moving
         a task you are assigned to along, short of done (TM5-176); resolving the review
-        notes on your own version and deleting one you wrote (TM5-200)."""
+        notes on your own version and deleting one you wrote, both also open to whoever
+        holds ``review`` (TM5-200)."""
         if field not in ("deleted", "label", "note", "task_status", "resolved"):
             return None
         target = self.ctx.index.find(target_id)
@@ -771,16 +772,23 @@ class Projects:
             if target.kind == "assignment":
                 return "create_assignment"
             if target.kind == "review_note" and principal.is_me(target.created_by):
+                if self._reviews(principal, target_id):
+                    return "review_note_delete_reviewer"
                 return "review_note_delete_own"
             return delete_action(self.ctx.index, principal, target, restoring=value is not True)
         if field == "label":
             return rename_action(principal, target)
         if field == "resolved":
+            if self._reviews(principal, target_id):
+                return None
             return "resolved_own" if self._on_my_version(principal, target) else None
         author = target.body.get("author") or target.created_by
         if target.kind in VERSION_KINDS and principal.is_me(author):
             return "note_own"
         return None
+
+    def _reviews(self, principal: Principal, target_id: str) -> bool:
+        return self.ctx.policy.allows(principal, "review", target_id)
 
     def _on_my_version(self, principal: Principal, note: Record) -> bool:
         """``note`` is a review note on a version ``principal`` made (TM5-200)."""

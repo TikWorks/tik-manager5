@@ -30,6 +30,13 @@ def _artist(make_engine, engine, project):
     return make_engine(ADAM, policy=GrantPolicy(engine.store))
 
 
+def _reviewer(make_engine, engine, project):
+    """Adam with ``review`` and no ``write_work_versions``."""
+    engine.create_principal(project.id, ADAM.id, "user", "adam@studio.test")
+    grant(engine, project.id, ADAM.id, project.id, ["read_meta", "review"])
+    return make_engine(ADAM, policy=GrantPolicy(engine.store))
+
+
 def test_new_kinds_round_trip():
     for kind in ("review", "review_note"):
         record = Record.new(kind, new_id(), "arda", {"text": "x"})
@@ -67,6 +74,7 @@ def test_review_settings_default_off(engine, shot):
         ("annotate.resolved", "review"),
         ("resolved_own", "write_work_versions"),
         ("review_note_delete_own", "write_work_versions"),
+        ("review_note_delete_reviewer", "review"),
     ],
 )
 def test_what_each_review_action_needs(action, capability):
@@ -101,6 +109,48 @@ def test_people_delete_the_notes_they_wrote_not_other_peoples(make_engine, engin
     assert adam.index.is_deleted(his.id)
     with pytest.raises(PermissionDenied, match="create_structure"):
         adam.annotate(hers.id, "deleted", True)
+
+
+def test_a_reviewer_who_saves_no_versions_deletes_their_own_note_only(
+    make_engine, engine, shot, handler
+):
+    adam = _reviewer(make_engine, engine, shot["project"])
+    version = engine.new_work_version(shot["work"].id, handler)
+    his, hers = _note(engine, version, ADAM.id), _note(engine, version, "arda")
+    adam.refresh()
+    adam.annotate(his.id, "deleted", True)
+    assert adam.index.is_deleted(his.id)
+    with pytest.raises(PermissionDenied, match="create_structure"):
+        adam.annotate(hers.id, "deleted", True)
+
+
+def test_a_reviewer_who_no_longer_saves_versions_ticks_notes_on_their_own_version(
+    make_engine, engine, shot, handler
+):
+    his = make_engine(ADAM).new_work_version(shot["work"].id, handler)
+    adam = _reviewer(make_engine, engine, shot["project"])
+    engine.refresh()
+    note = _note(engine, his, "arda")
+    adam.refresh()
+    adam.annotate(note.id, "resolved", {"by": None})
+    assert adam.index.value(note.id, "resolved") == {"by": None}
+    adam.annotate(note.id, "resolved", False)
+    assert adam.index.value(note.id, "resolved") is False
+
+
+def test_someone_with_neither_capability_cannot_delete_or_tick_their_own(
+    make_engine, engine, shot, handler
+):
+    his = make_engine(ADAM).new_work_version(shot["work"].id, handler)
+    engine.create_principal(shot["project"].id, ADAM.id, "user", "adam@studio.test")
+    grant(engine, shot["project"].id, ADAM.id, shot["project"].id, ["read_meta"])
+    adam = make_engine(ADAM, policy=GrantPolicy(engine.store))
+    engine.refresh()
+    note = _note(engine, his, ADAM.id)
+    adam.refresh()
+    for field, value in (("deleted", True), ("resolved", {"by": None})):
+        with pytest.raises(PermissionDenied, match="write_work_versions"):
+            adam.annotate(note.id, field, value)
 
 
 def test_resolved_is_only_for_notes_and_names_a_version(engine, shot, handler):
