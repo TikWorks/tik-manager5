@@ -268,20 +268,31 @@ def _open_note_records(engine: Engine, work_id: str) -> list[Record]:
 
 
 def _notes_answered_by(engine: Engine, version: Record) -> list[str]:
-    """The ids of the work's open notes on ``version`` or an earlier one: by number among
-    its own kind, and for a publish version also up to the work version it was made from."""
+    """The ids of the work's open notes on ``version`` or an earlier one. Across the two
+    kinds a publish version stands at the number of the work version it was made from;
+    where that is gone, only approving a publish version answers its notes."""
     index = engine.index
     upto = {version.kind: int(version.body["number"])}
     if version.kind == "publish_version":
-        source = index.find(str(version.body.get("work_version_id") or ""))
+        source = _made_from(engine, version)
         if source is not None:
-            upto[source.kind] = int(source.body["number"])
+            upto["work_version"] = int(source.body["number"])
     found = []
     for note in _open_note_records(engine, _above(engine, version.id, "work")):
-        on = index.get(index.get(note.parent_id).parent_id)
+        on: Record | None = index.get(index.get(note.parent_id).parent_id)
+        if version.kind == "work_version" and on.kind == "publish_version":
+            on = _made_from(engine, on)
+            if on is None or index.is_deleted(on.id):
+                continue
         if int(on.body["number"]) <= upto.get(on.kind, 0):
             found.append(note.id)
     return found
+
+
+def _made_from(engine: Engine, publish_version: Record) -> Record | None:
+    """The work version a publish version was made from, a deleted one included; None when
+    it is not known here."""
+    return engine.index.find(str(publish_version.body.get("work_version_id") or ""))
 
 
 # Notes ------------------------------------------------------------------------------------

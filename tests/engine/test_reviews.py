@@ -923,6 +923,41 @@ def test_approving_a_publish_version_closes_the_notes_behind_it(
     assert closed == {versions[0].id, versions[1].id, published[0].id, published[1].id}
 
 
+def test_approving_a_work_version_closes_the_notes_on_earlier_publishes(
+    engine, adam_reviews, shot, handler
+):
+    adam, work = adam_reviews, shot["work"].id
+    first = engine.new_work_version(work, handler)
+    published = engine.publish(first.id, _extract({"main": ("a.abc", b"x")}), "main")
+    review = engine.send_to_review(published.id)
+    adam.refresh()
+    note = adam.add_review_note(review.id, "fix the hand")
+    adam.decide_review(published.id, "retake")
+    engine.refresh()
+    second = engine.new_work_version(work, handler)
+    engine.send_to_review(second.id)
+    adam.decide_review(second.id, "approved")
+    assert _resolved(adam, note) == {"by": second.id}
+
+
+def test_approving_a_work_version_leaves_the_notes_on_other_publishes(
+    engine, adam_reviews, shot, handler
+):
+    """One made from a later work version, and one whose work version is deleted."""
+    adam, work = adam_reviews, shot["work"].id
+    versions = [engine.new_work_version(work, handler) for _ in range(3)]
+    extract = _extract({"main": ("a.abc", b"x")})
+    notes = []
+    for version in (versions[2], versions[0]):
+        review = engine.send_to_review(engine.publish(version.id, extract, "main").id)
+        adam.refresh()
+        notes.append(adam.add_review_note(review.id, "x"))
+    engine.delete_version(versions[0].id)
+    engine.send_to_review(versions[1].id)
+    adam.decide_review(versions[1].id, "approved")
+    assert [_resolved(adam, note) for note in notes] == [None, None]
+
+
 def test_approving_a_work_leaves_the_notes_of_other_works(engine, adam_reviews, shot, handler):
     adam = adam_reviews
     other = engine.send_to_review(engine.new_work_version(_elsewhere(engine, shot).id, handler).id)
