@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
+import sys
 import threading
+from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
@@ -262,3 +265,48 @@ def test_a_slow_thumbnail_read_lets_other_threads_run(qtbot, tmp_path):
     writer.start()
     reader.join(10)
     assert loaded and loaded[0] is not None and loaded[0].width() == 112
+
+
+_ICONS_WHILE_THUMBNAILS_LOAD = """
+import os, sys, threading
+from PySide6.QtGui import QGuiApplication, QImage, QPixmap, QPixmapCache
+from tik_manager5_hub.views.thumbs import _load
+
+app = QGuiApplication([])
+path = sys.argv[1]
+
+def work():
+    while True:
+        _load(path, 112, 64)
+
+for _ in range(3):
+    threading.Thread(target=work, daemon=True).start()
+for _ in range(300):
+    QPixmapCache.clear()
+    assert not QPixmap(path).isNull()
+    threading.Event().wait(0.0005)  # let the loaders in
+print("done", flush=True)
+os._exit(0)
+"""
+
+
+def test_loading_thumbnails_never_deadlocks_the_ui_thread(tmp_path):
+    """The UI thread loads icons while thumbnails load. A loader that needs Python while it
+    holds Qt's image plugin lock hangs both for good, so this runs in its own process."""
+    from PySide6.QtGui import QImage
+
+    image = QImage(320, 180, QImage.Format.Format_RGB32)
+    image.fill(0x336699)
+    path = tmp_path / "frame.png"
+    assert image.save(str(path))
+    hub = Path(__file__).resolve().parents[1]
+    env = {**os.environ, "QT_QPA_PLATFORM": "offscreen"}
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(hub), env.get("PYTHONPATH")]))
+    ran = subprocess.run(
+        [sys.executable, "-c", _ICONS_WHILE_THUMBNAILS_LOAD, str(path)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert ran.stdout.strip() == "done", ran.stderr
