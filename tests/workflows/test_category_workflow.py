@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from tik_manager5.plugins import Extractor, PluginRegistry, ValidationResult, Validator
 from tik_manager5.workflows import Step, Workflow, category_workflow, with_scene_fallback
+from tik_manager5.workflows.model import check_structure
 
 
 def _registry(*classes):
@@ -144,3 +145,37 @@ def test_the_scene_step_waits_for_what_every_missing_extract_waited_for():
     out, _notes = with_scene_fallback(_look(steps=steps), _houdini("source"), "houdini")
     assert out.steps[-1].after == ("units", "source")
     assert (out.steps[-1].id, out.steps[-1].plugin) == ("source-2", "source")
+
+
+def test_a_step_after_a_missing_extract_waits_for_the_scene_step():
+    steps = (
+        Step(id="ngons", plugin="ngons", kind="validator"),
+        Step(id="archive", plugin="archive", kind="extractor"),
+        Step(id="texture_bundle", plugin="texture_bundle", kind="extractor"),
+        Step(id="package_check", plugin="package_check", kind="validator"),
+    )
+    registry = _registry(
+        _validator("ngons"), _validator("package_check", target="package"), _extractor("source")
+    )
+    out, _notes = with_scene_fallback(_look(steps=steps), registry, "maya")
+    assert out.step("package_check").after == ("texture_bundle", "source")
+    assert out.steps[:3] == steps[:3]
+    assert (out.steps[-1].id, out.steps[-1].after) == ("source", ("ngons", "archive"))
+    order = [s.id for s in out.order()]
+    assert order.index("source") < order.index("package_check")
+    assert check_structure(out) == []
+
+
+def test_a_step_the_scene_step_waits_for_does_not_wait_for_it():
+    """A step between two missing extracts stays as it is: waiting would be a cycle."""
+    steps = (
+        Step(id="archive", plugin="archive", kind="extractor"),
+        Step(id="units", plugin="units", kind="validator"),
+        Step(id="ngons", plugin="ngons", kind="validator"),
+        Step(id="texture_bundle", plugin="texture_bundle", kind="extractor"),
+        Step(id="package_check", plugin="package_check", kind="validator"),
+    )
+    out, _notes = with_scene_fallback(_look(steps=steps), _houdini("source"), "houdini")
+    assert out.steps[:4] == steps[:4]
+    assert out.step("package_check").after == ("texture_bundle", "source")
+    assert check_structure(out) == []

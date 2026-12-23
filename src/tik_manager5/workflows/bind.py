@@ -424,7 +424,9 @@ def with_scene_fallback(
     """``workflow`` with a step that publishes the scene (``source``, else ``scene``) when
     it is a workflow file and none of its extracts runs in this DCC, as a category's
     publish does (:func:`category_workflow`). The step waits for what those extracts
-    waited for.
+    waited for, and the steps right after one of them wait for it too, so a package
+    validator sees the scene file. A step that the scene step itself waits for (one between
+    two of the extracts) stays as it is: it cannot wait for it as well.
 
     Unchanged when the file lists no extract, or no scene extractor is loaded either.
     Returns the workflow and what was added, for the artist's details.
@@ -444,8 +446,22 @@ def with_scene_fallback(
         kind="extractor",
         after=tuple(dict.fromkeys(parent for s in extracts for parent in edges[s.id])),
     )
+    missing = {s.id for s in extracts}
+    before: set[str] = set()  # every step the scene step waits for, directly or through others
+    pending = list(step.after or ())
+    while pending:
+        parent = pending.pop()
+        if parent not in before:
+            before.add(parent)
+            pending.extend(edges.get(parent, ()))
+    steps = [
+        replace(s, after=(*edges[s.id], step.id))
+        if s.id not in missing and s.id not in before and missing.intersection(edges[s.id])
+        else s
+        for s in workflow.steps
+    ]
     note = f"None of this workflow's extracts is available in {dcc}: the scene file is published."
-    return replace(workflow, steps=(*workflow.steps, step)), [note]
+    return replace(workflow, steps=(*steps, step)), [note]
 
 
 def with_hooks(

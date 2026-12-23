@@ -27,6 +27,7 @@ from tik_manager5.workflows import (
     check_workflow,
     default_workflow,
     with_hooks,
+    with_scene_fallback,
 )
 
 CALLS: list[str] = []
@@ -293,6 +294,31 @@ def test_a_left_out_step_reads_well_when_no_dcc_is_known(tmp_path, dcc):
     result = runner.run_workflow(wf, output_dir=tmp_path)
     assert result.result("gone").message == "Not available in this DCC."
     assert runner.plan(wf)[0].reason == "not available in this DCC"
+
+
+def test_a_package_validator_after_missing_extracts_sees_the_scene_file(tmp_path):
+    seen = []
+
+    class PackageCheck(Validator):
+        target = "package"
+
+        def check(self, context):
+            CALLS.append("package_check")
+            seen.extend(e.role for e in context.elements)
+            return ValidationResult.ok()
+
+    reg = registry(Ngons, Source, PackageCheck)
+    wf = workflow(
+        Step("ngons", "ngons", kind="validator"),
+        Step("archive", "archive", kind="extractor"),
+        Step("texture_bundle", "texture_bundle", kind="extractor"),
+        Step("package_check", "packagecheck", kind="validator"),
+    )
+    wf, _notes = with_scene_fallback(wf, reg, "maya")
+    result = WorkflowRunner(reg, "maya").run_workflow(wf, output_dir=tmp_path)
+    assert result.ok
+    assert CALLS == ["ngons", "source", "package_check"]
+    assert seen == ["source"]
 
 
 # Parity with PublishRunner ------------------------------------------------------------
