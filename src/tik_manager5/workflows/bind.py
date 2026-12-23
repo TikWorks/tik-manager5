@@ -3,7 +3,8 @@
 Binding answers, before anything runs: is every plugin installed for this DCC,
 is its kind clear, and does every step get the element roles it requires from a
 step that runs before it? :func:`check_workflow` collects every problem;
-:func:`bind_workflow` raises :class:`WorkflowError` when one is an error.
+:func:`bind_workflow` raises :class:`WorkflowError` when one is an error. A step
+whose plugin this DCC does not have is a warning: it is left out (:class:`LeftOut`).
 
 Python 3.9 syntax: the DCC bridge imports this package.
 """
@@ -30,6 +31,7 @@ from tik_manager5.workflows.model import (
 __all__ = [
     "BoundStep",
     "BoundWorkflow",
+    "LeftOut",
     "default_workflow",
     "category_workflow",
     "CATEGORY_WORKFLOW",
@@ -49,6 +51,27 @@ def registry_kind(step_kind: str) -> str:
 def step_kind(plugin_kind: str) -> str:
     """The step kind a plugin kind runs as: a hook is an ``action`` step."""
     return "action" if plugin_kind == "hook" else plugin_kind
+
+
+def _plugin_target(info: PluginInfo) -> str:
+    """``scene`` or ``package`` for a validator plugin, ``""`` for any other."""
+    if info.kind != "validator":
+        return ""
+    return str(getattr(info.plugin, "target", "scene") or "scene")
+
+
+def _plugin_identity(step: Step, info: PluginInfo) -> dict[str, Any]:
+    return {
+        "id": step.id,
+        "kind": step_kind(info.kind),
+        "plugin": info.name,
+        "dcc": info.dcc,
+        "version": info.version,
+        "api_version": info.api_version,
+        "sha256": info.sha256,
+        "origin": info.origin,
+        "source": info.source,
+    }
 
 
 @dataclass(frozen=True)
@@ -72,9 +95,7 @@ class BoundStep:
     @property
     def target(self) -> str:
         """``scene`` or ``package`` for a validator, ``""`` for an extractor."""
-        if self.info.kind != "validator":
-            return ""
-        return str(getattr(self.info.plugin, "target", "scene") or "scene")
+        return _plugin_target(self.info)
 
     @property
     def reads_scene(self) -> bool:
@@ -88,28 +109,53 @@ class BoundStep:
 
     def identity(self) -> dict[str, Any]:
         """What pins this step's plugin: enough to tell later exactly which code ran."""
-        return {
-            "id": self.step.id,
-            "kind": self.kind,
-            "plugin": self.info.name,
-            "dcc": self.info.dcc,
-            "version": self.info.version,
-            "api_version": self.info.api_version,
-            "sha256": self.info.sha256,
-            "origin": self.info.origin,
-            "source": self.info.source,
-        }
+        return _plugin_identity(self.step, self.info)
+
+
+@dataclass(frozen=True)
+class LeftOut:
+    """A step that does not run in this publish. ``reason`` is ``"unavailable"`` (this DCC
+    does not have its plugin) or ``"off"`` (switched off for this publish). ``info`` is None
+    when the plugin is not loaded; ``produces`` is None when what the step would have
+    written is not known."""
+
+    step: Step
+    reason: str
+    info: PluginInfo | None
+    produces: tuple[str, ...] | None
+
+    @property
+    def id(self) -> str:
+        return self.step.id
+
+    @property
+    def kind(self) -> str:
+        """As :attr:`BoundStep.kind`; ``""`` when neither the plugin nor the step says."""
+        return step_kind(self.info.kind) if self.info is not None else self.step.kind
+
+    @property
+    def target(self) -> str:
+        """As :attr:`BoundStep.target`; ``""`` when the plugin is not loaded."""
+        return _plugin_target(self.info) if self.info is not None else ""
+
+    def identity(self) -> dict[str, Any]:
+        """As :meth:`BoundStep.identity`, as far as it is known."""
+        if self.info is not None:
+            return _plugin_identity(self.step, self.info)
+        return {"id": self.step.id, "kind": self.kind, "plugin": self.step.plugin}
 
 
 @dataclass(frozen=True)
 class BoundWorkflow:
-    """A workflow whose every step has a plugin, in run order, ready to run."""
+    """A workflow ready to run: ``steps`` have a plugin and run, in run order; ``left_out``
+    are the others, in the same order. ``ancestors`` covers both."""
 
     workflow: Workflow
     dcc: str
     steps: tuple[BoundStep, ...]
     ancestors: Mapping[str, frozenset[str]]
     warnings: tuple[Problem, ...] = ()
+    left_out: tuple[LeftOut, ...] = ()
 
     def step(self, step_id: str) -> BoundStep:
         for s in self.steps:
@@ -283,7 +329,10 @@ def _resolve(
     what = {"action": "hook"}.get(step.kind, step.kind) or "validator or extractor"
     where = f" for {dcc}" if dcc else ""
     return None, Problem(
-        "unknown_plugin", f"no {what} named {step.plugin!r} is installed{where}", step.id
+        "unknown_plugin",
+        f"no {what} named {step.plugin!r} is installed{where}",
+        step.id,
+        "warning",
     )
 
 
@@ -331,16 +380,23 @@ def check_workflow(
 
 
 def bind_workflow(workflow: Workflow, registry: PluginRegistry, dcc: str | None) -> BoundWorkflow:
-    """The workflow with a plugin per step, in run order. Raises :class:`WorkflowError`
+    """The workflow with a plugin per step, in run order. A step switched off, or whose
+    plugin this DCC does not have, goes in ``left_out``. Raises :class:`WorkflowError`
     listing every error when it would not run."""
     problems = check_workflow(workflow, registry, dcc)
     if any(p.is_error for p in problems):
         raise WorkflowError(f"workflow {workflow.name!r} cannot run", problems)
     run_dcc = dcc or (workflow.dcc if workflow.dcc not in ("", "*") else None)
     bound = []
+    left_out = []
     for step in workflow.order():
         info, _problem = _resolve(step, registry, run_dcc)
-        assert info is not None
+        if step.off or info is None:
+            produces = step.produces
+            if produces is None and info is not None:
+                produces = plugin_produces(info)
+            left_out.append(LeftOut(step, "off" if step.off else "unavailable", info, produces))
+            continue
         needed = tuple(getattr(info.plugin, "requires", ()) or ())
         bound.append(
             BoundStep(
@@ -356,6 +412,7 @@ def bind_workflow(workflow: Workflow, registry: PluginRegistry, dcc: str | None)
         steps=tuple(bound),
         ancestors=workflow.ancestors(),
         warnings=tuple(p for p in problems if not p.is_error),
+        left_out=tuple(left_out),
     )
 
 

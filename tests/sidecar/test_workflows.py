@@ -95,8 +95,9 @@ def test_check_saved_and_unsaved(opened, library):
     ]
     # With a DCC the plugins are looked up too (none are installed in the test Python).
     checked = c("workflows.check", name="anim", dcc="maya")
-    errors = {p["code"] for p in checked["problems"] if p["severity"] == "error"}
-    assert errors == {"unknown_plugin"} and checked["ok"] is False
+    # A plugin the DCC does not have leaves its step out; it does not stop the workflow.
+    unknown = {p["severity"] for p in checked["problems"] if p["code"] == "unknown_plugin"}
+    assert unknown == {"warning"} and checked["ok"] is True
     assert _error(c, "workflows.check")["code"] == INVALID_PARAMS
     json.dumps(checked)
 

@@ -380,10 +380,13 @@ def run_run(args: argparse.Namespace) -> int:
         print(f"{workflow.name} v{workflow.version} for {args.dcc} (dry run; nothing runs)")
         for number, p in enumerate(plan, 1):
             after = ", ".join(p.after) or "-"
-            line = f"  {number}. {p.step}: {p.kind} {p.plugin} {p.version} (after {after})"
+            what = " ".join(part for part in (p.kind, p.plugin, p.version) if part)
+            line = f"  {number}. {p.step}: {what} (after {after})"
             if p.condition:
                 line += f" when {p.condition}"
-            if not p.will_run:
+            if p.left_out:
+                line += f": {p.reason}"
+            elif not p.will_run:
                 line += f": skipped, {p.reason}"
             print(line)
         return 0

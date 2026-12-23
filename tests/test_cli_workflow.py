@@ -126,7 +126,7 @@ def test_check_reports_broken_wiring_and_unknown_plugins(show, capsys):
     assert code == 1
     assert "rig: errors" in out
     assert "error: step 'check': requires 'scene', but no step it runs after produces it" in out
-    assert "error: step 'ghost': no validator or extractor named 'ghost' is installed" in out
+    assert "warning: step 'ghost': no validator or extractor named 'ghost' is installed" in out
     assert "warning: not in canonical formatting" in out
     code, out, _ = _run(capsys, "workflow", "check", root, "rig", "--json", *_p(plugins))
     report = json.loads(out)
@@ -144,6 +144,25 @@ def test_check_reports_broken_wiring_and_unknown_plugins(show, capsys):
     )
     code, out, _ = _run(capsys, "workflow", "format", root)
     assert code == 1 and "rig: not rewritten" in out and "used twice" in out
+
+
+def test_a_step_this_dcc_cannot_run_is_a_warning_and_listed_in_the_plan(show, capsys):
+    root, plugins = show
+    folder = root / ".tik" / "workflows"
+    folder.mkdir()
+    steps = [
+        {"id": "ghost", "plugin": "ghost", "kind": "validator"},
+        {"id": "copy", "plugin": "copy", "kind": "extractor"},
+    ]
+    (folder / "rig.json").write_text(json.dumps({"name": "rig", "steps": steps}))
+    code, out, _ = _run(capsys, "workflow", "check", root, "rig", "--dcc", "maya", *_p(plugins))
+    assert code == 0 and "rig: ok" in out
+    assert "warning: step 'ghost': no validator named 'ghost' is installed for maya" in out
+    dry_run = ["workflow", "run", root, "rig", "--dcc", "maya", "--dry-run", *_p(plugins)]
+    code, out, _ = _run(capsys, *dry_run)
+    assert code == 0
+    assert "  1. ghost: validator ghost (after -): not available in maya" in out.splitlines()
+    assert "  2. copy: extractor copy 1 (after ghost)" in out.splitlines()
 
 
 def test_format_rewrites_canonically(show, capsys):

@@ -169,13 +169,13 @@ def test_unknown_ambiguous_and_wrong_dcc_plugins():
     reg = registry(Ngons, Alembic, Alembic2)
     wf = workflow(Step("a", "alembic"), Step("b", "nope"), Step("c", "ngons"))
     problems = check_workflow(wf, reg, "houdini")
-    assert [(p.code, p.step) for p in problems if p.is_error] == [
-        ("ambiguous_plugin", "a"),
-        ("unknown_plugin", "b"),
-        ("unknown_plugin", "c"),
+    assert [(p.code, p.step, p.severity) for p in problems[:3]] == [
+        ("ambiguous_plugin", "a", "error"),
+        ("unknown_plugin", "b", "warning"),
+        ("unknown_plugin", "c", "warning"),
     ]
     assert "for houdini" in problems[2].message
-    with pytest.raises(WorkflowError, match="no validator or extractor named 'nope'"):
+    with pytest.raises(WorkflowError, match="both a validator and an extractor"):
         bind_workflow(wf, reg, "maya")
     wrong = workflow(Step("c", "ngons"), dcc="houdini")
     assert [p.code for p in check_workflow(wrong, reg, "maya")] == ["wrong_dcc", "no_extractor"]
@@ -192,6 +192,98 @@ def test_wiring_uses_what_plugins_declare():
     # A step can add a requirement of its own.
     extra = workflow(Step("abc", "alembic"), Step("usd", "needssource", requires=("alembic",)))
     assert [p.step for p in check_workflow(extra, reg, "maya")] == ["usd"]
+
+
+# Left out ----------------------------------------------------------------------------
+
+
+def test_a_step_whose_plugin_is_not_loaded_is_left_out(tmp_path):
+    workflow = Workflow(
+        name="w",
+        steps=(
+            Step(id="ngons", plugin="ngons", kind="validator"),
+            Step(id="houdini_only", plugin="houdini_only", kind="validator"),
+            Step(id="source", plugin="source", kind="extractor"),
+            Step(id="after_missing", plugin="alembic", kind="extractor", after=("houdini_only",)),
+        ),
+    )
+    runner = WorkflowRunner(registry(Ngons, Source, Alembic), dcc="maya")
+    problems = check_workflow(workflow, runner.registry, "maya")
+    assert [(p.code, p.severity, p.step) for p in problems] == [
+        ("unknown_plugin", "warning", "houdini_only")
+    ]
+    bound = runner.bind(workflow)
+    assert [s.id for s in bound.steps] == ["ngons", "source", "after_missing"]
+    assert [(x.step.id, x.reason) for x in bound.left_out] == [("houdini_only", "unavailable")]
+    events = []
+    result = runner.run_workflow(workflow, output_dir=tmp_path, progress=events.append)
+    states = {r.step: (r.state, r.message) for r in result.steps}
+    assert states["houdini_only"] == ("unavailable", "Not available in maya.")
+    assert states["after_missing"][0] == "ok"  # it only runs after the missing step
+    assert CALLS == ["ngons", "source", "alembic"]
+    assert [e["state"] for e in events if e["step"] == "houdini_only"] == ["unavailable"]
+    recorded = result.provenance()["steps"]
+    assert [(s["id"], s["state"]) for s in recorded] == [
+        ("ngons", "ok"),
+        ("houdini_only", "unavailable"),
+        ("source", "ok"),
+        ("after_missing", "ok"),
+    ]
+    assert recorded[1] == {
+        "id": "houdini_only",
+        "plugin": "houdini_only",
+        "kind": "validator",
+        "state": "unavailable",
+    }
+
+
+def test_a_step_marked_off_is_left_out_as_skipped(tmp_path):
+    workflow = Workflow(
+        name="w",
+        steps=(
+            Step(id="source", plugin="source", kind="extractor"),
+            Step(id="alembic", plugin="alembic", off=True),
+        ),
+    )
+    runner = WorkflowRunner(registry(Source, Alembic), dcc="maya")
+    result = runner.run_workflow(workflow, output_dir=tmp_path)
+    states = {r.step: (r.state, r.message) for r in result.steps}
+    assert states["alembic"] == ("skipped", "Switched off for this publish.")
+    assert CALLS == ["source"]
+    assert "off" not in workflow.steps[1].to_dict()
+    # The plugin is loaded here, so the record still says which one was switched off.
+    recorded = result.provenance()["steps"][1]
+    assert (recorded["kind"], recorded["state"]) == ("extractor", "skipped")
+    assert recorded["version"] == "1" and "sha256" in recorded
+
+
+def test_left_out_steps_know_what_they_would_have_written():
+    wf = workflow(
+        Step("abc", "alembic", off=True),
+        Step("says", "gone", kind="extractor", produces=("usd",)),
+        Step("silent", "gone", kind="extractor"),
+    )
+    left = bind_workflow(wf, registry(Alembic), "maya").left_out
+    assert [(x.step.id, x.reason, x.produces) for x in left] == [
+        ("abc", "off", ("alembic",)),
+        ("says", "unavailable", ("usd",)),
+        ("silent", "unavailable", None),
+    ]
+    assert left[0].info.name == "alembic" and left[1].info is None
+
+
+def test_a_plan_lists_left_out_steps_as_not_running():
+    wf = workflow(
+        Step("gone", "gone", kind="validator"),
+        Step("source", "source"),
+        Step("abc", "alembic", off=True),
+    )
+    plan = WorkflowRunner(registry(Source, Alembic), "maya").plan(wf)
+    assert [(p.step, p.will_run, p.left_out, p.reason) for p in plan] == [
+        ("gone", False, "unavailable", "not available in maya"),
+        ("source", True, "", ""),
+        ("abc", False, "off", "switched off for this publish"),
+    ]
 
 
 # Parity with PublishRunner ------------------------------------------------------------

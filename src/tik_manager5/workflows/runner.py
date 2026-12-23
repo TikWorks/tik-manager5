@@ -6,6 +6,10 @@ only host in Phase 2; a host that runs each step in its own process (a farm)
 implements the same ``run_step`` and gets the same gating, caching and
 reporting from the runner.
 
+A step that was left out when the workflow was bound (its plugin is not loaded for this
+DCC, or it is switched off for this publish) never runs; its result is recorded before the
+first step runs, and steps that only run after it still do.
+
 Rules, in the order the runner applies them to each step:
 
 1. **Stopped.** With ``stop_on_failed``, the first failed validator stops the
@@ -69,7 +73,13 @@ from tik_manager5.plugins.settings import (
     SettingsWarning,
     resolve_settings,
 )
-from tik_manager5.workflows.bind import BoundStep, BoundWorkflow, bind_workflow, default_workflow
+from tik_manager5.workflows.bind import (
+    BoundStep,
+    BoundWorkflow,
+    LeftOut,
+    bind_workflow,
+    default_workflow,
+)
 from tik_manager5.workflows.model import Condition, Workflow, WorkflowError
 from tik_manager5.workflows.runs import RunDir, hash_path
 
@@ -104,7 +114,8 @@ class StepResult:
     plugin: str
     kind: str
     target: str = ""
-    #: What became of the step: "ok", "warning", "failed", "skipped" or "blocked".
+    #: What became of the step: "ok", "warning", "failed", "skipped", "blocked" or
+    #: "unavailable" (this DCC does not have its plugin).
     state: str = "ok"
     message: str = ""
     detail: str = ""
@@ -162,6 +173,8 @@ class PlannedStep:
     condition: str
     will_run: bool
     reason: str = ""
+    #: Why the step is left out (``LeftOut.reason``), "" when it is not.
+    left_out: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -176,6 +189,7 @@ class PlannedStep:
             "condition": self.condition,
             "will_run": self.will_run,
             "reason": self.reason,
+            "left_out": self.left_out,
         }
 
 
@@ -218,7 +232,7 @@ class WorkflowRunResult:
 
     @property
     def extractions(self) -> list[ExtractionOutcome]:
-        """The extractors that ran or were skipped by their condition."""
+        """The extractors that ran, were skipped or are not available in this DCC."""
         return [
             ExtractionOutcome(r.plugin, r.state, list(r.elements), r.message, r.detail)
             for r in self.steps
@@ -250,10 +264,14 @@ class WorkflowRunResult:
 
     def provenance(self) -> dict[str, Any]:
         """What a publish version records: the workflow's name, version and content
-        hash, and every step's plugin pinned by version and source hash."""
+        hash, and every step's plugin pinned by version and source hash (a left-out
+        step's too, when its plugin is loaded)."""
         states = {r.step: r for r in self.steps}
+        by_id: dict[str, BoundStep | LeftOut] = {s.id: s for s in self.workflow.steps}
+        by_id.update((s.id, s) for s in self.workflow.left_out)
         steps = []
-        for bound in self.workflow.steps:
+        for step in self.workflow.workflow.order():
+            bound = by_id[step.id]
             entry = bound.identity()
             entry.pop("source", None)
             result = states.get(bound.id)
@@ -353,6 +371,14 @@ def run_action(step: BoundStep, context: PluginContext, dcc: str = "") -> StepRe
     return StepResult(step.id, step.info.name, "action", "", "ok")
 
 
+def _left_out_result(left: LeftOut, dcc: str) -> StepResult:
+    if left.reason == "off":
+        state, message = "skipped", "Switched off for this publish."
+    else:
+        state, message = "unavailable", f"Not available in {dcc}."
+    return StepResult(left.id, left.step.plugin, left.kind, left.target, state, message)
+
+
 class _Output:
     """The output folder, asked for the first time a step needs it."""
 
@@ -433,12 +459,12 @@ class WorkflowRunner(PublishRunner):
     def plan(
         self, workflow: Workflow | BoundWorkflow | None = None, context: PluginContext | None = None
     ) -> list[PlannedStep]:
-        """A dry run: the steps in run order and whether each one's condition holds.
-        Nothing runs and nothing is written."""
+        """A dry run: the steps in run order and whether each one's condition holds; a
+        left-out step is listed as not running. Nothing runs and nothing is written."""
         bound = self.bind(workflow)
         context = context or self.context()
         edges = bound.workflow.edges()
-        out = []
+        out = [self._planned_left_out(left, edges[left.id], bound.dcc) for left in bound.left_out]
         for step in bound.steps:
             condition = step.step.when
             will_run, reason = True, ""
@@ -470,7 +496,26 @@ class WorkflowRunner(PublishRunner):
                     reason=reason,
                 )
             )
-        return out
+        position = {s.id: i for i, s in enumerate(bound.workflow.order())}
+        return sorted(out, key=lambda planned: position[planned.step])
+
+    @staticmethod
+    def _planned_left_out(left: LeftOut, after: tuple[str, ...], dcc: str) -> PlannedStep:
+        off = left.reason == "off"
+        return PlannedStep(
+            step=left.id,
+            plugin=left.step.plugin,
+            kind=left.kind,
+            target=left.target,
+            version=left.info.version if left.info is not None else "",
+            after=after,
+            requires=left.step.requires,
+            produces=left.produces or (),
+            condition=left.step.when.describe() if left.step.when is not None else "",
+            will_run=False,
+            reason="switched off for this publish" if off else f"not available in {dcc}",
+            left_out=left.reason,
+        )
 
     def run_workflow(
         self,
@@ -489,7 +534,8 @@ class WorkflowRunner(PublishRunner):
 
         ``progress`` hears ``{step, plugin, kind, state: "running"}`` before each step and
         the step's result (``StepResult.to_dict()`` plus ``detail``) after it, for a
-        publish window's live rows; an exception it raises is logged and ignored.
+        publish window's live rows; an exception it raises is logged and ignored. It hears
+        a left-out step's result once, before the first step runs.
 
         ``ignore`` holds plugin names or step ids whose ignorable failures the artist
         chose to ignore. ``run_dir`` turns on resuming; ``scene_hash`` (the saved
@@ -526,6 +572,12 @@ class WorkflowRunner(PublishRunner):
                 progress(event)
             except Exception:  # noqa: BLE001 - a window's trouble never stops a publish
                 _log.warning("publish progress listener failed", exc_info=True)
+
+        for left in bound.left_out:
+            outcome = _left_out_result(left, bound.dcc)
+            by_id[left.id] = outcome
+            result.steps.append(outcome)
+            tell(dict(outcome.to_dict(), detail=outcome.detail))
 
         try:
             for index, step in enumerate(bound.steps):
