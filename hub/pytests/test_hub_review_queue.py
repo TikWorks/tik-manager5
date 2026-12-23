@@ -9,7 +9,7 @@ from datetime import time as dt_time
 
 import pytest
 from PySide6.QtCore import QPoint, QRect, Qt
-from PySide6.QtGui import QImage, QPainter
+from PySide6.QtGui import QFont, QImage, QPainter
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QMenu, QStyleOptionViewItem
 
@@ -248,9 +248,11 @@ def test_a_row_says_what_was_sent_by_whom_and_their_line(opened, queue):
     assert 0 < beside.left() - at.right() < 20  # the version comes after the name
     assert "publish v001" in [t for t, _r, _c in _drawn(panel, queue["layout"])]
     # Where the name does not fit, its middle goes: the version stays whole beside it.
-    (what, at, _), (number, beside, _), _line = _drawn(panel, queue["model"], width=150)
+    # (The row is made too narrow by two fifths of the name, whatever this machine's font.)
+    narrow = beside.right() + 7 - at.width() * 2 // 5
+    (what, at, _), (number, beside, _), _line = _drawn(panel, queue["model"], width=narrow)
     assert "\u2026" in what[1:-1] and (what[0], what[-1]) == (work[0], work[-1])
-    assert number == "v004" and not at.intersects(beside) and beside.right() < 150
+    assert number == "v004" and not at.intersects(beside) and beside.right() < narrow
     # Where it is in the project is in the tooltip.
     tip = _item(panel, queue["model"]).toolTip(0).splitlines()
     assert tip == [f"{work}  v004", row["path"], "Jane Doe", "Look at the collar"]
@@ -263,6 +265,10 @@ def test_a_row_says_what_was_sent_by_whom_and_their_line(opened, queue):
 def test_count_is_plain_grey_and_hidden_at_zero(opened, queue, jane):
     button = opened.tree_panel.review_button
     assert button.text() == "To review  4"
+    # Subpixel text has coloured edges on a screen set up for it: the test is about the paint.
+    font = button.font()
+    font.setStyleStrategy(QFont.StyleStrategy.NoSubpixelAntialias)
+    button.setFont(font)
     for checked in (False, True):
         button.setChecked(checked)
         image = button.grab().toImage()

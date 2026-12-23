@@ -333,15 +333,17 @@ def test_open_note_rows(qtbot):
     widget.set_notes(
         [note("a", "arm pops", 1004), note("b", "fix & go", 0, "publish_version"), note("c", long)]
     )
-    widget.resize(300, 120)
+    # Wide enough for the two short rows in this machine's font, never for the long one.
+    wide = _box(widget, "a").fontMetrics().horizontalAdvance("publish v012 · f0 · fix & go") + 160
+    widget.resize(wide, 120)
     widget.show()
     # Windows lays the rows out after show() returns; the text is cut again on that resize.
-    qtbot.waitUntil(lambda: _box(widget, "a").width() > 200)
+    qtbot.waitUntil(lambda: _box(widget, "a").width() > wide - 100)
     assert _box(widget, "a").text() == "v012 · f1004 · arm pops"
     assert _box(widget, "b").text() == "publish v012 · f0 · fix && go"
     assert _box(widget, "c").text().startswith("v012 · arm pops and the")
     assert _box(widget, "c").text().endswith("…") and _box(widget, "c").toolTip() == long
-    assert widget.width() == 300
+    assert widget.width() == wide
     _box(widget, "b").click()
     assert widget.ticked() == ["b"]
 
