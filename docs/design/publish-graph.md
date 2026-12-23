@@ -187,15 +187,17 @@ library places it as an ordinary step, and it then runs where it was placed.
 **How the graph is written to the file.** The file format does not change.
 
 - Steps are listed in run order: the scene checks in row order first, then the other
-  nodes in the order the engine would run them (ties broken left to right, top to
-  bottom).
+  nodes in the order the engine would run them. Steps with no order between them keep the
+  order of the file as opened; a node added in the editor is listed after them, in the
+  order it was added. Positions never decide the order steps are written in.
 - `after` is written only where a node's incoming wires differ from "the step listed
   before it", which is the engine's default. A plain chain therefore has no `after` at
   all and a hand-written chain is not rewritten.
 - The roles in a step's Needs list are written to its `requires`.
 - Fields the editor does not edit (`produces`, `description`, unknown future keys the
   engine accepts) are kept as they were. The side panel shows `produces` read-only.
-- Node positions go to `<name>.layout.json` as `{"positions": {"<step id>": [x, y]}}`.
+- Node positions go to `<name>.layout.json` as `{"positions": {"<step id>": [x, y]}}`; the
+  scene checks box's is under `@scene_checks`, which is never a step id.
   A workflow without a layout file is laid out automatically, left to right by depth.
 - Opening a file and saving without a change writes nothing. A test loads every example
   and test workflow into the graph model and back and compares steps and edges.
@@ -219,8 +221,9 @@ work name or DCC), "is" or "is not", and the value. No typing of JSON.
 **Editing.** Drag from the library or double-click to add a node; dropping a scene
 validator on the box adds a row. Drag from a port to a port for a file wire, from a
 node's edge to a node for an order wire. Delete removes the selection. Undo and redo
-cover every edit. Wheel zooms, middle mouse pans, F frames everything, and a Tidy button
-re-runs the automatic layout.
+cover every edit of the workflow. Positions are not part of undo: a node stays where it is,
+and one that comes back is where it was when it was removed. Wheel zooms, middle
+mouse pans, F frames everything, and a Tidy button re-runs the automatic layout.
 
 ## Where it lives
 
