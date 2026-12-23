@@ -762,13 +762,14 @@ Result: `{candidates: PickCandidate[]}`
 
 ### `plugins.catalog`
 
-Every validator and extractor a category can list, across DCCs: Tik Manager's own and the studio, project and user folders', each with its label, description, the DCCs that have it and its settings, for the category editor.
+Every validator and extractor a category can list, across DCCs: Tik Manager's own and the studio, project and user folders', each with its label, description, the DCCs that have it, its settings and the element roles it requires and produces, for the category editor. With actions, the hooks a workflow can run too.
 
 Params:
 
 - `handle` (string, optional, default `null`, may be null): A handle returned by project.open; null reads and writes without a project.
 - `dccs` (array, optional, default `null`, may be null)
 - `entry_points` (boolean, optional, default `true`)
+- `actions` (boolean, optional, default `false`): Also list the hook plugins, as kind action, after the others.
 
 Result: `{dccs: string[], plugins: CatalogPlugin[], errors: PluginLoadError[]}`
 

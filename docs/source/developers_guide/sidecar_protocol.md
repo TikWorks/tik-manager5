@@ -1877,18 +1877,26 @@ project plugin the studio has not approved (outside access mode open) is never i
 is in `blocked`, and in `errors` with origin `approval` and the reason.
 
 #### `plugins.catalog`
-`{handle?, dccs?: string[] | null, entry_points?}` → `{dccs, plugins: CatalogPlugin[],
-errors}`. What a category's `validations` and `extracts` can name, for the category
-editor: Tik Manager's own plugins (`tik_bridge/plugins`, scope `builtin`) and the studio,
+`{handle?, dccs?: string[] | null, entry_points?, actions? = false}` → `{dccs,
+plugins: CatalogPlugin[], errors}`. What a category's `validations` and `extracts` can name,
+for the category editor: Tik Manager's own plugins (`tik_bridge/plugins`, scope `builtin`) and the studio,
 project and user folders', loaded for each DCC (default maya, 3dsmax, houdini, blender,
-nuke).
+nuke). With `actions: true` the hook plugins a workflow can run as `action` steps follow the
+validators and extractors, sorted by label (TM5-199).
 
 ```ts
 CatalogPlugin = {
-  kind: "validator" | "extractor", name: string, label: string, description: string,
+  kind: "validator" | "extractor" | "action",      // "action": a hook, with actions only
+  name: string, label: string, description: string,
   scope: string, ignorable: boolean, optional: boolean, extensions: string[],
   dccs: string[],                                  // the DCCs that have it
   dcc_extensions: {[dcc: string]: string[]},       // what it writes in each of them
+  target: "scene" | "package" | "",                // what a validator checks, "" for others
+  enabled_by_default: boolean,                     // true when the plugin does not say
+  requires: string[],                              // element roles it needs from earlier steps
+  produces: string[],                              // element roles it writes
+  stage?: "before_extract" | "after_extract",      // actions: where an automatic one goes
+  automatic?: boolean,                             // actions: every publish runs it, listed or not
   settings: {[key: string]: ({default, type, label, choices: any[], help,
                               from_metadata?: string}   // the metadata key that feeds it
                              & FormRules)               // min, max, visible_if... (TM5-165)

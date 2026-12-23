@@ -38,6 +38,8 @@ __all__ = [
     "check_workflow",
     "bind_workflow",
     "plugin_produces",
+    "runs_in_every_publish",
+    "hook_stage",
     "with_hooks",
     "with_scene_fallback",
     "registry_kind",
@@ -495,6 +497,19 @@ def _checks_package(step: Step, registry: PluginRegistry, dcc: str | None) -> bo
     return info is not None and _plugin_target(info) == "package"
 
 
+def runs_in_every_publish(info: PluginInfo) -> bool:
+    """Whether :func:`with_hooks` adds this hook plugin to a workflow that does not list it:
+    it hears publishes and has a ``pre``."""
+    plugin = info.plugin
+    return plugin.subscribes("publish_version", "publish") and plugin.pre is not Hook.pre
+
+
+def hook_stage(info: PluginInfo) -> str:
+    """Where :func:`with_hooks` puts a hook plugin: ``before_extract`` or ``after_extract``."""
+    stage = getattr(info.plugin, "stage", "before_extract")
+    return "after_extract" if stage == "after_extract" else "before_extract"
+
+
 def with_hooks(
     workflow: Workflow, registry: PluginRegistry, dcc: str | None
 ) -> tuple[Workflow, list[str]]:
@@ -510,10 +525,7 @@ def with_hooks(
     listed = {s.plugin for s in workflow.steps if registry_kind(s.kind) in ("", "hook")}
     missing = []
     for info in registry.plugins("hook", dcc):
-        plugin = info.plugin
-        if info.name in listed or not plugin.subscribes("publish_version", "publish"):
-            continue
-        if plugin.pre is Hook.pre:
+        if info.name in listed or not runs_in_every_publish(info):
             continue
         listed.add(info.name)
         missing.append(info)
@@ -529,7 +541,7 @@ def with_hooks(
         step_id = step_id_for(info.name, taken)
         taken.append(step_id)
         step = Step(id=step_id, plugin=info.name, kind="action")
-        if getattr(info.plugin, "stage", "before_extract") == "after_extract":
+        if hook_stage(info) == "after_extract":
             after.append(step)
         else:
             before.append(step)

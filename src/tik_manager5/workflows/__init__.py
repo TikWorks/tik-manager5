@@ -29,6 +29,7 @@ from tik_manager5.workflows.bind import (
     category_workflow,
     check_workflow,
     default_workflow,
+    plugin_produces,
     with_hooks,
     with_scene_fallback,
 )
@@ -85,6 +86,7 @@ __all__ = [
     "default_workflow",
     "check_workflow",
     "bind_workflow",
+    "plugin_produces",
     "Selection",
     "WorkflowLibrary",
     "select_name",
