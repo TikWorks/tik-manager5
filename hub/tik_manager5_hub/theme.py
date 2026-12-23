@@ -78,7 +78,7 @@ DARK = Palette(
     task_not_started="#8A92A4",
     task_in_progress="#3B82F6",
     task_review="#A77BFF",
-    task_retake="#c4605a",
+    task_retake="#D9706A",
     task_done="#3FBF7F",
 )
 

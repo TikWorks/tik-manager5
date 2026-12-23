@@ -62,6 +62,11 @@ def review_words(summary: dict[str, Any] | None) -> tuple[str, str]:
     return "", ""
 
 
+def in_review(version: dict[str, Any]) -> bool:
+    """The version waits for its reviewers: it can be withdrawn, not sent again."""
+    return (version.get("review") or {}).get("state") == "in_review"
+
+
 def avatar_colour(person_id: str) -> str:
     """The same colour for a person everywhere (from their id, not their place in a list)."""
     return AVATAR_COLOURS[zlib.crc32(str(person_id).encode("utf-8")) % len(AVATAR_COLOURS)]

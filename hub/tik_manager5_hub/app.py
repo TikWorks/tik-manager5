@@ -263,7 +263,7 @@ def main(argv: list[str] | None = None) -> int:
                 root = project or (
                     settings.recent_projects[0] if settings.recent_projects else None
                 )
-                code = run_scene_dialog(dcc_api, args.dialog, root)
+                code = run_scene_dialog(dcc_api, args.dialog, root, settings)
                 if code is not None:
                     return code
             if (dcc_api.dcc or {}).get("hub_attached"):

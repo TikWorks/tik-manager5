@@ -6,6 +6,7 @@ Kept in ``hub.json`` under ``ui`` (``HubSettings`` keeps keys it does not know):
       "geometry": [x, y, width, height], "maximized": false,
       "splitter": [300, 700, 400],
       "header": true, "dcc_bar": true, "density": "comfortable",
+      "preview_send_to_review": false, "publish_send_to_review": false,
       "projects": {"<project id>": {"expanded": [ids], "show_deleted": false,
                                     "show_omitted": false, "selection": {...}}}
     }

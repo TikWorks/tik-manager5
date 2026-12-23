@@ -8,6 +8,7 @@ consumed, and Import / Reference into the attached DCC.
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
@@ -42,6 +43,7 @@ from tik_manager5_hub.views.details_parts import (
     split_button,
 )
 from tik_manager5_hub.views.display import initials, local_time, version_meta
+from tik_manager5_hub.views.task_status import in_review
 from tik_manager5_hub.views.thumbnail_tools import ANIMATED, PICKABLE, is_animated
 from tik_manager5_hub.views.thumbs import thumbnails
 
@@ -328,6 +330,9 @@ class DetailsPanel(QFrame):
     #: Fix or Select a quick check's finding in the attached DCC: (version, plugin,
     #: "fix" or "select") (TM5-108).
     check_requested = Signal(object, str, str)
+    #: Send the version for review, or take it back out.
+    send_review_requested = Signal(object)
+    withdraw_review_requested = Signal(object)
     #: Open the review of a version at one of its notes ("": the version) (TM5-200).
     review_requested = Signal(str, str)
     #: Tick a review note as answered, or reopen it: (version id, note id, answered).
@@ -640,6 +645,8 @@ class DetailsPanel(QFrame):
                 ("Copy path", lambda: QGuiApplication.clipboard().setText(scene), bool(scene)),
                 None,
                 ("Publish Snapshot...", lambda: self.snapshot_requested.emit(version), snapshot_ok),
+                None,
+                (*self._review_entry(version), not deleted),
             ],
         )
         main.setObjectName("open_version")
@@ -651,6 +658,7 @@ class DetailsPanel(QFrame):
         actions[1].setToolTip(scene)
         actions[2].setObjectName("publish_snapshot")
         actions[2].setToolTip("Publish this file or folder as it is, with no application")
+        actions[3].setObjectName("send_to_review")
         more.menu().setToolTipsVisible(True)
         main.setEnabled(bool(version.get("scene_exists")) and not deleted)
         main.clicked.connect(lambda: self.open_requested.emit(version))
@@ -729,6 +737,12 @@ class DetailsPanel(QFrame):
         if "reviews" in version:
             block.set_result(version["reviews"])
 
+    def _review_entry(self, version: dict[str, Any]) -> tuple[str, Callable[[], None]]:
+        """The ▾ menu's review entry and what it asks for."""
+        if in_review(version):
+            return "Withdraw from Review", lambda: self.withdraw_review_requested.emit(version)
+        return "Send to Review", lambda: self.send_review_requested.emit(version)
+
     def review_of(self, version_id: str) -> ReviewBlock | None:
         """The Review block while it is ``version_id``'s, for an answer that comes late."""
         block = self.review_block
@@ -788,22 +802,25 @@ class DetailsPanel(QFrame):
                 promote.setToolTip(str(version["promote_refused"]))
             promote.clicked.connect(lambda: self.promote_requested.emit(version))
             buttons.addWidget(promote)
+        # Its arrow after the text, drawn like the work side's ▾, not Qt's indicator.
+        opener = QPushButton()
+        opener.setIcon(icon("chevron-down", None, 14))
+        opener.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        set_role(opener, "small-menu")
+        opener.setObjectName("publish_more")
+        opener.setToolTip("More ways to use this version")
+        opener.setEnabled(not deleted)
+        menu = QMenu(opener)
+        menu.setToolTipsVisible(True)
         if (
             self.dcc is not None
             and normalise_dcc(work.get("dcc")) == normalise_dcc(self.dcc.get("name"))
             and has_scene_for(version, self.dcc)
         ):
             name = display_name(self.dcc.get("name"))
-            opener = QPushButton("Open")
-            # Its arrow after the text, drawn like the work side's ▾, not Qt's indicator.
-            opener.setIcon(icon("chevron-down", None, 14))
-            opener.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
-            set_role(opener, "small-menu")
+            opener.setText("Open")
             opener.setObjectName("open_publish")
             opener.setToolTip(f"Open the published scene in {name}")
-            opener.setEnabled(not deleted)
-            menu = QMenu(opener)
-            menu.setToolTipsVisible(True)
             peek = menu.addAction("Open Read-only")
             peek.setObjectName("open_read_only")
             peek.setToolTip("A read-only copy: saving it is refused")
@@ -812,9 +829,14 @@ class DetailsPanel(QFrame):
             again.setObjectName("work_from_publish")
             again.setToolTip("Open it and save it at once as a new work version")
             again.triggered.connect(lambda: self.work_from_publish_requested.emit(version))
-            opener.setMenu(menu)
-            buttons.addWidget(opener)
+            menu.addSeparator()
             self._open_controls += [peek, again]
+        text, ask = self._review_entry(version)
+        review = menu.addAction(text)
+        review.setObjectName("send_to_review")
+        review.triggered.connect(lambda: ask())
+        opener.setMenu(menu)
+        buttons.addWidget(opener)
         buttons.addStretch(1)
         self.body.addLayout(buttons)
 

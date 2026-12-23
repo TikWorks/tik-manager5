@@ -21,6 +21,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QWidget
 from tik_manager5_hub.actions import DccActions
 from tik_manager5_hub.api import HubApi, HubError
 from tik_manager5_hub.owner import place_over, set_owner
+from tik_manager5_hub.settings import HubSettings
 from tik_manager5_hub.workers import Background
 
 __all__ = ["DIALOGS", "SceneDialogs", "run_scene_dialog"]
@@ -67,10 +68,17 @@ class SceneDialogs(QWidget, DccActions):
     """The never-shown parent of the dialogs: holds the api, the background runner and the
     DCC's scene state, and keeps what the dialog did in ``result``."""
 
-    def __init__(self, api: HubApi, background: Background | None = None):
+    def __init__(
+        self,
+        api: HubApi,
+        background: Background | None = None,
+        settings: HubSettings | None = None,
+    ):
         super().__init__()
         self.api = api
         self.background = background or Background()
+        #: The person's own (hub.json): which tick boxes were on last time.
+        self.settings = settings or HubSettings.load()
         self.live_updates = False
         self.result: dict[str, Any] | None = None
         self._dcc_state: dict[str, Any] | None = None
@@ -114,7 +122,9 @@ class SceneDialogs(QWidget, DccActions):
         getattr(self, DIALOGS[dialog])()
 
 
-def run_scene_dialog(api: HubApi, dialog: str, root: str | None) -> int | None:
+def run_scene_dialog(
+    api: HubApi, dialog: str, root: str | None, settings: HubSettings | None = None
+) -> int | None:
     """``--dialog``: open ``root`` and show ``dialog`` for the DCC's open scene. 0 when it
     ran (or was cancelled), 1 when the project could not be opened, None when the scene is
     no work version of it: the full hub opens instead."""
@@ -125,7 +135,7 @@ def run_scene_dialog(api: HubApi, dialog: str, root: str | None) -> int | None:
     except HubError as exc:
         QMessageBox.warning(None, "Tik Manager", f"Could not open {root}: {exc.message}")
         return 1
-    host = SceneDialogs(api)
+    host = SceneDialogs(api, settings=settings)
     try:
         host.refresh_dcc_state()
         if host.context() is None:

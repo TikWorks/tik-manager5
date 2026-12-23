@@ -441,6 +441,8 @@ class MainWindow(
         self.details.thumbnail_menu_requested.connect(self.show_thumbnail_menu)
         self.details.thumbnail_replace_requested.connect(self.replace_thumbnail)
         self.details.check_requested.connect(self.run_quick_check)
+        self.details.send_review_requested.connect(self.send_to_review)
+        self.details.withdraw_review_requested.connect(self.withdraw_review)
         self.details.review_resolve_requested.connect(self.resolve_review_note)
         self.details.review_reply_requested.connect(self.reply_to_review_note)
         # Space shows the selected version's thumbnail in full, as TM4's lightbox.

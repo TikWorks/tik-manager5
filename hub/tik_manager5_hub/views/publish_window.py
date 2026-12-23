@@ -22,7 +22,7 @@ choice: the statuses the studio lets artists set, the link's default first selec
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
@@ -47,6 +47,9 @@ from PySide6.QtWidgets import (
 from tik_manager5_hub.api import HubApi, HubError
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.category_publish import _SettingsForm
+
+if TYPE_CHECKING:
+    from tik_manager5_hub.views.send_review import OpenNotes
 
 #: How a check's state reads in its row, and its colour role.
 STATES = {
@@ -98,6 +101,8 @@ class PublishWindow(QDialog):
         self._timer = QTimer(self)
         self._timer.setInterval(POLL_MS)
         self._timer.timeout.connect(self._poll)
+        #: The work's open review notes to tick (TM5-200); None when it has none.
+        self.open_notes: OpenNotes | None = None
         self._extract_values: dict[str, dict] = {}
         self._shown_extract: str | None = None
 
@@ -187,6 +192,7 @@ class PublishWindow(QDialog):
         split.addWidget(notes_box)
         split.setSizes([360, 220, 120])
 
+        self._outer = outer
         self.problem = QLabel("")
         self.problem.setWordWrap(True)
         set_role(self.problem, "danger")
@@ -197,6 +203,10 @@ class PublishWindow(QDialog):
         set_role(self.status, "muted")
         self.status.setWordWrap(True)
         footer.addWidget(self.status, 1)
+        self.send_review = QCheckBox("Send to Review")
+        self.send_review.setObjectName("send_to_review")
+        self.send_review.setToolTip("Send the publish version for review, with these notes")
+        footer.addWidget(self.send_review)
         self.close_button = QPushButton("Close")
         self.close_button.clicked.connect(self.reject)
         self.publish_button = QPushButton("Publish")
@@ -207,6 +217,16 @@ class PublishWindow(QDialog):
         outer.addLayout(footer)
         self._busy = False
         self._update_buttons()
+
+    def show_open_notes(self, notes: list[dict[str, Any]]) -> None:
+        """List the work's open review notes, for the ones this publish answers."""
+        if not notes:
+            return
+        from tik_manager5_hub.views.send_review import OpenNotes
+
+        self.open_notes = OpenNotes()
+        self._outer.insertWidget(self._outer.indexOf(self.problem), self.open_notes)
+        self.open_notes.set_notes(notes)
 
     # -- calls -----------------------------------------------------------------------------
 
