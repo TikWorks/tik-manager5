@@ -3,7 +3,9 @@ the tree pane beside All and My tasks."""
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+import time
+from datetime import date, datetime, timedelta, timezone
+from datetime import time as dt_time
 
 import pytest
 from PySide6.QtCore import QPoint, QRect, Qt
@@ -19,6 +21,7 @@ from tik_manager5_hub import theme
 from tik_manager5_hub.api import HubError
 from tik_manager5_hub.views import tree_panel
 from tik_manager5_hub.views.display import day_words
+from tik_manager5_hub.views.review_queue import by_day
 from tik_manager5_hub.views.tree_panel import NODE_ROLE
 from tik_manager5_hub.views.works_panel import WorksPanel
 
@@ -49,7 +52,8 @@ def _latest(engine, work_id, kind="work_version", n=1) -> list[str]:
 
 def _send(jane, monkeypatch, version_id, note="", days_ago=0, reviewers=()):
     """Send a version as Jane, ``days_ago`` by her clock."""
-    stamp = f"{date.today() - timedelta(days=days_ago)}T10:00:00.000Z"
+    noon = datetime.combine(date.today() - timedelta(days=days_ago), dt_time(12)).astimezone()
+    stamp = noon.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     with monkeypatch.context() as clock:
         clock.setattr(records, "utc_now", lambda: stamp)
         return jane.send_to_review(version_id, note, reviewers=reviewers)
@@ -168,6 +172,32 @@ def test_to_review_lists_days_and_rows_in_queue_order(opened, queue):
     assert not panel.buttons_row.isVisible()
 
 
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="the time zone cannot be set here")
+@pytest.mark.parametrize("zone, near", [("UTC-3", "2026-12-22T21"), ("UTC+8", "2026-12-23T08")])
+def test_the_days_are_the_readers_own(monkeypatch, zone, near):
+    """Either side of midnight here, which is inside one UTC day: two days, each with its
+    rows in the queue's order."""
+    rows = [
+        {"version_id": "a", "at": f"{near}:10:00.000Z"},
+        {"version_id": "b", "at": f"{near[:-2]}{int(near[-2:]) - 1:02d}:50:00.000Z"},
+        {"version_id": "c", "at": f"{near}:05:00.000Z"},
+    ]
+    with monkeypatch.context() as clock:
+        clock.setenv("TZ", zone)
+        time.tzset()
+        try:
+            found = by_day(rows, date(2026, 12, 23))
+            other_way = by_day(rows[1:], date(2026, 12, 23))
+        finally:
+            clock.undo()
+            time.tzset()
+    assert [(day, [r["version_id"] for r in there]) for day, there in found] == [
+        ("Today", ["a", "c"]),
+        ("Yesterday", ["b"]),
+    ]
+    assert [day for day, _ in other_way] == ["Today", "Yesterday"]  # the newest day first
+
+
 def test_day_words():
     today = date(2026, 1, 1)
     assert day_words("2026-01-01", today) == "Today"
@@ -206,20 +236,27 @@ def test_a_row_says_what_was_sent_by_whom_and_their_line(opened, queue):
     panel, palette = opened.tree_panel, theme.current()
     panel.set_mode("review")
     text, muted = palette.text.lower(), palette.muted.lower()
-    where = opened.api.call("reviews.queue")["rows"][1]
+    row = opened.api.call("reviews.queue")["rows"][1]
+    work = row["work"]
     drawn = _drawn(panel, queue["model"])
     assert [(t, c) for t, _r, c in drawn] == [
-        (f"{where['path']} / {where['work']}", text),
+        (work, text),
         ("v004", text),
-        ("Jane Doe · Look at the collar", muted),
+        ("Jane Doe \u00b7 Look at the collar", muted),
     ]
+    (_what, at, _), (_number, beside, _), _line = drawn
+    assert 0 < beside.left() - at.right() < 20  # the version comes after the name
     assert "publish v001" in [t for t, _r, _c in _drawn(panel, queue["layout"])]
-    # Narrow: the version stays whole and nothing is drawn over it.
-    (what, at, _), (number, beside, _), _line = _drawn(panel, queue["model"], width=230)
-    assert what.startswith("\u2026") and number == "v004" and not at.intersects(beside)
+    # Where the name does not fit, its middle goes: the version stays whole beside it.
+    (what, at, _), (number, beside, _), _line = _drawn(panel, queue["model"], width=150)
+    assert "\u2026" in what[1:-1] and (what[0], what[-1]) == (work[0], work[-1])
+    assert number == "v004" and not at.intersects(beside) and beside.right() < 150
+    # Where it is in the project is in the tooltip.
+    tip = _item(panel, queue["model"]).toolTip(0).splitlines()
+    assert tip == [f"{work}  v004", row["path"], "Jane Doe", "Look at the collar"]
     opened.set_density("compact", save=False)
     drawn = _drawn(panel, queue["model"])
-    assert [t for t, _r, _c in drawn] == [where["work"], "v004", "· Jane Doe"]
+    assert [t for t, _r, _c in drawn] == [work, "v004", "\u00b7 Jane Doe"]
     assert len({(r.top(), r.height()) for _t, r, _c in drawn}) == 1
 
 
@@ -440,6 +477,24 @@ def test_a_row_whose_work_cannot_be_shown_shows_no_other(
     assert _version_shown(opened) == row
 
 
+def test_a_failed_second_pick_leaves_nothing_of_the_first(opened, queue, monkeypatch):
+    """A refresh after it would else show the work's newest version on the row."""
+    opened.tree_panel.set_mode("review")
+    _pick(opened, queue["earlier"])
+    _pick(opened, queue["anim"])
+
+    def broken(_real, _params):
+        raise HubError("The share is gone.", "OSError")
+
+    with monkeypatch.context() as patch:
+        _swap(patch, opened, "records.get", broken)
+        _pick(opened, queue["earlier"])
+    assert _nothing_shown(opened)
+    opened.refresh(quiet=True)
+    opened.settle()
+    assert _nothing_shown(opened) and opened.tree_panel.selected_node() is None
+
+
 # -- reading the queue -------------------------------------------------------------------
 def test_a_queue_that_cannot_be_read_says_so_and_keeps_the_last(opened, queue, monkeypatch):
     panel = opened.tree_panel
@@ -464,59 +519,60 @@ def test_a_queue_that_cannot_be_read_says_so_and_keeps_the_last(opened, queue, m
     assert panel.review_button.text() == "To review  4"
 
 
-def test_who_may_review_is_asked_once(window, studio_project, monkeypatch):
-    """Most people never have anything to review: a live update costs them one call."""
+def test_the_queue_answers_who_may_review(window, studio_project, monkeypatch):
+    """Most people never have anything to review: each update costs them that one call."""
     studio_project(window, "guardrails", "artist")
     monkeypatch.setattr("tik_manager5_hub.views.settings_dialog.SettingsDialog.exec", lambda d: 0)
     calls = _swap(monkeypatch, window, "", None)
-
-    def asked(do) -> list[str]:
+    for do in (window.refresh, window.reload, window.open_settings):
         calls.clear()
         do()
         window.settle()
-        return [c for c in calls if c in ("reviews.queue", "access.can", "grants.list")]
-
-    once = ["reviews.queue"]
-    all_of_it = [*once, "access.can", "grants.list", "access.can"]  # the project, its parts
-    assert asked(lambda: window.refresh(quiet=True)) == once
-    assert asked(window.reload) == once
-    assert asked(window.refresh) == all_of_it
-    assert asked(window.open_settings) == all_of_it  # where access is changed
-    assert asked(lambda: window.refresh(quiet=True)) == once
-    assert asked(lambda: window.open_project(window.api.project_root)) == all_of_it
-    assert asked(lambda: window.refresh(quiet=True)) == once
+        asked = [c for c in calls if c in ("reviews.queue", "access.can", "grants.list")]
+        assert asked == ["reviews.queue"], do
 
 
-def test_an_answer_asked_before_a_refresh_is_not_kept(window, studio_project, monkeypatch):
-    studio_project(window, "guardrails", "artist")
+def test_access_given_meanwhile_shows_at_the_next_read(opened, monkeypatch):
+    answer = {"rows": [], "count": 0, "may_review": False}
+    _swap(monkeypatch, opened, "reviews.queue", lambda _real, _params: dict(answer))
+    opened.refresh()
+    opened.settle()
+    assert not opened.tree_panel.review_button.isVisible()
+    answer["may_review"] = True
+    opened.refresh(quiet=True)
+    opened.settle()
+    assert opened.tree_panel.review_button.isVisible()
 
-    def answer(_real, _params):
-        first = asked.count("reviews.queue") == 1
-        if first:  # access changes, and Refresh is pressed, during the read
-            window._may_review = {}
-        return {"results": [{"allowed": not first}]}
 
-    asked = _swap(monkeypatch, window, "access.can", answer)
-    window.refresh()
-    window.settle()
-    assert not window.tree_panel.review_button.isVisible()
-    window.refresh(quiet=True)
-    window.settle()
-    assert window.tree_panel.review_button.isVisible()
+def test_a_sidecar_without_reviews_is_asked_once_and_quietly(opened, monkeypatch):
+    """The hub attached to a DCC started before artist review was installed."""
+    status = opened.status_text.text()
+    opened.tree_panel.set_queue(None)
+
+    def older(_real, _params):
+        raise HubError("method not found: reviews.queue", "MethodNotFound")
+
+    asked = _swap(monkeypatch, opened, "reviews.queue", older)
+    for _ in range(3):
+        opened.refresh(quiet=True)
+        opened.settle()
+        assert not opened.tree_panel.review_button.isVisible()
+        assert opened.status_text.text() == status
+    assert asked.count("reviews.queue") == 1
 
 
 # -- asking for the window ---------------------------------------------------------------
-def test_enter_asks_for_the_review_window_with_the_days_queue(opened, queue, qtbot):
+def test_enter_asks_for_the_review_window_with_the_whole_queue(opened, queue, qtbot):
     panel, asked = opened.tree_panel, []
     panel.review_requested.connect(lambda ids, start: asked.append((ids, start)))
     panel.set_mode("review")
     _pick(opened, queue["model"])
     QTest.keyClick(panel.tree, Qt.Key.Key_Return)
-    today = [queue["anim"], queue["model"]]
-    assert asked == [(today, queue["model"])]
+    waiting = [queue[k] for k in ("anim", "model", "layout", "earlier")]
+    assert asked == [(waiting, queue["model"])]
     review = opened.review_window
     assert review.isVisible() and review.parent() is opened
-    assert (review.version_ids, review.version_id) == (today, queue["model"])
+    assert (review.version_ids, review.version_id) == (waiting, queue["model"])
 
     item = _item(panel, queue["anim"])
     qtbot.waitUntil(lambda: not panel.tree.visualItemRect(item).isEmpty())
@@ -525,7 +581,7 @@ def test_enter_asks_for_the_review_window_with_the_days_queue(opened, queue, qtb
     QTest.mouseClick(viewport, Qt.MouseButton.LeftButton, pos=at)
     QTest.mouseDClick(viewport, Qt.MouseButton.LeftButton, pos=at)
     opened.settle()
-    assert asked[1:] == [(today, queue["anim"])]
+    assert asked[1:] == [(waiting, queue["anim"])]
     # The window that is open moves there.
     assert opened.review_window is review and review.version_id == queue["anim"]
 
@@ -540,7 +596,7 @@ def test_review_all_is_a_days_only_menu_entry(opened, queue, monkeypatch, qtbot)
     monkeypatch.setattr(opened, "_local_enabled", lambda: True)  # it adds to other menus
     monkeypatch.setattr(tree_panel, "QMenu", Menu)
     panel.set_mode("review")
-    heading, row = panel.tree.topLevelItem(0), _item(panel, queue["model"])
+    heading, row = panel.tree.topLevelItem(1), _item(panel, queue["model"])
     qtbot.waitUntil(lambda: not panel.tree.visualItemRect(row).isEmpty())
     for item in (row, heading):
         panel._context_menu(panel.tree.visualItemRect(item).center())
@@ -548,8 +604,17 @@ def test_review_all_is_a_days_only_menu_entry(opened, queue, monkeypatch, qtbot)
     assert [a.text() for a in menu.actions()] == ["Review all"]
     menu.actions()[0].trigger()
     review = opened.review_window
-    assert review.version_ids == [queue["anim"], queue["model"]]
-    assert review.version_id == queue["anim"]
+    # From that day's first row, and on into the other days.
+    assert review.version_ids == [queue[k] for k in ("anim", "model", "layout", "earlier")]
+    assert review.version_id == queue["layout"]
+    opened.settle()
+    said = []
+    for left in (3, 2, 1, 0):  # decided one after the other, from any day
+        review.approve_button.click()
+        opened.settle()
+        assert len(panel.queue) == left
+        said.append(review.status_text.text())
+    assert ["Nothing left to review." in text for text in said] == [False, False, False, True]
 
 
 def test_the_details_review_button_asks_for_the_window(opened, queue):

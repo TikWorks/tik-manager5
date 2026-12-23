@@ -1517,13 +1517,13 @@ Result: `{notes: ReviewNote[]}`
 
 ### `reviews.queue`
 
-The versions waiting for this person's review: the newest day first, inside it the ones that name them and then by the tree.
+The versions waiting for this person's review: the newest day first, inside it the ones that name them and then by the tree. at is when it was sent, in UTC: the days here are UTC's, and the client shows its own. may_review: they may review something in the project, whether or not anything waits.
 
 Params:
 
 - `handle` (string, required): A handle returned by project.open.
 
-Result: `{rows: ReviewQueueRow[], count: number}`
+Result: `{rows: ReviewQueueRow[], count: number, may_review: boolean}`
 
 ### `reviews.resolve`
 

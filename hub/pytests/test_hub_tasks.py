@@ -218,7 +218,9 @@ def test_review_words():
     assert words("approved") == ("Approved", "task_done")
     assert words("retake", 2) == ("↩ 2 notes", "task_retake")
     assert words("retake", 1) == ("↩ 1 note", "task_retake")
-    assert words("retake", 0) == ("↩ answered", "task_retake")
+    assert words("retake", 0) == ("↩ answered", "muted")  # nothing is left to do
+    # Said in the decision's own line, with no note to answer: still to do.
+    assert review_words({"state": "retake", "open_notes": 0, "notes": 0})[1] == "task_retake"
     assert words("withdrawn") == ("", "")
 
 

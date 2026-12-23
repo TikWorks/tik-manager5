@@ -128,16 +128,21 @@ def _reviews_withdraw(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 @method(
     "reviews.queue",
     "The versions waiting for this person's review: the newest day first, inside it the "
-    "ones that name them and then by the tree.",
+    "ones that name them and then by the tree. at is when it was sent, in UTC: the days here "
+    "are UTC's, and the client shows its own. may_review: they may review something in the "
+    "project, whether or not anything waits.",
     (HANDLE,),
-    result="{rows: ReviewQueueRow[], count: number}",
+    result="{rows: ReviewQueueRow[], count: number, may_review: boolean}",
 )
 def _reviews_queue(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
+    from tik_manager5.engine.reviews import may_review_somewhere
+
     project, engine = _engine(api, p)
     with project.lock:
         engine.refresh_for_read()
         rows = engine.review_queue()
-        return {"rows": rows, "count": len(rows)}
+        may_review = bool(rows) or may_review_somewhere(engine)
+        return {"rows": rows, "count": len(rows), "may_review": may_review}
 
 
 @method(
@@ -151,22 +156,21 @@ def _reviews_queue(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     "may_decide: boolean, may_mark_done: boolean, author_is_me: boolean}",
 )
 def _reviews_get(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
-    from tik_manager5.engine.reviews import may_mark_done, may_review
+    from tik_manager5.engine.reviews import may_decide, may_mark_done, may_review
 
     project, engine = _engine(api, p)
     with project.lock:
         engine.refresh_for_read()
         version = _version(engine, p["version_id"])
-        reviewer = may_review(engine, version.id)
-        mine = engine.principal.is_me(version.body.get("author") or version.created_by)
         return {
             "reviews": _reviews(engine, version.id),
             "open_notes": _open_notes_of_version(engine, version.id),
-            "may_review": reviewer,
-            "may_decide": reviewer
-            and (not mine or bool(engine.ctx.shared_setting("review", "self_approve"))),
+            "may_review": may_review(engine, version.id),
+            "may_decide": may_decide(engine, version.id),
             "may_mark_done": may_mark_done(engine, version.id),
-            "author_is_me": mine,
+            "author_is_me": engine.principal.is_me(
+                version.body.get("author") or version.created_by
+            ),
         }
 
 

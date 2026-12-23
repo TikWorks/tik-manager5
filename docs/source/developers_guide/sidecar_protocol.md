@@ -2407,7 +2407,8 @@ ReviewNote = {
 
 ReviewQueueRow = {
   version_id: Id, review_id: Id, kind: "work_version" | "publish_version",
-  day: string, path: string, work: string, number: number,  // path: down to the category
+  at: string,                             // when it was sent, in UTC
+  path: string, work: string, number: number,  // path: down to the category
   sender: string, sender_id: string, note: string, thumbnail: string | null,
   for_me: boolean, mine: boolean          // it names this person; it is their own
 }
@@ -2424,8 +2425,11 @@ twice: its open review comes back.
 `{handle, version_id: Id}` → `{state: "withdrawn"}`.
 
 #### `reviews.queue`
-`{handle}` → `{rows: ReviewQueueRow[], count: number}`: what waits for this person, the
-newest day first, inside it the ones that name them and then by the tree.
+`{handle}` → `{rows: ReviewQueueRow[], count: number, may_review: boolean}`: what waits for this person, the
+newest day first, inside it the ones that name them and then by the tree. The days it is
+ordered by are UTC's. `at` is the time itself: a client shows the day it was on its own
+machine. `thumbnail` may name a file that is not on this machine yet. `may_review` is true
+where this person may review something in the project, even when nothing waits.
 
 #### `reviews.get`
 `{handle, version_id: Id}` → `{reviews: Review[], open_notes: ReviewNote[], may_review:

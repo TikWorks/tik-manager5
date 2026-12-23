@@ -1798,33 +1798,6 @@ def dcc_gone(api: Any, failures: int) -> bool:
     return not pid_alive(pid) if pid else failures >= 3
 
 
-def _review_queue(
-    api: Any, handle: str, project_id: str | None, scopes: set[str], may: dict[str, bool]
-) -> list[dict[str, Any]] | None:
-    """``reviews.queue``'s rows, or None when the person may review nowhere in the project.
-    The queue is empty, not refused, for them, so an empty one asks: on the project, then on
-    the parts of it (``scopes``) someone was given a role on. The answer is kept in ``may``
-    under "here", so most people's live updates ask for the queue alone."""
-    rows = api.call("reviews.queue", handle=handle)["rows"]
-    if rows:
-        may["here"] = True
-    if "here" in may:
-        return rows if may["here"] else None
-
-    def may_review(ids: list[str]) -> bool:
-        checks = [{"action": "review", "target_id": i} for i in ids]
-        results = api.call("access.can", handle=handle, checks=checks)["results"]
-        return any(result["allowed"] for result in results)
-
-    here = may_review([project_id])
-    if not here:
-        grants = api.call("grants.list", handle=handle)["grants"]
-        parts = sorted({g["scope_id"] for g in grants} & scopes)
-        here = bool(parts) and may_review(parts)
-    may["here"] = here
-    return rows if here else None
-
-
 class ReviewActions:
     """Sending versions for review and reviewing them (TM5-200). ``views.send_review`` is
     imported only when a dialog that needs it opens, ``views.review_window`` (and with it the
@@ -1934,23 +1907,18 @@ class ReviewActions:
         else:
             self.load_review_queue()
 
-    def ask_who_may_review(self: MainWindow) -> None:
-        """Access may have changed here: ask again whether To review is offered."""
-        self._may_review = {}
-        self.load_review_queue()
-
     def load_review_queue(self: MainWindow) -> None:
-        """Read what waits for this person's review, off the UI thread, for To review. One
-        read at a time: asked again meanwhile, it reads once more after."""
-        if not self.api.is_open:
+        """Read what waits for this person's review, off the UI thread, for To review, which
+        is hidden for who may review nowhere here. One read at a time: asked again meanwhile,
+        it reads once more after. A DCC started before artist review was installed knows no
+        reviews: it is asked once."""
+        if not self.api.is_open or self._api_without_reviews is self.api:
             return
         if self._queue_loading:
             self._queue_again = True
             return
         self._queue_loading, self._queue_again = True, False
         api, handle = self.api, self.api.handle
-        project_id, scopes = self.project_id, {n["id"] for n in self.nodes}
-        may = self._may_review
 
         def settled() -> bool:
             """Read again if asked to; True when the answer is still for the open project."""
@@ -1960,21 +1928,22 @@ class ReviewActions:
                 self.load_review_queue()
             return current
 
-        def show(rows):
+        def show(result):
             if settled():
-                self.tree_panel.set_queue(rows)
+                self.tree_panel.set_queue(result["rows"] if result["may_review"] else None)
 
         def failed(exc):
+            unknown = getattr(exc, "type", "") == "MethodNotFound"
+            if unknown:
+                self._api_without_reviews = api
             if not settled():
                 return
-            if getattr(exc, "type", "") == "PermissionDenied":
+            if unknown or getattr(exc, "type", "") == "PermissionDenied":
                 self.tree_panel.set_queue(None)
             else:  # the last rows read stay
                 self.fail(exc, "Could not read what to review")
 
-        self.background.run(
-            lambda: _review_queue(api, handle, project_id, scopes, may), show, failed
-        )
+        self.background.run(lambda: api.call("reviews.queue", handle=handle), show, failed)
 
     def show_review_row(self: MainWindow, row: dict[str, Any]) -> None:
         """Show the version picked in To review in the works list and the details. The row
@@ -2026,6 +1995,7 @@ class ReviewActions:
 
     def _show_no_work(self: MainWindow) -> None:
         """Empty the lists and the details: what they show is not the row picked."""
+        self.tree_panel.forget_place()
         self.on_node_selected(None)
         self.works_panel.set_works([])
 

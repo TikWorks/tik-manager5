@@ -686,6 +686,7 @@ class TreePanel(QFrame):
 
     def _fill_review(self, selected: str | None) -> None:
         """The queue under a heading per day, with ``selected`` (a version id) picked."""
+        from tik_manager5_hub.views.display import local_day
         from tik_manager5_hub.views.review_queue import by_day, row_tip
 
         self.tree.blockSignals(True)
@@ -694,7 +695,7 @@ class TreePanel(QFrame):
         for label, rows in by_day(self.queue) or [("Nothing to review", [])]:
             group: dict[str, Any] = {"kind": "group", "label": label}
             if rows:
-                group["day"] = rows[0]["day"]
+                group["day"] = local_day(rows[0]["at"])
                 group["version_ids"] = [row["version_id"] for row in rows]
             heading = QTreeWidgetItem([label])
             heading.setData(0, NODE_ROLE, group)
@@ -726,6 +727,10 @@ class TreePanel(QFrame):
         is in."""
         self._review_places[version_id] = (category_id, work_id)
 
+    def forget_place(self) -> None:
+        """The picked version could not be shown: nothing of its category is either."""
+        self._review_places.pop((self.selected_review() or {}).get("id", ""), None)
+
     def _review_place(self) -> tuple[str, str]:
         return self._review_places.get((self.selected_review() or {}).get("id", ""), ("", ""))
 
@@ -734,17 +739,17 @@ class TreePanel(QFrame):
         return self._review_place()[1]
 
     def ask_for_review(self, item: QTreeWidgetItem | None) -> bool:
-        """Ask for the review window on a row's day, starting at the row; False when
+        """Ask for the review window on the whole queue, starting at the row; False when
         ``item`` is not a row."""
         node = item.data(0, NODE_ROLE) if item is not None else None
         if not node or node["kind"] != "review":
             return False
-        self._review_day(item.parent().data(0, NODE_ROLE), node["id"])
+        self._review_from(node["id"])
         return True
 
-    def _review_day(self, group: dict[str, Any], start: str = "") -> None:
-        ids = list(group["version_ids"])
-        self.review_requested.emit(ids, start or ids[0])
+    def _review_from(self, version_id: str) -> None:
+        """Ask for the review window on every row, in the order shown, at ``version_id``."""
+        self.review_requested.emit(list(self._review_items), version_id)
 
     def _thumbnail_loaded(self, _path: str) -> None:
         if self.mode == "review":
@@ -1020,7 +1025,7 @@ class TreePanel(QFrame):
         kind = node["kind"] if node else None
         if kind in ("group", "review"):
             if node.get("version_ids"):  # a day in To review; no other heading or row has a menu
-                menu.addAction("Review all", lambda: self._review_day(node))
+                menu.addAction("Review all", lambda: self._review_from(node["version_ids"][0]))
             return menu
         if node is not None and node.get("conflicts"):
             menu.addAction("Resolve Conflict...", lambda: self.resolve_conflict.emit(node))

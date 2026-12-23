@@ -58,7 +58,9 @@ def review_words(summary: dict[str, Any] | None) -> tuple[str, str]:
     if state == "retake":
         count = int(summary.get("open_notes") or 0)
         said = f"{count} note{'s' if count != 1 else ''}" if count else "answered"
-        return f"↩ {said}", "task_retake"
+        # Every note answered leaves nothing to do; without a note the decision's own line is.
+        done = not count and summary.get("notes")
+        return f"↩ {said}", "muted" if done else "task_retake"
     return "", ""
 
 

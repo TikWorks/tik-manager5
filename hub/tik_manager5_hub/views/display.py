@@ -14,6 +14,7 @@ __all__ = [
     "dcc_badge",
     "human_size",
     "initials",
+    "local_day",
     "local_time",
     "omitted_text",
     "deleted_text",
@@ -85,6 +86,14 @@ def local_time(iso: str | None, *, now: datetime | None = None) -> str:
     if when.year == now.year:
         return when.strftime("%d %b %H:%M").lstrip("0")
     return when.strftime("%d %b %Y").lstrip("0")
+
+
+def local_day(iso: str) -> str:
+    """The day of a UTC time on this machine: ``2026-12-23``."""
+    try:
+        return str(datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone().date())
+    except ValueError:
+        return iso[:10]
 
 
 def day_words(day: str, today: date | None = None) -> str:

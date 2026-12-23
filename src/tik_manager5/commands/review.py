@@ -1,6 +1,7 @@
 """``tik review``: send versions for review, see what waits, and decide (TM5-200).
 
-- ``tik review list [--project ROOT] [--json]``: the versions waiting for your review.
+- ``tik review list [--project ROOT] [--json]``: the versions waiting for your review, each
+  with the day it was sent (this machine's day).
 - ``tik review show VERSION [--json]``: a version's reviews, with their notes.
 - ``tik review send VERSION [-m NOTE]``: send a version for review.
 - ``tik review approve VERSION [-m NOTE] [--task-done]``.
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -22,14 +24,8 @@ from tik_manager5.commands._common import CommandError, open_engine
 from tik_manager5.commands.create import _engine_errors
 from tik_manager5.commands.path import _record
 from tik_manager5.commands.publish import _project_of
+from tik_manager5.core.annotations import REVIEW_LABELS as STATE_LABELS
 from tik_manager5.engine import METADATA_DIR, Engine
-
-STATE_LABELS = {
-    "in_review": "In review",
-    "approved": "Approved",
-    "retake": "Retake",
-    "withdrawn": "Withdrawn",
-}
 
 
 def register(subparsers) -> None:
@@ -118,6 +114,14 @@ def _line(text: str) -> str:
     return " ".join(text.split())
 
 
+def _local_day(at: str) -> str:
+    """The day of a record's UTC time where the reader is: ``2026-12-23``."""
+    try:
+        return str(datetime.fromisoformat(at.replace("Z", "+00:00")).astimezone().date())
+    except ValueError:
+        return at[:10]
+
+
 def _label(engine: Engine, version_id: str) -> str:
     """``anim_Animation_main work version v001``."""
     version = engine.get(version_id)
@@ -135,7 +139,14 @@ def run_list(args: argparse.Namespace) -> int:
         return 0
     for row in rows:
         number = f"v{row['number']:03d}"
-        cells = (row["day"], row["path"], row["work"], number, row["sender"], _line(row["note"]))
+        cells = (
+            _local_day(row["at"]),
+            row["path"],
+            row["work"],
+            number,
+            row["sender"],
+            _line(row["note"]),
+        )
         print("  ".join(cells).rstrip())
     if not rows:
         print("Nothing to review.")

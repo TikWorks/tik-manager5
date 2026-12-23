@@ -7,12 +7,13 @@ import json
 
 import pytest
 
+from tests.grant_helper import grant
 from tik_manager5 import media
 from tik_manager5.core import records
 from tik_manager5.core.ids import new_id
 from tik_manager5.core.records import Record
-from tik_manager5.engine import Principal
-from tik_manager5.engine.reviews import may_review
+from tik_manager5.engine import Principal, access
+from tik_manager5.engine.reviews import may_review, may_review_somewhere
 
 from .conftest import ADAM
 from .test_publishing import _extract
@@ -69,7 +70,7 @@ def test_queue_lists_what_i_may_review_and_did_not_send(engine, shot, handler, j
         "version_id": version.id,
         "review_id": review.id,
         "kind": "work_version",
-        "day": review.created_at[:10],
+        "at": review.created_at,
         "path": "SEQ01/SH010/anim/Animation",
         "work": "anim_Animation_main",
         "number": 1,
@@ -136,7 +137,7 @@ def test_queue_groups_by_the_senders_day(engine, shot, handler, john, monkeypatc
         engine.send_to_review(version.id, reviewers=people)
     john.refresh()
     rows = john.review_queue()
-    assert [(r["day"], r["version_id"]) for r in rows] == [
+    assert [(r["at"][:10], r["version_id"]) for r in rows] == [
         ("2026-12-22", v2.id),  # inside a day by the tree, not the time
         ("2026-12-22", v3.id),
         ("2026-12-21", v1.id),
@@ -152,6 +153,58 @@ def test_self_approve_puts_my_own_versions_in_my_queue(engine, shot, handler, jo
     john.refresh()
     (row,) = john.review_queue()
     assert row["mine"] is False
+
+
+@pytest.fixture
+def guarded_adam(make_engine, engine, shot):
+    """Adam where the access mode is guardrails, under the policy every local engine uses:
+    he reviews what is under the task of ``shot`` only."""
+    engine.create_principal(shot["project"].id, ADAM.id, "user", "adam@studio.test")
+    grant(engine, shot["project"].id, ADAM.id, shot["task"].id, ["review"])
+    engine.set_setting("access", "mode", "guardrails")
+    return make_engine(ADAM)
+
+
+def test_the_access_mode_is_asked_once_for_the_whole_queue(
+    engine, shot, handler, guarded_adam, monkeypatch
+):
+    """Working it out reads the studio's choice: not again for every version that waits."""
+    versions = [_sent(engine, shot["work"], handler)[0] for _ in range(3)]
+    guarded_adam.refresh()
+    asked, mode_for = [], access.mode_for
+    monkeypatch.setattr(access, "mode_for", lambda eng: asked.append(eng) or mode_for(eng))
+    assert _ids(guarded_adam.review_queue()) == [v.id for v in versions]
+    assert len(asked) == 1
+
+
+def test_the_queue_holds_what_may_review_allows(engine, shot, handler, guarded_adam):
+    here, _ = _sent(engine, shot["work"], handler)
+    elsewhere, _ = _sent(engine, _elsewhere(engine, shot), handler)
+    guarded_adam.refresh()
+    assert _ids(guarded_adam.review_queue()) == [here.id]
+    assert [may_review(guarded_adam, v.id) for v in (here, elsewhere)] == [True, False]
+    engine.set_setting("access", "mode", "enforced")  # local engines only read
+    guarded_adam.refresh()
+    assert guarded_adam.review_queue() == []
+
+
+def test_who_reviews_a_part_of_the_project_reviews_somewhere(engine, shot, guarded_adam):
+    """To review is offered to them while it is still empty."""
+    assert may_review_somewhere(engine)  # she made the project
+    assert may_review_somewhere(guarded_adam)
+    engine.delete(shot["task"].id)
+    guarded_adam.refresh()
+    assert not may_review_somewhere(guarded_adam)
+    assert guarded_adam.review_queue() == []
+
+
+def test_a_waiting_thumbnail_is_not_looked_for_on_the_share(engine, shot, handler, john):
+    """One look per version that waits adds up there; who shows it finds out."""
+    version, _ = _sent(engine, shot["work"], handler)
+    path = engine.ctx.abs_path(version.body["thumbnail"])
+    path.unlink()
+    john.refresh()
+    assert john.review_queue()[0]["thumbnail"] == str(path)
 
 
 def test_deleted_version_leaves_the_queue(engine, shot, handler, john):

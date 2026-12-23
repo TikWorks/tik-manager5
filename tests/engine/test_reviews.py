@@ -13,7 +13,7 @@ from tik_manager5.core.annotations import RESERVED_ANNOTATION_FIELDS, is_annotat
 from tik_manager5.core.errors import PermissionDenied
 from tik_manager5.core.ids import new_id
 from tik_manager5.core.records import Record
-from tik_manager5.engine import GrantPolicy, Principal
+from tik_manager5.engine import GrantPolicy, Principal, reviews
 from tik_manager5.engine.auth import capability_for
 from tik_manager5.engine.errors import ReadOnlyProject, WrongKind
 from tik_manager5.engine.publishing import promoted_pointer
@@ -1064,6 +1064,18 @@ def test_nobody_approves_their_own_version_unless_the_project_allows(engine, sen
     engine.set_setting("review", "self_approve", True)
     engine.decide_review(sent.parent_id, "approved")
     assert _state(engine, sent.parent_id) == "approved"
+
+
+def test_may_decide_is_what_decide_asks(engine, adam_reviews, sent, monkeypatch):
+    version_id = sent.parent_id
+    adam_reviews.refresh()
+    assert reviews.may_decide(adam_reviews, version_id)
+    assert not reviews.may_decide(engine, version_id)  # her own
+    engine.set_setting("review", "self_approve", True)
+    assert reviews.may_decide(engine, version_id)
+    monkeypatch.setattr(reviews, "may_decide", lambda eng, vid: False)
+    with pytest.raises(PermissionDenied, match="You cannot approve your own version."):
+        engine.decide_review(version_id, "approved")
 
 
 def test_deciding_needs_review(engine, his_sent, shot, handler):

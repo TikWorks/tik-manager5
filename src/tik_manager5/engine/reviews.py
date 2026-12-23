@@ -34,7 +34,7 @@ import json
 import math
 import os
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
@@ -62,8 +62,10 @@ __all__ = [
     "delete_note",
     "frame_label",
     "is_promoted",
+    "may_decide",
     "may_mark_done",
     "may_review",
+    "may_review_somewhere",
     "media_for",
     "note_dict",
     "open_notes",
@@ -230,9 +232,8 @@ def decide(
     engine.refresh()
     version = _version(engine, version_id)
     engine.authorize("annotate.review", version_id)
-    if _action(engine, version) == "review_own":
-        if not engine.ctx.shared_setting("review", "self_approve"):
-            raise PermissionDenied("You cannot approve your own version.")
+    if not may_decide(engine, version_id):  # they may review, so it is their own
+        raise PermissionDenied("You cannot approve your own version.")
     if review_state(engine.index, version_id) in (None, "withdrawn"):
         raise ValueError("This version is not in review.")
     review_id = engine.index.value(version_id, REVIEW)["review"]
@@ -559,6 +560,40 @@ def may_review(engine: Engine, version_id: str) -> bool:
     return engine.projects._reviews(engine.principal, version_id)
 
 
+def may_decide(engine: Engine, version_id: str) -> bool:
+    """Whether the principal may approve the version or ask for a retake (:func:`decide`):
+    they may review it, and it is not their own unless ``review.self_approve`` is on."""
+    if not may_review(engine, version_id):
+        return False
+    if _action(engine, engine.ctx.get(version_id)) != "review_own":
+        return True
+    return bool(engine.ctx.shared_setting("review", "self_approve"))
+
+
+def _may_review_each(engine: Engine) -> Callable[[str | None], bool]:
+    """:func:`may_review` for one version after another, the access mode worked out once."""
+    allows_each = getattr(engine.ctx.policy, "allows_each", None)
+    if allows_each is None:  # the gateway's policy: it has no mode to work out
+        return lambda target_id: engine.ctx.policy.allows(engine.principal, "review", target_id)
+    return allows_each(engine.principal, "review")
+
+
+def may_review_somewhere(engine: Engine) -> bool:
+    """Whether the principal holds ``review`` on the project or on a part of it they were
+    given a role on, whether or not anything waits there. From the index as it is."""
+    from tik_manager5.engine.grants import Rights
+
+    index, allows = engine.index, _may_review_each(engine)
+    if allows(engine.ctx.project_id()):
+        return True
+    rights = getattr(engine.ctx.policy, "rights", lambda: Rights(None, engine))()
+    return any(
+        allows(scope)
+        for scope in rights.granted_scopes(engine.principal)
+        if index.find(scope) is not None and not any(map(index.is_deleted, index.lineage(scope)))
+    )
+
+
 def may_mark_done(engine: Engine, version_id: str) -> bool:
     """Whether the principal may mark the version's task done (:func:`decide` with
     ``task_done``)."""
@@ -624,10 +659,13 @@ def summary(engine: Engine, version_id: str) -> dict[str, Any] | None:
 def queue(engine: Engine) -> list[dict[str, Any]]:
     """What waits for the principal: the versions in review that they may review and did not
     make (their own too with ``review.self_approve``, marked ``mine``), the newest day
-    first, inside it the ones that name them (``for_me``) and then by the tree. ``day`` is
-    the sender's own; ``path`` is the labels from the project down to the category."""
+    first, inside it the ones that name them (``for_me``) and then by the tree. ``at`` is
+    when it was sent, in UTC, and the days sorted by are UTC's: which day it was where the
+    reader is, is the reader's to say. ``path`` is the labels from the project down to the
+    category."""
     index = engine.index
     self_approve = engine.ctx.shared_setting("review", "self_approve")
+    reviews_there: Callable[[str | None], bool] | None = None
     found = []
     for version_id in index.annotation_targets(REVIEW):
         value = index.value(version_id, REVIEW)
@@ -637,7 +675,11 @@ def queue(engine: Engine) -> list[dict[str, Any]]:
         if version is None or review is None:  # not synced here yet
             continue
         mine = _action(engine, version) == "review_own"
-        if (mine and not self_approve) or not may_review(engine, version_id):
+        if mine and not self_approve:
+            continue
+        if reviews_there is None:  # nothing in review asks nothing
+            reviews_there = _may_review_each(engine)
+        if not reviews_there(version_id):
             continue
         lineage = index.lineage(version_id)
         if any(index.is_deleted(i) for i in lineage):
@@ -651,20 +693,20 @@ def queue(engine: Engine) -> list[dict[str, Any]]:
     for version, review, mine, lineage in found:
         labels = _tree_labels(index, lineage)
         thumbnail = current_thumbnail(index, version)
-        image = engine.ctx.abs_path(thumbnail) if thumbnail else None
         sender = review.created_by
         row = {
             "version_id": version.id,
             "review_id": review.id,
             "kind": version.kind,
-            "day": review.created_at[:10],
+            "at": review.created_at,
             "path": "/".join(labels[:-1]),
             "work": labels[-1] if labels else "",
             "number": int(version.body["number"]),
             "sender": names.get(sender) or tasks.login_name(sender),
             "sender_id": sender,
             "note": review.body.get("note") or "",
-            "thumbnail": str(image) if image is not None and image.is_file() else None,
+            # Not looked for: one look per version that waits adds up on a slow share.
+            "thumbnail": str(engine.ctx.abs_path(thumbnail)) if thumbnail else None,
             "for_me": any(engine.principal.is_me(p) for p in review.body.get("reviewers") or ()),
             "mine": mine,
         }
@@ -672,7 +714,7 @@ def queue(engine: Engine) -> list[dict[str, Any]]:
         place = (folded, row["number"], version.kind != "work_version", version.id)
         rows.append((row, place))
     rows.sort(key=lambda r: (not r[0]["for_me"], r[1]))
-    rows.sort(key=lambda r: r[0]["day"], reverse=True)  # stable: a day keeps its order
+    rows.sort(key=lambda r: r[0]["at"][:10], reverse=True)  # stable: a day keeps its order
     return [row for row, _ in rows]
 
 

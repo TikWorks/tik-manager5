@@ -1,5 +1,5 @@
 """How the tree shows To review (TM5-200): ``reviews.queue``'s rows under a heading per day,
-in the order they came.
+the reader's own, in the order they came.
 
 ``tree_panel`` imports this only once To review is shown.
 """
@@ -7,14 +7,13 @@ in the order they came.
 from __future__ import annotations
 
 from datetime import date
-from itertools import groupby
 from typing import Any
 
 from PySide6.QtCore import QRect, QSize, Qt
 from PySide6.QtGui import QColor, QPainter
 
 from tik_manager5_hub import theme
-from tik_manager5_hub.views.display import day_words, resized
+from tik_manager5_hub.views.display import day_words, local_day, resized
 from tik_manager5_hub.views.thumbs import thumbnails
 
 __all__ = ["by_day", "paint_row", "row_lines", "row_size", "row_tip"]
@@ -24,9 +23,12 @@ _THUMB = (QSize(56, 32), QSize(32, 18))
 
 
 def by_day(rows: list[dict[str, Any]], today: date | None = None) -> list[tuple[str, list]]:
-    """``(heading, that day's rows)`` for each day of ``rows``, in their order."""
-    days = groupby(rows, key=lambda row: row["day"])
-    return [(day_words(day, today), list(found)) for day, found in days]
+    """``(heading, that day's rows)`` for each day here that ``rows`` were sent on, the
+    newest first; inside a day in their order."""
+    days: dict[str, list] = {}
+    for row in rows:
+        days.setdefault(local_day(row["at"]), []).append(row)
+    return [(day_words(day, today), days[day]) for day in sorted(days, reverse=True)]
 
 
 def _number(row: dict[str, Any]) -> str:
@@ -35,18 +37,17 @@ def _number(row: dict[str, Any]) -> str:
 
 
 def row_lines(row: dict[str, Any], compact: bool = False) -> tuple[str, str, str]:
-    """``(what, its version, the muted rest)`` of a row."""
+    """``(the work, its version, the muted rest)`` of a row."""
     if compact:
         return row["work"], _number(row), f"· {row['sender']}"
     note = " ".join(row["note"].split())
-    rest = f"{row['sender']} · {note}" if note else row["sender"]
-    return f"{row['path']} / {row['work']}", _number(row), rest
+    return row["work"], _number(row), f"{row['sender']} · {note}" if note else row["sender"]
 
 
 def row_tip(row: dict[str, Any]) -> str:
-    """Everything a narrow row cuts."""
-    what, number, _rest = row_lines(row)
-    return "\n".join(t for t in (f"{what} {number}", row["sender"], row["note"].strip()) if t)
+    """What a row says in full, and where in the project it is."""
+    lines = (f"{row['work']}  {_number(row)}", row["path"], row["sender"], row["note"].strip())
+    return "\n".join(line for line in lines if line)
 
 
 def row_size(compact: bool) -> QSize:
@@ -68,10 +69,10 @@ def paint_row(painter: QPainter, option, row: dict[str, Any], compact: bool) -> 
     left, end = box.right() + 9, rect.right() - 6
     high = rect.height() if compact else rect.height() // 2
 
-    def draw(x: int, until: int, text: str, colour: str, *, cut_start=False, down=0) -> int:
+    def draw(x: int, until: int, text: str, colour: str, *, cut_middle=False, down=0) -> int:
         """Draw ``text`` from ``x``, cut to end before ``until``; returns where it ends."""
         metrics = painter.fontMetrics()
-        mode = Qt.TextElideMode.ElideLeft if cut_start else Qt.TextElideMode.ElideRight
+        mode = Qt.TextElideMode.ElideMiddle if cut_middle else Qt.TextElideMode.ElideRight
         if metrics.horizontalAdvance(text) > until - x:  # elidedText cuts an exact fit too
             text = metrics.elidedText(text, mode, max(0, until - x))
         width = metrics.horizontalAdvance(text)
@@ -82,17 +83,13 @@ def paint_row(painter: QPainter, option, row: dict[str, Any], compact: bool) -> 
         return x + width
 
     painter.setFont(option.font)
-    # The version is never cut; the sender and a long path give way to it.
+    # The version is never cut; the sender and a long name give way to it.
     number_wide = painter.fontMetrics().horizontalAdvance(number)
-    small = resized(option.font, -1)
+    gap = 5 if compact else 8
+    at = draw(left, end - number_wide - gap, what, palette.text, cut_middle=True) + gap
+    at = draw(at, end, number, palette.text) + gap
+    painter.setFont(resized(option.font, -1))
     if compact:
-        at = draw(left, end - number_wide - 5, what, palette.text) + 5
-        at = draw(at, end, number, palette.text) + 5
-        painter.setFont(small)
         draw(at, end, rest, palette.muted)
-        return
-    # A long path loses its beginning, so the work stays readable.
-    draw(left, end - number_wide - 8, what, palette.text, cut_start=True)
-    draw(end - number_wide, end, number, palette.text)
-    painter.setFont(small)
-    draw(left, end, rest, palette.muted, down=high)
+    else:
+        draw(left, end, rest, palette.muted, down=high)

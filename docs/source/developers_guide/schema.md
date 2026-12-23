@@ -231,7 +231,7 @@ stand. A TM5 from before TM5-200 skips and counts the two kinds it does not know
 - **Order.** Never by time, which is only shown. A version's reviews follow the
   `supersedes` of its `review` annotations. Notes go by media entry and frame, then by
   author and that author's event `seq`, replies under the note they answer. The queue goes
-  by the day the sender's machine wrote on the `review`, then the versions that name the
+  by the day (UTC) the sender's machine wrote on the `review`, then the versions that name the
   reviewer, then the tree (labels, then version number).
 - **Who.** The version's author sends and withdraws it with `write_work_versions`
   (`review_own`); anyone else needs `review`. Notes and decisions need `review`; the

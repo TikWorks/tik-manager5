@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import time
+from datetime import datetime
 
 import pytest
 
 from tests.engine.conftest import FakeSceneHandler
 from tik_manager5 import media
 from tik_manager5.cli import main
+from tik_manager5.core import records
 from tik_manager5.engine import Engine, Principal
 from tik_manager5.engine import identity as identity_module
 from tik_manager5.engine.publishing import Publishing
@@ -46,6 +49,32 @@ def _as(show, login, capsys, *argv):
     return _run(capsys, "review", *argv, "--project", show["root"])
 
 
+def _local_day(at):
+    return str(datetime.fromisoformat(at.replace("Z", "+00:00")).astimezone().date())
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="the time zone cannot be set here")
+@pytest.mark.parametrize(
+    "zone, at, day",
+    [
+        ("UTC-3", "2026-12-22T22:30:00.000Z", "2026-12-23"),  # east: 01:30 the next day
+        ("UTC+8", "2026-12-23T02:30:00.000Z", "2026-12-22"),  # west: 18:30 the day before
+    ],
+)
+def test_review_list_says_the_local_day(show, capsys, monkeypatch, zone, at, day):
+    monkeypatch.setattr(records, "utc_now", lambda: at)
+    show["engine"].send_to_review(show["version"].id)
+    with monkeypatch.context() as clock:
+        clock.setenv("TZ", zone)
+        time.tzset()
+        try:
+            out = _as(show, "jane", capsys, "list")[1]
+        finally:
+            clock.undo()
+            time.tzset()
+    assert out.split()[0] == day
+
+
 def test_review_send_list_show_approve(show, capsys):
     version = show["version"].id
     code, out, _ = _as(show, "jane", capsys, "list")
@@ -60,7 +89,7 @@ def test_review_send_list_show_approve(show, capsys):
     (review,) = engine.reviews_of(version)
     path, _, work = WORK.rpartition("/")
     assert code == 0
-    assert out.split() == [review["at"][:10], path, work, "v001", "john", "blocking", "pass"]
+    assert out.split() == [_local_day(review["at"]), path, work, "v001", "john", "blocking", "pass"]
 
     first = engine.add_review_note(review["id"], "Lower the arm")
     engine.add_review_note(review["id"], "Which one?", reply_to=first.id)

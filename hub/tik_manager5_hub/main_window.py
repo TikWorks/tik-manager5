@@ -191,9 +191,8 @@ class MainWindow(
         self.review_window: ReviewWindow | None = None
         self._queue_loading = False
         self._queue_again = False
-        #: Whether this person may review in the open project, under "here" once asked. An
-        #: empty one is put in its place to ask again (``load_review_queue``).
-        self._may_review: dict[str, bool] = {}
+        #: The API that turned out not to know ``reviews.queue`` (an older DCC's), if any.
+        self._api_without_reviews: HubApi | None = None
         #: (work id, tab, version id) picked in To review and not shown yet.
         self._review_asked: tuple[str, int, str] | None = None
         #: (work id, version id) ``reveal`` is showing, for the versions read it starts.
@@ -227,7 +226,7 @@ class MainWindow(
         self.studio_banner = StudioLockBanner(api)
         self.studio_chip.changed.connect(self.studio_banner.show_for)
         self.studio_banner.located.connect(lambda: self.studio_chip.load(self.api))
-        self.studio_banner.located.connect(self.ask_who_may_review)
+        self.studio_banner.located.connect(self.load_review_queue)
         layout.addWidget(self.studio_banner)
 
         self.dcc_bar = DccBar()
@@ -520,7 +519,7 @@ class MainWindow(
                 self.reload()
             else:
                 self.reload_views_only()
-            self.ask_who_may_review()  # people and roles are set there
+            self.load_review_queue()  # people and roles are set there
 
     def load_display_ratio(self, resolved: dict[str, Any] | None = None) -> None:
         """The project's thumbnail display ratio (Settings > Preview), for the details,
@@ -816,7 +815,7 @@ class MainWindow(
         self._update_project_ui()
         self.reset_local_work()  # before the tree, whose nodes read the new overview
         self.project_id = project_id
-        self._may_review, self._review_asked = {}, None
+        self._review_asked = None
         restored = self.restore_project_layout(project_id)
         if restored != read_deleted:  # the worker read the tree under the last project's box
             try:
@@ -988,7 +987,6 @@ class MainWindow(
         token, root = self._tree_token, self.api.project_root
         include_deleted = self.tree_panel.show_deleted.isChecked()
         if not quiet:
-            self._may_review = {}
             self.refresh_action.setEnabled(False)
             self.set_status("Refreshing...")
 

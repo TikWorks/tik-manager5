@@ -448,7 +448,7 @@ def queue_word(row: dict[str, Any]) -> tuple[str, str]:
     """A queue row's state as a word and the palette key it is drawn in."""
     word, colour = review_words(row.get("summary"))
     if (row.get("summary") or {}).get("state") == "retake":
-        word = STATUS_LABELS["retake"]
+        word, colour = STATUS_LABELS["retake"], "task_retake"
     return word, colour
 
 

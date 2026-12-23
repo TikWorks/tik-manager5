@@ -85,7 +85,7 @@ def test_send_then_queue_then_note_then_decide_round_trip(opened, engine, review
     assert review["media"][0]["exists"] is True
     assert arda("reviews.send", version_id=version.id)["review"]["id"] == review["id"]
 
-    assert arda("reviews.queue") == {"rows": [], "count": 0}  # her own
+    assert arda("reviews.queue") == {"rows": [], "count": 0, "may_review": True}
     queue = john("reviews.queue")
     assert queue["count"] == 1
     row = queue["rows"][0]
@@ -280,6 +280,27 @@ def test_someone_who_may_not_review_may_not_decide(opened, engine, reviewer, mon
     monkeypatch.setattr(reviews, "may_review", lambda engine, version_id: False)
     got = opened["call"]("reviews.get", version_id=version.id)
     assert (got["may_review"], got["may_decide"]) == (False, False)
+
+
+def test_get_asks_the_engine_whether_i_may_decide(opened, engine, monkeypatch):
+    from tik_manager5.engine import reviews
+
+    version = _version(engine, opened)
+    asked = []
+    monkeypatch.setattr(reviews, "may_decide", lambda eng, vid: asked.append(vid) or True)
+    assert opened["call"]("reviews.get", version_id=version.id)["may_decide"] is True
+    assert asked == [version.id]
+
+
+def test_the_queue_after_the_tree_does_not_read_the_project_again(opened, engine, monkeypatch):
+    """What the hub asks after its tree, for To review, costs no event log on the share."""
+    monkeypatch.setattr(engine, "read_max_age", 60.0)
+    call, refreshed, refresh = opened["call"], [], engine.index.refresh
+    engine._refresh_began = None
+    monkeypatch.setattr(engine.index, "refresh", lambda: refreshed.append(1) or refresh())
+    call("project.tree")
+    assert call("reviews.queue") == {"rows": [], "count": 0, "may_review": True}
+    assert len(refreshed) == 1
 
 
 def test_note_with_a_picture_path(opened, engine, reviewer, tmp_path):
