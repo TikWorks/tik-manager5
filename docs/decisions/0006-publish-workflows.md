@@ -1,6 +1,7 @@
 # 0006: Publish workflows: an ordered list of plugin steps, checked before it runs
 
 Status: accepted on 2026-10-10.
+Amended by 0019.
 
 ## Context
 

@@ -1186,7 +1186,7 @@ Result: `Record (the live publish version)`
 
 ### `publish_versions.snapshot`
 
-TM4's Publish Snapshot: publish a work version's file or folder as it is, with no DCC, through the category's validators that need no DCC and the publish gates. Notes are required.
+TM4's Publish Snapshot: publish a work version's file or folder as it is, with no DCC, through the category's validators that need no DCC (the selected publish workflow's checks when a workflow file is selected) and the publish gates. Notes are required.
 
 Params:
 
@@ -2390,7 +2390,7 @@ Result: `Record (the deleted annotation)`
 
 ### `works.direct_publish`
 
-TM4's Direct Publish: a file or folder becomes a work version (copied in, verified by sha256) and its snapshot publish in one step, through the category's validators that need no DCC and the publish gates. Notes are required.
+TM4's Direct Publish: a file or folder becomes a work version (copied in, verified by sha256) and its snapshot publish in one step, through the category's validators that need no DCC (the selected publish workflow's checks when a workflow file is selected) and the publish gates. Notes are required.
 
 Params:
 

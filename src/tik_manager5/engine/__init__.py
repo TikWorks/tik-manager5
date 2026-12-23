@@ -804,8 +804,9 @@ class Engine:
     ) -> tuple[Record, Record, Record]:
         """TM4's Direct Publish: a file or folder becomes a work version and its snapshot
         publish in one step. Returns ``(work, work_version, publish_version)``. Notes are
-        checked before anything is copied. A caller that ran the category's validators
-        that need no DCC (``standalone.validate_file``) passes them as ``validations``, and
+        checked before anything is copied. A caller that ran the checks that need no DCC
+        (``standalone.validate_file``: the category's validators, or the selected publish
+        workflow's when a workflow file is selected) passes them as ``validations``, and
         holds the project lock."""
         if not isinstance(notes, str) or not notes.strip():
             raise ValueError("say what this delivery is: a direct publish needs notes")

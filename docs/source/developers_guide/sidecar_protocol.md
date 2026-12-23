@@ -1055,10 +1055,11 @@ Notes are required (checked before anything is copied). Needs `write_work_versio
 null}`. TM4's Publish Snapshot: the work version's file or folder, as it is, becomes a
 publish version with one `snapshot` element (a folder records its sequences and pieces like
 any bundle), copied and compared with the work version's `scene_sha256` before the commit;
-`body.snapshot` records `{source, delivery?}`. The category's validators run first in the
-hub's process with no DCC (plugins written for `standalone` or any DCC, given the file
-through `get_scene_file()`); one that needs a DCC is recorded `unavailable`, and the
-engine's publish gates decide. Notes are required. Errors: `SceneChanged`
+`body.snapshot` records `{source, delivery?}`. The category's validators, or the selected
+publish workflow's checks when a workflow file is selected, run first in the hub's process
+with no DCC (plugins written for `standalone` or any DCC, given the file through
+`get_scene_file()`); one that needs a DCC is recorded `unavailable`, and the engine's
+publish gates decide. Notes are required. Errors: `SceneChanged`
 (`PUBLISH_ERROR`) when the file changed since its save, `PublishGateError` when a required
 validator failed. Needs `publish`.
 

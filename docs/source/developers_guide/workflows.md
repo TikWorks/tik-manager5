@@ -27,3 +27,11 @@ A step has `id`, `plugin`, optional `kind` (`validator`, `extractor`, `action`),
 version records the workflow's name, version and hash and each step's plugin version and
 sha256. `tik workflow format` writes the files in their canonical form, so they diff well in
 git. `tik publish --workflow NAME` runs one headless.
+
+A workflow file publishes like a category (decision 0019). A step whose plugin the running DCC does
+not have is left out and recorded as `unavailable`, and a step that needs a file nobody wrote because
+of a skip is skipped too. When none of the file's extracts is loaded, the scene file is published. The
+publish window shows the workflow's own steps, and the publish gate requires its validators. Give
+every step its `kind`: the gate does not require a validator without one, and the scene fallback does
+not count a missing extract without one.
+`workflow_from_category` turns a category's lists into such a workflow.
