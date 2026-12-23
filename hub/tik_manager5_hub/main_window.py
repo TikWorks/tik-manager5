@@ -441,6 +441,8 @@ class MainWindow(
         self.details.thumbnail_menu_requested.connect(self.show_thumbnail_menu)
         self.details.thumbnail_replace_requested.connect(self.replace_thumbnail)
         self.details.check_requested.connect(self.run_quick_check)
+        self.details.review_resolve_requested.connect(self.resolve_review_note)
+        self.details.review_reply_requested.connect(self.reply_to_review_note)
         # Space shows the selected version's thumbnail in full, as TM4's lightbox.
         space = QShortcut(QKeySequence(Qt.Key.Key_Space), self.works_panel.versions)
         space.setContext(Qt.ShortcutContext.WidgetShortcut)
@@ -1374,6 +1376,7 @@ class MainWindow(
         self.details.ingestors = self.ingestors
         self.details.preferred = dict(self.settings.ingestors)
         self._check_files(version)
+        version = {**version, **self._version_extras.get(version["id"], {})}
         if version["kind"] == "work_version":
             people = [
                 p
@@ -1388,13 +1391,13 @@ class MainWindow(
             }
             self.details.show_work_version(work, version, people)
         else:
-            version = {**version, **self._version_extras.get(version["id"], {})}
             if "source_text" not in version and version.get("source_id"):
                 self._load_source_text(work, version)
             self.details.show_publish_version(work, version)
             self.load_ingestors()
             self._gate_promote(version)
             self._load_used_by(version)
+        self._load_reviews(version)
         self.show_local_state(version)
 
     def _load_used_by(self, version: dict[str, Any]) -> None:
@@ -1418,6 +1421,26 @@ class MainWindow(
             self.details.set_used_by(vid, None)
 
         self.background.run(fetch, show, failed)
+
+    def _load_reviews(self, version: dict[str, Any]) -> None:
+        """The reviews and notes of a version that was sent for review, off the UI thread,
+        for the panel's Review block. Kept by id, as "Used by" is."""
+        if not version.get("review") or "reviews" in version or not self.api.is_open:
+            return
+        if self._asking(version, "reviews"):
+            return
+        api, vid, token = self.api, version["id"], self._versions_token
+
+        def fetch():
+            return api.call("reviews.get", version_id=vid)
+
+        def show(result, keep=True):
+            self._keep_extra(token, vid, "reviews", result, keep=keep)
+            block = self.details.review_of(vid)
+            if block is not None and token == self._versions_token:
+                block.set_result(result)
+
+        self.background.run(fetch, show, lambda _exc: show(None, keep=False))
 
     def _gate_promote(self, version: dict[str, Any]) -> None:
         """Ask the engine, off the UI thread, whether this person may promote the shown
@@ -1479,7 +1502,7 @@ class MainWindow(
         return False
 
     def _keep_extra(self, token: int, vid: str, key: str, value: Any, keep: bool = True):
-        """Keep an answer about publish version ``vid`` for later redraws, unless the
+        """Keep an answer about version ``vid`` for later redraws, unless the
         versions were read again since it was asked (``token``). ``keep`` False: the
         question failed, so the next redraw asks again."""
         if token != self._versions_token:

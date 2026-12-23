@@ -8,7 +8,7 @@ consumed, and Import / Reference into the attached DCC.
 from __future__ import annotations
 
 import os
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QMovie, QPainter
@@ -44,6 +44,9 @@ from tik_manager5_hub.views.details_parts import (
 from tik_manager5_hub.views.display import initials, local_time, version_meta
 from tik_manager5_hub.views.thumbnail_tools import ANIMATED, PICKABLE, is_animated
 from tik_manager5_hub.views.thumbs import thumbnails
+
+if TYPE_CHECKING:
+    from tik_manager5_hub.views.review_block import ReviewBlock
 
 __all__ = ["DetailsPanel", "ThumbPreview", "issue_badge", "parse_ratio"]
 
@@ -325,6 +328,12 @@ class DetailsPanel(QFrame):
     #: Fix or Select a quick check's finding in the attached DCC: (version, plugin,
     #: "fix" or "select") (TM5-108).
     check_requested = Signal(object, str, str)
+    #: Open the review of a version at one of its notes ("": the version) (TM5-200).
+    review_requested = Signal(str, str)
+    #: Tick a review note as answered, or reopen it: (version id, note id, answered).
+    review_resolve_requested = Signal(str, str, bool)
+    #: Answer a review note: (version id, review id, note id, text).
+    review_reply_requested = Signal(str, str, str, str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -358,6 +367,8 @@ class DetailsPanel(QFrame):
         self._issues_folded: str | None = None
         #: The id of the version shown, so late answers for another one are dropped.
         self._shown_id: str | None = None
+        #: The Review block; None for a version that was never sent for review.
+        self.review_block: ReviewBlock | None = None
         self.dependencies_fold: FoldSection | None = None
         #: How many works use the shown publish version; None until it is known.
         self.used_by_count: int | None = None
@@ -385,7 +396,18 @@ class DetailsPanel(QFrame):
         # Tied to the bar: a panel closed before the timer fires is left alone.
         QTimer.singleShot(0, bar, lambda: bar.setValue(min(place, bar.maximum())))
 
-    def _clear(self) -> None:
+    def _clear(self, version: dict[str, Any] | None = None) -> None:
+        """Empty the panel for ``version``; the Review block stays when it is that
+        version's, so a redraw never loses a reply being typed."""
+        kept = self.review_block
+        if kept is not None and (
+            version is None or not version.get("review") or kept.version_id != version.get("id")
+        ):
+            kept = self.review_block = None
+        if kept is not None:
+            # Not takeAt: the item it gives lives on, and the block's next one then keeps
+            # the height it first had. ``_review`` places it again.
+            self.body.removeWidget(kept)
         self._preview_label, self._preview_path = None, None
         self._open_controls = []
         self.dependencies_fold = None
@@ -591,7 +613,7 @@ class DetailsPanel(QFrame):
     ) -> None:
         """Thumbnail, title, one Open button with a menu, then only what is worth saying:
         who has it open, its issues, a missing file, its notes, what it used."""
-        self._clear()
+        self._clear(version)
         self._start(version)
         record = version.get("record") or {}
         self._preview(version)
@@ -649,6 +671,7 @@ class DetailsPanel(QFrame):
             self.notices.addWidget(missing)
 
         self._notes(version)
+        self._review(version)
         inputs = version.get("inputs") or []
         if inputs:
             count = len(inputs)
@@ -689,6 +712,28 @@ class DetailsPanel(QFrame):
         self.body.addSpacing(6)
         self.body.addLayout(row)
 
+    def _review(self, version: dict[str, Any]) -> None:
+        """How the version's review ended and its notes; nothing for one never sent."""
+        if not version.get("review"):
+            return
+        block = self.review_block
+        if block is None:
+            from tik_manager5_hub.views.review_block import ReviewBlock
+
+            block = self.review_block = ReviewBlock(str(version.get("id")))
+            block.review_requested.connect(self.review_requested)
+            block.resolve_requested.connect(self.review_resolve_requested)
+            block.reply_requested.connect(self.review_reply_requested)
+        block.set_summary(version["review"])
+        self.body.addWidget(block)
+        if "reviews" in version:
+            block.set_result(version["reviews"])
+
+    def review_of(self, version_id: str) -> ReviewBlock | None:
+        """The Review block while it is ``version_id``'s, for an answer that comes late."""
+        block = self.review_block
+        return block if block is not None and block.version_id == version_id else None
+
     def _play_badge(self, targets: list[tuple[str, str]]) -> None:
         """The play button on the thumbnail: one preview plays, several give a menu."""
         if not targets or self._preview_label is None:
@@ -710,7 +755,7 @@ class DetailsPanel(QFrame):
     def show_publish_version(self, work: dict[str, Any], version: dict[str, Any]) -> None:
         """Thumbnail, title, Promote and Open ▾, notes, then a card per element with its
         ingest controls; validations and dependencies are folded under them."""
-        self._clear()
+        self._clear(version)
         self._start(version)
         record = version.get("record") or {}
         self._preview(version)
@@ -778,6 +823,7 @@ class DetailsPanel(QFrame):
         self.body.addSpacing(4)
         self.body.addLayout(self.notices)
         self._notes(version)
+        self._review(version)
         self.body.addSpacing(6)
         for element in version.get("elements") or []:
             self._element_card(version, element)

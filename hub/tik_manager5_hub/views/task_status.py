@@ -1,5 +1,6 @@
 """How a task's status and people look (TM5-176): one glyph per status, each its own shape
-and colour (a ring, a dot, a diamond, a dot with a tick), and small initials avatars.
+and colour (a ring, a dot, a diamond, a triangle pointing back, a dot with a tick), and
+small initials avatars. Also the words a version's review state is shown with.
 
 The tree, the task bar above the works and the menus all draw them from here, so a status
 reads the same everywhere.
@@ -22,16 +23,18 @@ __all__ = [
     "avatar_colour",
     "paint_avatars",
     "paint_status",
+    "review_words",
     "status_icon",
     "status_of",
 ]
 
 #: The engine's ``TASK_STATUSES``, in order, and what the hub calls each.
-STATUSES = ("not_started", "in_progress", "review", "done")
+STATUSES = ("not_started", "in_progress", "review", "retake", "done")
 STATUS_LABELS = {
     "not_started": "Not started",
     "in_progress": "In progress",
     "review": "Review",
+    "retake": "Retake",
     "done": "Done",
 }
 #: Light fills dark initials read on, in both themes.
@@ -41,6 +44,22 @@ AVATAR_COLOURS = ("#F2A65A", "#9AD1D4", "#C3B1E1", "#B5D99C", "#F4B6C2", "#E8D38
 def status_of(node: dict[str, Any] | None) -> str:
     value = (node or {}).get("task_status")
     return value if value in STATUSES else "not_started"
+
+
+def review_words(summary: dict[str, Any] | None) -> tuple[str, str]:
+    """A version's ``review`` summary in a few quiet words and the palette key they are
+    drawn in: ``("↩ 2 notes", "task_retake")``; ``("", "")`` when there is nothing to say
+    (never sent, or withdrawn)."""
+    state = (summary or {}).get("state")
+    if state == "in_review":
+        return "In review", "task_review"
+    if state == "approved":
+        return "Approved", "task_done"
+    if state == "retake":
+        count = int(summary.get("open_notes") or 0)
+        said = f"{count} note{'s' if count != 1 else ''}" if count else "answered"
+        return f"↩ {said}", "task_retake"
+    return "", ""
 
 
 def avatar_colour(person_id: str) -> str:
@@ -65,6 +84,15 @@ def paint_status(painter: QPainter, cx: float, cy: float, status: str, size: flo
         path.lineTo(cx + r, cy)
         path.lineTo(cx, cy + r)
         path.lineTo(cx - r, cy)
+        path.closeSubpath()
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(colour)
+        painter.drawPath(path)
+    elif status == "retake":
+        path = QPainterPath()
+        path.moveTo(cx - r, cy)
+        path.lineTo(cx + r * 0.8, cy - r)
+        path.lineTo(cx + r * 0.8, cy + r)
         path.closeSubpath()
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(colour)

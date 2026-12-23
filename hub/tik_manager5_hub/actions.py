@@ -906,6 +906,42 @@ class VersionActions:
             self.refresh_versions(version["id"])
             self.set_status("Saved the notes")
 
+    def resolve_review_note(self: MainWindow, version_id: str, note_id: str, answered: bool):
+        """Tick a review note as answered, by hand, or reopen it."""
+        self._write_review(
+            version_id, note_id, "reviews.resolve", note_ids=[note_id], reopen=not answered
+        )
+
+    def reply_to_review_note(
+        self: MainWindow, version_id: str, review_id: str, note_id: str, text: str
+    ):
+        self._write_review(
+            version_id, note_id, "reviews.note", review_id=review_id, text=text, reply_to=note_id
+        )
+
+    def _write_review(self: MainWindow, version_id: str, note_id: str, method: str, **params):
+        """Write to a review off the UI thread, then read the versions again (the row says
+        how many notes are open). The details' Review block says why it was refused."""
+        api = self.api
+
+        def done(_result):
+            block = self.details.review_of(version_id)
+            if block is not None:
+                block.written(note_id, reply=method == "reviews.note")
+            if self.api is api and any(
+                v["id"] == version_id for v in self.works_panel._all_versions
+            ):
+                self.refresh_versions()
+
+        def failed(exc):
+            block = self.details.review_of(version_id)
+            if block is not None:
+                block.refused(note_id, exc.message if isinstance(exc, HubError) else str(exc))
+            else:
+                self.fail(exc, "Could not write to the review")
+
+        self.background.run(lambda: api.call(method, **params), done, failed)
+
     def set_live(self: MainWindow, version: dict[str, Any]) -> None:
         try:
             self.api.call("publish_versions.set_live", publish_version_id=version["id"])

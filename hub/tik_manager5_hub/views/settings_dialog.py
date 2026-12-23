@@ -1497,6 +1497,7 @@ class SettingsDialog(QDialog):
                 where_text = f"Managed by {who}: read-only for you. {where_text}"
             for name in (
                 "preview",
+                "review",
                 "checks",
                 "publish",
                 "categories",

@@ -101,7 +101,7 @@ def is_mine(node: dict[str, Any] | None, me: str) -> bool:
 
 
 #: My tasks' groups, in the order they are listed (TM5-176): what needs doing first.
-MINE_ORDER = ("in_progress", "review", "not_started", "done")
+MINE_ORDER = ("retake", "in_progress", "review", "not_started", "done")
 
 
 def _task_tooltip(node: dict[str, Any]) -> str:
