@@ -213,3 +213,76 @@ def test_publish_with_choices_and_progress(session, project, handler):
 
 def test_validate_says_which_scene_it_checked(session):
     assert session.validate().scene_hash.startswith("sha256:")
+
+
+SUFFIX_CHECK = """
+from tik_manager5.plugins import Setting, Validator, ValidationResult
+
+class Suffix(Validator):
+    name = "suffix"
+    dcc = "maya"
+    fast = True
+    settings = {"ending": Setting("_geo", type="str")}
+
+    def check(self, context):
+        return ValidationResult.ok("Looked for " + context.settings["ending"])
+"""
+
+
+@pytest.fixture
+def workflow_session(session, project):
+    """The category lists ``no_todo`` and its own ending; the workflow file it publishes
+    with runs ``suffix`` with another."""
+    from tik_manager5.workflows import Step, Workflow, library_for
+
+    engine = project["engine"]
+    _write(project["root"] / ".tik" / "plugins" / "maya" / "suffix.py", SUFFIX_CHECK)
+    session._runner_checked = False
+    engine.set_setting(
+        "categories",
+        "Animation",
+        {
+            "type": "shot",
+            "validations": ["no_todo", "suffix"],
+            "extracts": ["source"],
+            "settings": {"suffix": {"ending": "_category"}},
+        },
+    )
+    library_for(engine).write(
+        Workflow(
+            name="anim",
+            steps=(
+                Step("suffix", "suffix", settings={"ending": "_file"}),
+                Step("source", "source", kind="extractor"),
+            ),
+        )
+    )
+    engine.set_metadata(project["shot"].id, "publish_workflow", "anim")
+    return session
+
+
+def test_validate_runs_the_workflow_files_checks_with_their_step_settings(
+    workflow_session, project
+):
+    checks = workflow_session.validate().checks
+    assert [(c["plugin"], c["message"]) for c in checks] == [("suffix", "Looked for _file")]
+    (one,) = workflow_session.validate("suffix").checks
+    assert one["message"] == "Looked for _file"
+
+    project["engine"].set_metadata(project["shot"].id, "publish_workflow", "default")
+    checks = workflow_session.validate().checks
+    assert [c["plugin"] for c in checks] == ["no_todo", "suffix"]
+    assert checks[1]["message"] == "Looked for _category"
+
+
+def test_the_checks_after_a_save_use_the_workflow_files_settings(workflow_session, handler):
+    handler.modified = True
+    saved = workflow_session.save()
+    assert saved.ok, saved.message
+    assert [(c["plugin"], c["message"]) for c in saved.checks] == [("suffix", "Looked for _file")]
+
+
+def test_validate_with_a_missing_workflow_file_says_so(workflow_session, project):
+    project["engine"].set_metadata(project["shot"].id, "publish_workflow", "nope")
+    result = workflow_session.validate()
+    assert not result.ok and "'nope' is selected" in result.message

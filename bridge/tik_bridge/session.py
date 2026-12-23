@@ -1749,7 +1749,7 @@ class Session:
         except Exception as exc:  # a broken plugin setup never blocks a save
             LOG.debug("could not load the plugins before a save: %s", exc)
 
-    def quick_validators(self, ctx=None) -> List[str]:
+    def quick_validators(self, ctx=None, metadata=None) -> List[str]:
         """The scene validators a save runs at once (TM5-108): those a publish of the open
         work version runs (``validator_names``) that say they are ``fast``."""
         runner = self._plugin_runner()
@@ -1757,7 +1757,7 @@ class Session:
         if registry is None:
             return []
         out = []
-        for name in self.validator_names(ctx):
+        for name in self.validator_names(ctx, metadata):
             try:
                 info = registry.get("validator", name, runner.dcc)
             except KeyError:
@@ -1779,17 +1779,18 @@ class Session:
             return result
         try:
             ctx = self._context_for(self.engine.get(record.id), presence=False)
-            names = self.quick_validators(ctx)
+            resolved = self._metadata_args(ctx.work_id)
+            names = self.quick_validators(ctx, resolved["metadata"])
             if not names:
                 return result
             runner = self._plugin_runner()
             context = runner.context(
                 category=ctx.category,
                 name=ctx.work_name,
-                **self._metadata_args(ctx.work_id),
+                **resolved,
                 preview=self.preview_settings(),
             )
-            overrides = self.engine.category_definition(ctx.work_version_id).get("settings") or {}
+            overrides = self._validator_settings(ctx, context.metadata)
             checks = [
                 self._check(runner, context, name, settings=overrides.get(name)) for name in names
             ]
@@ -1880,14 +1881,19 @@ class Session:
 
     # -- checks --------------------------------------------------------------------------
 
-    def validator_names(self, ctx=None) -> List[str]:
-        """The scene validators a publish of the open work version runs, in order: the
-        category's ``validations`` when its definition lists validations or extracts (an
-        empty list means none run, as the publish's category workflow does), else every
-        validator enabled by default here (a category nobody defined, or one set to run
-        everything)."""
+    def validator_names(self, ctx=None, metadata=None) -> List[str]:
+        """The scene validators a publish of the open work version runs, in order: those of
+        the workflow file it runs (``_selected_file``), else the category's ``validations``
+        when its definition lists validations or extracts (an empty list means none run, as
+        the publish's category workflow does), else every validator enabled by default here
+        (a category nobody defined, or one set to run everything). ``metadata`` as in
+        ``_selected_file``."""
         ctx = ctx or self.context()
         if ctx is not None:
+            workflow = self._selected_file(ctx, metadata)
+            if workflow is not None:
+                steps = _scene_validator_steps(workflow, self._plugin_runner())
+                return list(dict.fromkeys(step.plugin for step in steps))
             definition = self.engine.category_definition(ctx.work_version_id)
             if "validations" in definition or "extracts" in definition:
                 return [str(name) for name in definition.get("validations") or ()]
@@ -1901,6 +1907,18 @@ class Session:
             if info.plugin.enabled_by_default and getattr(info.plugin, "target", "scene") == "scene"
         ]
 
+    def _validator_settings(self, ctx, metadata=None) -> dict:
+        """``{validator: settings}`` a check outside a publish runs with: its step's in the
+        workflow file the publish runs (the first step's, when several run it), else the
+        category's. ``metadata`` as in ``_selected_file``."""
+        workflow = self._selected_file(ctx, metadata)
+        if workflow is None:
+            return self.engine.category_definition(ctx.work_version_id).get("settings") or {}
+        out: Dict[str, Any] = {}
+        for step in _scene_validator_steps(workflow, self._plugin_runner()):
+            out.setdefault(step.plugin, step.settings)
+        return out
+
     @_one_action
     def validate(self, plugin: Optional[str] = None) -> ActionResult:
         """Run one scene validator, or all of them, without publishing (the publish
@@ -1910,17 +1928,21 @@ class Session:
             return ActionResult(
                 "validate", False, "Save this scene as a Tik Manager work version first."
             )
-        names = [plugin] if plugin else self.validator_names(ctx)
+        resolved = self._metadata_args(ctx.work_id)
+        try:
+            names = [plugin] if plugin else self.validator_names(ctx, resolved["metadata"])
+            overrides = self._validator_settings(ctx, resolved["metadata"])
+        except Exception as exc:  # the selected workflow file is missing or broken
+            return _failed("validate", exc)
         runner = self._plugin_runner()
         context = None
         if runner is not None:
             context = runner.context(
                 category=ctx.category,
                 name=ctx.work_name,
-                **self._metadata_args(ctx.work_id),
+                **resolved,
                 preview=self.preview_settings(),
             )
-        overrides = self.engine.category_definition(ctx.work_version_id).get("settings") or {}
         checks = [
             self._check(runner, context, name, settings=overrides.get(name)) for name in names
         ]
@@ -2117,8 +2139,10 @@ class Session:
                 self._abandon(ticket, veto.message)
             said = veto.message if veto.message.endswith((".", "!", "?")) else veto.message + "."
             return ActionResult("publish", False, said + " Nothing was published.")
-        # A setting a plugin does not have, or of the wrong type, was not used: say so.
-        out.extend("Setting not used: %s" % w for w in result.warnings)
+        # A setting a plugin does not have, or of the wrong type, was not used: say so. What
+        # binding the workflow warned about (a step left out, say) is not about a setting.
+        bind_warnings = {str(problem) for problem in result.workflow.warnings}
+        out.extend(w if w in bind_warnings else "Setting not used: %s" % w for w in result.warnings)
         for step in result.steps:
             if step.kind == "validator" and step.validation is not None:
                 if step.target == "scene" or step.state == "failed":
@@ -2171,28 +2195,46 @@ class Session:
             publish_version=record,
         )
 
+    def _selected_file(self, ctx, metadata=None):
+        """The workflow file a publish of ``ctx`` runs: the one named for this publish, else
+        the one the ``publish_workflow`` metadata selects. None when the publish uses the
+        category's lists or the built-in default. Raises ``WorkflowError`` when the file is
+        missing or cannot be used. ``metadata`` is the work's resolved metadata when the
+        caller has it already (each resolve reads the share)."""
+        if _as_workflow_runner(self._plugin_runner()) is None:
+            return None  # no plugins, or a runner that knows no workflows
+        from tik_manager5.workflows import library_for
+
+        library = library_for(self.engine)
+        name = (self._publish_options or {}).get("workflow")
+        if name == "default":
+            return None
+        if not name:
+            if metadata is None:
+                metadata = self._metadata_args(ctx.work_id)["metadata"]
+            selection = library.select(metadata, ctx.category)
+            if selection.builtin:
+                return None
+            name = selection.name
+        return library.load(name)
+
     def _workflow_for(self, runner, ctx, context, out):
         """The workflow a publish of ``ctx`` runs: one ``publish_workflow`` metadata names,
         else the category's validations and extracts, else every plugin loaded here."""
         from tik_manager5.workflows import (
             category_workflow,
-            library_for,
             with_hooks,
             with_scene_fallback,
         )
 
-        library = library_for(self.engine)
-        named = (self._publish_options or {}).get("workflow")
-        selection = library.select(context.metadata, ctx.category)
-        if named == "default":
-            workflow = runner.default_workflow()
-        elif named or not selection.builtin:
+        selected = self._selected_file(ctx, context.metadata)
+        if selected is not None:
             # A workflow file publishes the scene when none of its extracts runs here, as
             # a category does.
-            workflow, added = with_scene_fallback(
-                library.load(named or selection.name), runner.registry, runner.dcc
-            )
+            workflow, added = with_scene_fallback(selected, runner.registry, runner.dcc)
             out.extend(added)
+        elif (self._publish_options or {}).get("workflow") == "default":
+            workflow = runner.default_workflow()
         else:
             definition = self.engine.category_definition(ctx.work_version_id)
             workflow = category_workflow(runner.registry, runner.dcc, ctx.category, definition)
@@ -2237,6 +2279,7 @@ class Session:
                 validations=[],
                 extracts=[
                     {
+                        "step": "scene",
                         "plugin": "scene",
                         "label": "Scene file",
                         "optional": False,
@@ -2257,9 +2300,11 @@ class Session:
         )
         workflow = self._workflow_for(runner, ctx, context, out)
         registry = runner.registry
-        overrides = self.engine.category_definition(ctx.work_version_id).get("settings") or {}
+        overrides = {}
+        if workflow.builtin:  # a workflow file has its own settings, not the category's
+            overrides = self.engine.category_definition(ctx.work_version_id).get("settings") or {}
         validations = []
-        for name in self.validator_names(ctx):
+        for name in self.validator_names(ctx, context.metadata):
             try:
                 info = registry.get("validator", name, runner.dcc)
             except KeyError:
@@ -2300,6 +2345,7 @@ class Session:
             values = resolved.values
             extracts.append(
                 {
+                    "step": step.id,
                     "plugin": step.plugin,
                     "label": info.label,
                     "optional": bool(getattr(plugin, "optional", False)),
@@ -3546,18 +3592,81 @@ class _StepView:
         self.id = step.id
 
 
+def _scene_validator_steps(workflow, runner) -> list:
+    """The steps of a workflow file that check the scene, in run order. One whose plugin is
+    not loaded here counts when the file says it is a validator."""
+    out = []
+    for step in workflow.order():
+        if step.kind not in ("", "validator"):
+            continue
+        try:
+            info = runner.registry.get("validator", step.plugin, runner.dcc)
+        except KeyError:
+            if step.kind:
+                out.append(step)
+            continue
+        if getattr(info.plugin, "target", "scene") == "scene":
+            out.append(step)
+    return out
+
+
+def _overlaid(settings, over) -> dict:
+    """``settings`` with ``over`` on top, setting groups merged."""
+    out = dict(settings or {})
+    for key, value in (over or {}).items():
+        if isinstance(value, Mapping) and isinstance(out.get(key), Mapping):
+            value = _overlaid(out[key], value)
+        out[key] = value
+    return out
+
+
+def _tailored_file(workflow, runner, options, out):
+    """A workflow file with the artist's choices for this publish (TM5-199). A choice names
+    a step by its id, or every step of a plugin by the plugin's name. An optional extract
+    switched off stays in the workflow, marked ``off``: the run records it as skipped, and
+    the steps that need its file are skipped too."""
+    skip = set(options.get("skip") or ())
+    chosen = options.get("settings") or {}
+    if not (skip or chosen):
+        return workflow
+    steps = []
+    extracts = []  # the extracts that can run here; the run reports the others
+    for step in workflow.steps:
+        run_settings = _overlaid(chosen.get(step.plugin), chosen.get(step.id))
+        if run_settings:
+            step = dataclasses.replace(step, run_settings=run_settings)
+        info = None
+        if step.kind in ("", "extractor"):
+            try:
+                info = runner.registry.get("extractor", step.plugin, runner.dcc)
+            except KeyError:
+                pass
+        if info is not None:
+            if skip.intersection((step.id, step.plugin)):
+                if getattr(info.plugin, "optional", False):
+                    step = dataclasses.replace(step, off=True)
+                else:
+                    out.append("%s cannot be switched off; it ran." % step.plugin)
+            extracts.append(step)
+        steps.append(step)
+    if extracts and all(step.off for step in extracts):
+        raise ValueError("Every extract is switched off; switch one on to publish.")
+    return dataclasses.replace(workflow, steps=tuple(steps))
+
+
 def _tailored(workflow, runner, options, out, overrides=None):
     """``workflow`` without the optional extracts the artist switched off, with the
     category's own plugin settings on its steps (``overrides``: the default workflow has
     none of its own) and the artist's settings for this publish as each step's
-    ``run_settings`` (applied last and recorded as the artist's, TM5-169). Only a
-    built-in (straight line) workflow is changed; a studio's workflow file runs as
-    written."""
+    ``run_settings`` (applied last and recorded as the artist's, TM5-169). A workflow file
+    has its own settings, so ``overrides`` are not for it (``_tailored_file``)."""
+    if workflow is None:
+        return workflow
+    if not getattr(workflow, "builtin", False):
+        return _tailored_file(workflow, runner, options, out)
     skip = set(options.get("skip") or ())
     chosen = options.get("settings") or {}
     overrides = overrides or {}
-    if workflow is None or not getattr(workflow, "builtin", False):
-        return workflow
     if not (skip or chosen or overrides):
         return workflow
     steps = []

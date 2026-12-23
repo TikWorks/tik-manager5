@@ -1042,6 +1042,260 @@ def test_failed_extraction_resumes_on_the_next_publish(wf_session, project):
     assert project["engine"].verify_publish_version(result.publish_version.id) == []
 
 
+# A workflow file and the artist's choices (TM5-199) ----------------------------------------
+
+
+@pytest.fixture
+def file_session(project, handler):
+    """The open work's category publishes with the workflow file ``anim``. Its checks and
+    settings differ from the category's own, and ``registry`` holds the plugins."""
+    from tik_manager5 import plugins
+    from tik_manager5.workflows import Step, Workflow, WorkflowRunner, library_for
+
+    class Strict(plugins.Validator):
+        name = "strict"
+
+        def check(self, context):
+            return plugins.ValidationResult.ok("Strict.")
+
+    class Ngons(Strict):
+        name = "ngons"
+        fast = True
+
+    class Names(Strict):
+        name = "names"
+
+    class Source(plugins.Extractor):
+        name = "source"
+        role = "source"
+
+        def extract(self, output_dir, context):
+            path = Path(output_dir) / "source.ma"
+            path.write_text("source")
+            return [self.element(path)]
+
+    class Alembic(plugins.Extractor):
+        name = "alembic"
+        role = "alembic"
+        optional = True
+        settings = {
+            "sub_steps": plugins.Setting(1, type="int"),
+            "suffix": plugins.Setting("", type="str"),
+        }
+
+        def extract(self, output_dir, context):
+            path = Path(output_dir) / f"cache{context.settings['suffix']}.abc"
+            path.write_text(str(context.settings["sub_steps"]))
+            return [self.element(path)]
+
+    class AbcCheck(plugins.Validator):
+        name = "abc_check"
+        target = "package"
+        requires = ("alembic",)
+        enabled_by_default = False
+
+        def check(self, context):
+            return plugins.ValidationResult.ok("Cache reads back.")
+
+    registry = plugins.PluginRegistry()
+    for plugin in (Strict, Ngons, Names, Source, Alembic, AbcCheck):
+        registry.register(plugin)
+    engine = project["engine"]
+    engine.set_setting(
+        "categories",
+        "Animation",
+        {
+            "type": "shot",
+            "validations": ["ngons"],
+            "extracts": ["source", "alembic"],
+            "settings": {"alembic": {"sub_steps": 9}},
+        },
+    )
+    library_for(engine).write(
+        Workflow(
+            name="anim",
+            steps=(
+                # Listed first, run last of the scene checks.
+                Step("mesh", "ngons", kind="validator", after=("strict",)),
+                Step("strict", "strict", after=()),
+                Step("strict_again", "strict", after=("mesh",)),
+                Step("source", "source", kind="extractor"),
+                Step("abc", "alembic", kind="extractor", after=("source",)),
+                Step("abc_check", "abc_check", after=("abc",)),
+            ),
+        )
+    )
+    engine.set_metadata(project["shot"].id, "publish_workflow", {"Animation": "anim"})
+    runner = WorkflowRunner(registry, "maya", dcc_handler=handler)
+    session = Session(engine, handler, runner=runner)
+    start(session, project)
+    return session
+
+
+def _rewrite_workflow(project, change):
+    """The file ``anim`` with its steps passed through ``change``."""
+    from tik_manager5.workflows import library_for
+
+    library = library_for(project["engine"])
+    workflow = library.load("anim")
+    steps = tuple(change(list(workflow.steps)))
+    library.write(dataclasses.replace(workflow, steps=steps), overwrite=True)
+
+
+def _recorded_steps(result):
+    assert result.ok, (result.message, result.details)
+    return {s["id"]: s for s in result.publish_version.body["workflow"]["steps"]}
+
+
+def test_the_publish_window_follows_the_workflow_file(file_session):
+    plan = file_session.publish_plan()
+    assert plan["ok"], plan["message"]
+    # The file's run order, each plugin once, no package check and none of the category's.
+    assert [v["plugin"] for v in plan["validations"]] == ["strict", "ngons"]
+    assert [(e["plugin"], e["step"]) for e in plan["extracts"]] == [
+        ("source", "source"),
+        ("alembic", "abc"),
+    ]
+    # The category's alembic settings are not the file's.
+    assert plan["extracts"][1]["values"] == {"sub_steps": 1, "suffix": ""}
+    assert file_session.quick_validators() == ["ngons"]
+
+
+def test_the_publish_window_shows_a_workflow_check_this_dcc_does_not_have(file_session, project):
+    from tik_manager5.workflows import Step
+
+    _rewrite_workflow(
+        project,
+        lambda steps: [
+            Step("gone", "gone_check", kind="validator"),
+            Step("unknown", "gone_plugin"),  # no kind: nobody can say it is a check
+            *steps,
+        ],
+    )
+    checks = file_session.publish_plan()["validations"]
+    assert [(c["plugin"], c["state"]) for c in checks] == [
+        ("gone_check", "unavailable"),
+        ("strict", "idle"),
+        ("ngons", "idle"),
+    ]
+
+
+def test_a_category_publish_plan_names_its_steps_and_keeps_its_settings(file_session, project):
+    project["engine"].set_metadata(project["shot"].id, "publish_workflow", "default")
+    plan = file_session.publish_plan()
+    assert [v["plugin"] for v in plan["validations"]] == ["ngons"]
+    assert [(e["plugin"], e["step"]) for e in plan["extracts"]] == [
+        ("source", "source"),
+        ("alembic", "alembic"),
+    ]
+    assert plan["extracts"][1]["values"]["sub_steps"] == 9
+
+
+def test_the_workflow_named_for_one_publish_is_the_selected_file(file_session, project):
+    from tik_manager5.workflows import Step, Workflow, library_for
+
+    library_for(project["engine"]).write(
+        Workflow(
+            name="slim",
+            steps=(Step("names", "names"), Step("ngons", "ngons"), Step("source", "source")),
+        )
+    )
+    ctx = file_session.context()
+    assert file_session._selected_file(ctx).name == "anim"
+    result = file_session.publish(notes="n", workflow="slim")
+    assert list(_recorded_steps(result)) == ["names", "ngons", "source"]
+    file_session._publish_options["workflow"] = "slim"
+    assert file_session._selected_file(ctx).name == "slim"
+    assert file_session.validator_names(ctx) == ["names", "ngons"]
+    file_session._publish_options["workflow"] = "default"
+    assert file_session._selected_file(ctx) is None
+    file_session._publish_options["workflow"] = None
+    project["engine"].set_metadata(project["shot"].id, "publish_workflow", "default")
+    assert file_session._selected_file(ctx) is None
+
+
+@pytest.mark.parametrize("name", ["abc", "alembic"])  # the step's id, or its plugin
+def test_an_optional_extract_of_a_workflow_file_can_be_switched_off(file_session, name):
+    result = file_session.publish(notes="n", skip=[name])
+    steps = {i: s["state"] for i, s in _recorded_steps(result).items()}
+    assert steps["abc"] == "skipped" and steps["abc_check"] == "skipped"
+    assert steps["source"] == "ok"
+    assert [e["role"] for e in result.publish_version.body["elements"]] == ["source"]
+    assert "alembic skipped: Switched off for this publish." in result.details
+
+
+def test_a_plugin_name_switches_off_every_step_of_it_and_an_id_only_one(file_session, project):
+    from tik_manager5.workflows import Step
+
+    second = Step(
+        "abc_two",
+        "alembic",
+        kind="extractor",
+        after=("abc",),
+        produces=("alembic_two",),
+        settings={"suffix": "_two"},
+    )
+    _rewrite_workflow(project, lambda steps: [*steps, second])
+    steps = _recorded_steps(file_session.publish(notes="n", skip=["abc_two"]))
+    assert (steps["abc"]["state"], steps["abc_two"]["state"]) == ("ok", "skipped")
+    steps = _recorded_steps(file_session.publish(notes="n", skip=["alembic"]))
+    assert (steps["abc"]["state"], steps["abc_two"]["state"]) == ("skipped", "skipped")
+
+
+def test_a_required_extract_of_a_workflow_file_cannot_be_switched_off(file_session):
+    result = file_session.publish(notes="n", skip=["source"])
+    assert _recorded_steps(result)["source"]["state"] == "ok"
+    assert "source cannot be switched off; it ran." in result.details
+
+
+def test_the_artists_settings_reach_a_workflow_files_steps(file_session):
+    result = file_session.publish(notes="n", settings={"alembic": {"sub_steps": 4}})
+    recorded = _recorded_steps(result)["abc"]
+    assert recorded["settings"] == {"sub_steps": {"value": 4, "source": "artist"}}
+    result = file_session.publish(
+        notes="n", settings={"alembic": {"sub_steps": 4, "suffix": "_a"}, "abc": {"sub_steps": 5}}
+    )
+    recorded = _recorded_steps(result)["abc"]
+    assert recorded["settings"] == {
+        "sub_steps": {"value": 5, "source": "artist"},  # the step's own wins
+        "suffix": {"value": "_a", "source": "artist"},
+    }
+    # Without a choice the category's settings (sub_steps 9) stay out of the file's publish.
+    assert "settings" not in _recorded_steps(file_session.publish(notes="n"))["abc"]
+
+
+@pytest.mark.parametrize("unavailable", [False, True])
+@pytest.mark.parametrize("workflow", ["anim", "default"])
+def test_switching_every_extract_off_reads_the_same_as_in_a_category(
+    file_session, project, workflow, unavailable
+):
+    from tik_manager5.workflows import Step
+
+    registry = file_session._plugin_runner().registry
+    registry.get("extractor", "source", "maya").plugin.optional = True
+    if unavailable:  # an extract this DCC does not have writes nothing either
+        _rewrite_workflow(project, lambda steps: [*steps, Step("fbx", "fbx", kind="extractor")])
+    project["engine"].set_metadata(project["shot"].id, "publish_workflow", workflow)
+    result = file_session.publish(notes="n", skip=["source", "alembic"])
+    assert not result.ok
+    assert result.message == "Every extract is switched off; switch one on to publish."
+    assert not project["engine"].index.records("publish")
+
+
+def test_only_a_setting_that_was_not_used_reads_as_one(file_session, project):
+    from tik_manager5.plugins.settings import SettingsWarning
+    from tik_manager5.workflows import Step
+
+    _rewrite_workflow(project, lambda steps: [Step("gone", "gone_check", kind="validator"), *steps])
+    with pytest.warns(SettingsWarning, match="nope"):
+        result = file_session.publish(notes="n", settings={"alembic": {"nope": 1}})
+    assert result.ok, (result.message, result.details)
+    assert "step 'gone': no validator named 'gone_check' is installed for maya" in result.details
+    assert [d for d in result.details if d.startswith("Setting not used: ")] == [
+        "Setting not used: alembic: artist: unknown setting 'nope' ignored"
+    ]
+
+
 def test_the_hub_starts_without_a_console_window(monkeypatch, tmp_path):
     from tik_bridge import session
 
