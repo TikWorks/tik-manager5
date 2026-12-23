@@ -27,7 +27,8 @@ only in Maya.
 
 3. Add, remove and order the **validations** and **extracts**. The text below them spells out what a publish
    will do in each application.
-4. Select one to change its settings for this category.
+4. Select one to change its settings for this category. A value that cannot be used turns red and says why. **OK**
+   waits until it is fixed.
 
 ## Categories in new tasks
 

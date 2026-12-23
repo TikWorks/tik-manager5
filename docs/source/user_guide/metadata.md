@@ -23,6 +23,7 @@ project.
   open scene in line.
 - Tik Manager compares the scene with it before a save and warns when they differ.
 - Extracts use it. An Alembic, for example, is written for the shot's frame range.
+- A new Mari project gets the frame range too.
 - `maya_version`, `houdini_version` and the like say which version of an application the show
   uses. **Launch** then starts that one.
 

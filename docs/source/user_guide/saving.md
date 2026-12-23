@@ -36,6 +36,11 @@ thing that tells version 7 from version 8.
 
 Two people can save the same work at the same moment. Each gets their own number.
 
+### When someone else has it open
+
+The details of a version say who has the work open: *Jane Doe has this open in Maya*, and since when. It
+is only a hint, and never stops you from opening or saving. It goes away when they close the hub or their DCC.
+
 ## Look back
 
 Every version is in the list with its picture, note, date and author.

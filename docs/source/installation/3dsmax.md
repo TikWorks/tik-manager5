@@ -27,6 +27,9 @@ The hub attached to 3ds Max
   every visible object goes in.
 - What you bring in lands in a layer named after the file. **Reference** uses an XRef scene. XRefs and Alembic
   caches update in place from the Scene Inventory.
+- An Alembic comes in with the up axis it was published with. When the file does not say, Tik Manager uses the
+  `up_axis` [metadata](../user_guide/metadata.md), and Y without it.
+- An FBX brings its animation, except in the Model category.
 
 ## What it can check, write and bring in
 
