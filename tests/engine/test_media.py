@@ -6,6 +6,7 @@ import subprocess
 import pytest
 
 from tik_manager5 import media
+from tik_manager5.core.iters import zip_equal
 
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
 
@@ -158,3 +159,63 @@ def test_probe_never_raises_on_what_is_not_a_movie(tmp_path):
     _movie(tmp_path, 1, 24)
     for path in (broken, tmp_path / "gone.mp4", tmp_path / "images" / "cam.1001.png", "a\0.mp4"):
         assert media.probe(path) == (None, None)
+
+
+def _grey_movie(folder, frames=12):
+    """A movie whose frame N is a solid grey of value ``N * 20``."""
+    images = folder / "greys"
+    images.mkdir()
+    for n in range(frames):
+        (images / f"grey.{n:04d}.pgm").write_bytes(b"P5 64 48 255\n" + bytes([n * 20]) * (64 * 48))
+    return media.sequence_to_video(
+        {"pattern": "grey.####.pgm", "first": 0, "padding": 4}, images, folder / "grey.mp4", crf=10
+    )
+
+
+def _grey_pixels(picture):
+    """The picture's pixels as 8-bit greys, decoded by ffmpeg."""
+    return subprocess.run(
+        [media.find_ffmpeg(None), "-loglevel", "error", "-i", str(picture)]
+        + ["-pix_fmt", "gray", "-f", "rawvideo", "-"],
+        check=True,
+        capture_output=True,
+    ).stdout
+
+
+@pytest.mark.skipif(not media.find_ffmpeg(None), reason="needs ffmpeg")
+def test_extract_frames_are_the_frames_asked_for(tmp_path):
+    movie = _grey_movie(tmp_path)
+    folder = tmp_path / "100% %04d"  # a percent sign in the folder is not a frame number
+    paths = media.extract_frames(movie, folder, 5, 3)
+    assert paths == [str(folder / name) for name in ("000005.jpg", "000006.jpg", "000007.jpg")]
+    assert sorted(p.name for p in folder.iterdir()) == ["000005.jpg", "000006.jpg", "000007.jpg"]
+    for path, grey in zip_equal(paths, (100, 120, 140)):
+        pixels = _grey_pixels(path)
+        assert len(pixels) == 64 * 48  # never scaled up
+        assert abs(sum(pixels) / len(pixels) - grey) <= 6
+    assert media.extract_frames(movie, folder, 11, 3) == [str(folder / "000011.jpg")]
+
+
+@pytest.mark.skipif(not media.find_ffmpeg(None), reason="needs ffmpeg")
+def test_extract_frames_scales_a_tall_movie_down(tmp_path):
+    paths = media.extract_frames(_grey_movie(tmp_path), tmp_path / "out", 0, 1, height=24)
+    assert len(_grey_pixels(paths[0])) == 32 * 24
+
+
+@pytest.mark.skipif(not media.find_ffmpeg(None), reason="needs ffmpeg")
+def test_extract_frames_raises_media_error_on_a_bad_file(tmp_path):
+    broken = tmp_path / "broken.mp4"
+    broken.write_bytes(b"not a movie")
+    out = tmp_path / "out"
+    for movie in (broken, tmp_path / "gone.mp4"):
+        with pytest.raises(media.MediaError, match=movie.name):
+            media.extract_frames(movie, out, 0, 3)
+    with pytest.raises(media.MediaError, match="grey.mp4"):  # past the movie's end
+        media.extract_frames(_grey_movie(tmp_path), out, 50, 3)
+    assert list(out.iterdir()) == []
+
+
+def test_extract_frames_without_ffmpeg_says_so(tmp_path, monkeypatch):
+    monkeypatch.setattr(media, "find_ffmpeg", lambda configured=None: None)
+    with pytest.raises(media.MediaError, match="ffmpeg was not found"):
+        media.extract_frames(tmp_path / "a.mp4", tmp_path, 0, 3)

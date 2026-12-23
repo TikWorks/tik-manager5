@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,7 @@ __all__ = [
     "MediaError",
     "VIDEO_EXTENSIONS",
     "codec_of",
+    "extract_frames",
     "find_ffmpeg",
     "probe",
     "sequence_to_video",
@@ -195,6 +197,73 @@ def probe(
     if done.returncode != 0 or not frames or rate is None:
         return None, None
     return frames, float(rate[1])
+
+
+def extract_frames(
+    movie: str | os.PathLike[str],
+    folder: str | os.PathLike[str],
+    start: int,
+    count: int,
+    *,
+    height: int = 1080,
+    ffmpeg: str | None = None,
+    timeout: float = 120,
+) -> list[str]:
+    """Write frames ``start`` to ``start + count - 1`` of ``movie`` (counted from 0) into
+    ``folder`` as ``000000.jpg``, named by frame number, and return their paths; fewer when
+    the movie ends first. Frames are picked by number, never by seeking to a time, so each
+    file is exactly the frame it is named after. Pictures taller than ``height`` are scaled
+    down. A frame appears in ``folder`` only once it is whole. Raises :class:`MediaError`."""
+    ffmpeg = ffmpeg or find_ffmpeg()
+    if not ffmpeg:
+        raise MediaError(FFMPEG_MISSING)
+    name = Path(movie).name
+    if os.path.dirname(ffmpeg):
+        ffmpeg = os.path.abspath(ffmpeg)  # it runs in another folder below
+    command = [
+        ffmpeg,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-nostdin",
+        "-i",
+        os.path.abspath(movie),
+        "-map",
+        "0:v:0",
+        "-vf",
+        f"select='between(n,{start},{start + count - 1})',scale=-1:'min({height},ih)'",
+        "-vsync",
+        "0",
+        "-frames:v",  # stop there instead of decoding the rest of the movie
+        str(count),
+        "-q:v",
+        "2",
+        "-start_number",
+        str(start),
+        "%06d.jpg",  # relative: a "%" in the folder's own path would be read as a number
+    ]
+    try:
+        Path(folder).mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".pull-", dir=folder) as pulled:
+            done = subprocess.run(
+                command,
+                cwd=pulled,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                check=False,
+            )
+            pictures = sorted(Path(pulled).iterdir())
+            if done.returncode != 0 or not pictures:
+                detail = (done.stderr or "").strip().splitlines()
+                reason = detail[-1] if detail else f"no frame {start}"
+                raise MediaError(f"ffmpeg could not read frames of {name}: {reason}")
+            return [str(p.replace(Path(folder) / p.name)) for p in pictures]
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise MediaError(f"ffmpeg could not read frames of {name}: {exc}") from exc
 
 
 def _number(value: float) -> str:
