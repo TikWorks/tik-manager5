@@ -1477,14 +1477,14 @@ Result: `{}`
 
 ### `reviews.get`
 
-A version's reviews with their notes, newest first, the open notes of its work, and what this person may do: may_review (write notes), may_decide (approve or ask for a retake; not on their own version unless review.self_approve is on).
+A version's reviews with their notes, newest first, the open notes of its work, and what this person may do: may_review (write notes), may_decide (approve or ask for a retake; not on their own version unless review.self_approve is on), may_mark_done (mark the version's task done; never one a production tracker owns).
 
 Params:
 
 - `handle` (string, required): A handle returned by project.open.
 - `version_id` (id, required): A work version or publish version.
 
-Result: `{reviews: Review[], open_notes: ReviewNote[], may_review: boolean, may_decide: boolean, author_is_me: boolean}`
+Result: `{reviews: Review[], open_notes: ReviewNote[], may_review: boolean, may_decide: boolean, may_mark_done: boolean, author_is_me: boolean}`
 
 ### `reviews.note`
 

@@ -144,13 +144,14 @@ def _reviews_queue(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     "reviews.get",
     "A version's reviews with their notes, newest first, the open notes of its work, and "
     "what this person may do: may_review (write notes), may_decide (approve or ask for a "
-    "retake; not on their own version unless review.self_approve is on).",
+    "retake; not on their own version unless review.self_approve is on), may_mark_done (mark "
+    "the version's task done; never one a production tracker owns).",
     (HANDLE, VERSION),
     result="{reviews: Review[], open_notes: ReviewNote[], may_review: boolean, "
-    "may_decide: boolean, author_is_me: boolean}",
+    "may_decide: boolean, may_mark_done: boolean, author_is_me: boolean}",
 )
 def _reviews_get(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
-    from tik_manager5.engine.reviews import may_review
+    from tik_manager5.engine.reviews import may_mark_done, may_review
 
     project, engine = _engine(api, p)
     with project.lock:
@@ -164,6 +165,7 @@ def _reviews_get(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
             "may_review": reviewer,
             "may_decide": reviewer
             and (not mine or bool(engine.ctx.shared_setting("review", "self_approve"))),
+            "may_mark_done": may_mark_done(engine, version.id),
             "author_is_me": mine,
         }
 

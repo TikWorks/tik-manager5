@@ -62,6 +62,7 @@ __all__ = [
     "delete_note",
     "frame_label",
     "is_promoted",
+    "may_mark_done",
     "may_review",
     "media_for",
     "note_dict",
@@ -556,6 +557,13 @@ def delete_note(engine: Engine, note_id: str) -> Record:
 def may_review(engine: Engine, version_id: str) -> bool:
     """Whether the principal holds ``review`` on the version, whoever made it."""
     return engine.projects._reviews(engine.principal, version_id)
+
+
+def may_mark_done(engine: Engine, version_id: str) -> bool:
+    """Whether the principal may mark the version's task done (:func:`decide` with
+    ``task_done``)."""
+    task_id = _above(engine, version_id, "task")
+    return bool(task_id) and tasks.may_set_status(engine, task_id, "done")
 
 
 def reviews_of(engine: Engine, version_id: str) -> list[dict[str, Any]]:

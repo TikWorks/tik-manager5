@@ -2429,9 +2429,10 @@ newest day first, inside it the ones that name them and then by the tree.
 
 #### `reviews.get`
 `{handle, version_id: Id}` → `{reviews: Review[], open_notes: ReviewNote[], may_review:
-boolean, may_decide: boolean, author_is_me: boolean}`: its reviews, newest first, and the
-open notes of its work. `may_decide` is false on one's own version unless the setting
-`review.self_approve` is on.
+boolean, may_decide: boolean, may_mark_done: boolean, author_is_me: boolean}`: its reviews,
+newest first, and the open notes of its work. `may_decide` is false on one's own version
+unless the setting `review.self_approve` is on. `may_mark_done` says whether this person may
+mark the version's task done: false on a task a production tracker owns.
 
 #### `reviews.open_notes`
 `{handle, work_id: Id}` → `{notes: ReviewNote[]}`: the notes nobody answered yet on the

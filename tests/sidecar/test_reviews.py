@@ -234,6 +234,44 @@ def test_get_reports_what_i_may_do(opened, engine, reviewer):
     assert rights(arda) == (True, True, True)
 
 
+def test_get_says_whether_i_may_mark_the_task_done(opened, engine, reviewer):
+    """The engine's own rule for setting the task to done, its tracker lock included."""
+    version, task = _version(engine, opened), opened["task"]["id"]
+    published = engine.publish(version.id, _extract, "cache")
+
+    def may(call):
+        found = {
+            call("reviews.get", version_id=v.id)["may_mark_done"] for v in (version, published)
+        }
+        assert len(found) == 1
+        return found.pop()
+
+    assert may(opened["call"]) is True and may(reviewer["call"]) is True
+    # A task a production tracker owns: its status changes there.
+    link = {"id": "k1", "entity": "task"}
+    engine.annotate(task, "tracker.kitsu", link)
+    engine.annotate(opened["project"]["id"], "tracker.kitsu", {"drives_structure": True})
+    assert may(opened["call"]) is False
+    engine.annotate(opened["project"]["id"], "tracker.kitsu", {"drives_structure": False})
+    assert may(opened["call"]) is True
+    # A project that cannot be changed here.
+    engine.ctx.read_only = lambda: "locked to another studio"
+    assert may(opened["call"]) is False
+
+
+def test_marking_done_is_the_leads_not_the_assigned_persons(opened, engine, monkeypatch):
+    version, task = _version(engine, opened), opened["task"]["id"]
+    engine.create_assignment(task, engine.principal.id)
+    real = type(engine.ctx.policy).allows
+    monkeypatch.setattr(
+        type(engine.ctx.policy),
+        "allows",
+        lambda self, who, needs, target: needs != "assign" and real(self, who, needs, target),
+    )
+    assert opened["call"]("reviews.get", version_id=version.id)["may_mark_done"] is False
+    opened["call"]("tasks.set_status", task_ids=[task], status="review")  # this they may
+
+
 def test_someone_who_may_not_review_may_not_decide(opened, engine, reviewer, monkeypatch):
     from tik_manager5.engine import reviews
 

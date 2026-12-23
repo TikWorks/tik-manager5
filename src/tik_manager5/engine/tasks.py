@@ -30,6 +30,7 @@ __all__ = [
     "assignable_people",
     "assignees",
     "initials_of",
+    "may_set_status",
     "set_status",
     "task_status",
     "unassign",
@@ -98,12 +99,21 @@ def _check_all(checks: Iterable[tuple[str, Callable[[], None]]]) -> None:
         raise BatchRefused([(task_id, exc) for task_id, exc in refused])
 
 
-def _may_set_status(engine: Engine, task_id: str, status: str | None) -> None:
+def _check_set_status(engine: Engine, task_id: str, status: str | None) -> None:
     """``Projects.annotate``'s checks for a ``task_status`` annotation."""
     projects, principal = engine.projects, engine.principal
     action = projects._owner_action(principal, task_id, "task_status", status)
     projects.ctx.authorize(principal, action or "annotate.task_status", task_id)
     projects._check_lock(principal, task_id, _LOCKED_FIELDS["task_status"])
+
+
+def may_set_status(engine: Engine, task_id: str, status: str | None) -> bool:
+    """Whether :func:`set_status` would let the principal set the task to ``status``."""
+    try:
+        _check_set_status(engine, task_id, status)
+    except PermissionDenied:
+        return False
+    return True
 
 
 def _may_unassign(engine: Engine, task_id: str, records: list[Record]) -> None:
@@ -181,7 +191,7 @@ def set_status(engine: Engine, task_ids: Iterable[str], status: str | None) -> l
     tasks = _tasks(engine, task_ids)
     moving = [t for t in tasks if task_status(engine.index, t) != (status or NOT_STARTED)]
     _check_all(
-        (task_id, lambda t=task_id: _may_set_status(engine, t, status)) for task_id in moving
+        (task_id, lambda t=task_id: _check_set_status(engine, t, status)) for task_id in moving
     )
     return [engine.annotate(task_id, "task_status", status) for task_id in moving]
 
