@@ -75,9 +75,9 @@ These would make the feature a failure even if it works:
 ## What must change in the engine first
 
 Reading the code showed that a workflow *file* is not yet equal to a category publish.
-The category window's "Advanced publish" door is only honest once these four gaps are
-closed. They are small, but they amend decision 0006, so they get a new decision record
-(`docs/decisions/0019-publish-graph.md`).
+The category window's "Advanced publish" door is only honest once these six gaps are
+closed. They are small, but they amend decisions 0006 and 0012, so they get a new decision
+record (`docs/decisions/0019-publish-graph.md`).
 
 1. **The publish window lists the wrong checks.** `Session.validator_names` reads the
    category's `validations` even when a workflow file is selected, so the artist sees
@@ -100,11 +100,33 @@ closed. They are small, but they amend decision 0006, so they get a new decision
    did not run", when a role it requires is missing because every producer of it was
    skipped (its condition, not in this DCC, or switched off by the artist). When a
    producer ran and failed, the step still fails as today.
+5. **A workflow file has no scene fallback.** When none of a category's extracts exists in
+   a DCC, the category publishes the scene file (`source`, else `scene`), as TM4 always
+   did. A workflow file in the same spot writes nothing and the publish fails. Change: the
+   same fallback applies to a workflow file when none of its extract steps is available in
+   the running DCC.
+6. **The publish gate still reads the category's list.** The engine refuses to commit a
+   publish when a validator in the category's `validations` has no result
+   (`engine/gates.py`). After a TD removes a check in the graph, every publish would be
+   refused after the extracts ran. Change: when publishes of a category are set to use a
+   workflow file, the required validators are that workflow's validator steps. A step
+   skipped by its condition or not available in the DCC counts as it does today
+   (`skipped`, `unavailable`). The requirement comes from the workflow the metadata
+   selects, never from one named for a single run (`tik publish --workflow`), so naming a
+   slimmer workflow on the command line cannot drop a required check.
+
+**Hooks stay automatic.** `with_hooks` adds every pre-publish hook a workflow does not
+list, so a studio's hook runs in every publish. That stays. In a workflow file an
+unlisted hook runs at the very start or the very end, where a category runs it just
+before the first extract or after the last. This one difference is kept and shown (see
+"Actions the engine adds" below).
 
 A project with no workflow file must publish exactly as before. The existing test that
 compares the built-in default with the old runner stays green, and a new one compares a
 category publish with the same category converted to a workflow (below): same calls,
-reports and elements, for each DCC's plugin set.
+reports and elements, for each DCC's plugin set, including a DCC that has none of the
+category's extracts. With a hook installed, the test expects the hook position described
+above and nothing else to differ.
 
 ## The graph
 
@@ -132,16 +154,35 @@ rows in one stacked box instead of one node each. Row order is run order. A row 
 selected, configured and given a condition like any node. Validators that check the
 published files (`target = "package"`) are ordinary nodes with an input.
 
-**Wires.** Two kinds:
+**Wires.** What is stored is only which step runs after which (`after`). The graph draws
+that in two ways:
 
+- An *order wire* (dashed, grey) goes from node to node and means "runs after". The scene
+  checks box is wired this way to the first extracts.
 - A *file wire* (solid, cyan) goes from an output port, named after the element role it
-  writes (`usd`, `preview`), to an input port of a step that requires that role. It means
-  "uses this file", and therefore also "runs after".
-- An *order wire* (dashed, grey) goes from node to node and means only "runs after". The
-  scene checks box is wired this way to the first extracts.
+  writes (`usd`, `preview`), to an input port of a step that needs that role. It is drawn
+  from the nearest step upstream that writes the role, even when other steps sit between
+  them in a hand-written chain. When that step is a direct parent, the file wire stands
+  for the order wire too.
 
-A package validator has one input, "files", that takes any number of wires: it is given
-every element written by the steps it runs after.
+Dragging a file wire makes the target run after the source, unless it already does.
+Removing one removes that direct order. A need that no upstream step writes is a red
+port.
+
+A step's named inputs are the roles its plugin requires plus the roles the TD adds in the
+side panel's **Needs** list, which is what the file's `requires` holds. A step with a
+named input is skipped when that file was skipped (change 4).
+
+A package validator also has one unnamed input, "files", that takes any number of wires.
+It is given every element written by the steps it runs after, and these wires are order
+only: the validator still runs when one of those steps was skipped. To tie a check to one
+file, as "USD Check" is tied to `usd` in the example, the plugin declares the role or the
+TD adds it under Needs.
+
+**Actions the engine adds.** A pre-publish hook that the workflow does not list is drawn
+as a locked, dimmed action node at the start or the end of the graph, labelled "Added
+automatically", so the graph shows everything that runs. Dragging that hook from the
+library places it as an ordinary step, and it then runs where it was placed.
 
 **How the graph is written to the file.** The file format does not change.
 
@@ -151,8 +192,7 @@ every element written by the steps it runs after.
 - `after` is written only where a node's incoming wires differ from "the step listed
   before it", which is the engine's default. A plain chain therefore has no `after` at
   all and a hand-written chain is not rewritten.
-- A file wire into a port the plugin does not declare is written to the step's
-  `requires`.
+- The roles in a step's Needs list are written to its `requires`.
 - Fields the editor does not edit (`produces`, `description`, unknown future keys the
   engine accepts) are kept as they were. The side panel shows `produces` read-only.
 - Node positions go to `<name>.layout.json` as `{"positions": {"<step id>": [x, y]}}`.
@@ -169,7 +209,8 @@ already refuses. Warnings do not block.
 
 **Preview in a DCC.** The row of DCC logos from the category window is reused. Picking a
 logo greys out the nodes that would not run there: a plugin that DCC does not have, and
-everything a skip reaches down the wires. This is change 3 and 4 made visible.
+everything a skip reaches down the wires. When no extract would run there, the graph says
+that the scene file is published instead. This is changes 3, 4 and 5 made visible.
 
 **Conditions.** One per step, as today. The side panel builds it from three fields: where
 the value comes from (a metadata key, one of the step's own settings, or the category,
@@ -192,16 +233,15 @@ enabled when a project is open and the person may manage its settings.
 - Otherwise it opens the graph already filled in from the lists as they stand in the
   window: the validations in order in the scene checks box, the extracts, the package
   validators the category lists, then the package validators that are on by default, with
-  the category's per-plugin settings on the steps. The workflow is named after the
+  the category's per-plugin settings on the steps. Hooks are not written into it: the
+  engine keeps adding them. A category set to "Run every plugin" converts to every
+  validator and extract in the catalog. The workflow is named after the
   category (`model`; `model_2` when taken). Nothing is written until Save.
 - Save writes the workflow and its layout and sets the project's `publish_workflow`
   metadata for that category, keeping other categories' entries.
 - From then on the category window shows one line above the lists: "In this project,
   Model publishes with the advanced publish *model*", with **Open graph** and **Use these
   lists again**. The second unsets the selection and keeps the file.
-
-One difference is stated to the TD when converting: a category publishes the scene file
-when none of its extracts exists in a DCC. A graph does only what it shows.
 
 **The Publish Workflows page.** The project's settings get a page that lists every
 workflow: name, number of steps, who uses it, and its check result. Its actions are Open
@@ -210,8 +250,13 @@ the categories and the place (the whole project, or one subproject or task from 
 existing picker) and writes the same `publish_workflow` metadata `tik workflow select`
 writes. Delete asks first, and names the places that still use the workflow.
 
-**Who may edit.** Whoever may manage the project's settings (`manage_settings`), checked
-in the engine, the same right that guards the category definitions.
+**Who may edit.** Saving or deleting a workflow needs the right to manage the project's
+settings (`manage_settings`), the right that guards the category definitions; the new
+sidecar methods check it. Choosing who uses a workflow writes metadata and keeps the right
+metadata already needs (`create_structure`), as `tik workflow select` does. The door's
+Save does both, so it checks both rights before it writes anything and says who holds the
+missing one. The page can still save a workflow for someone who may not select it. The
+`tik workflow` commands that write files are not changed.
 
 **Saving safely.** Save sends the content hash the editor opened. If the file on disk has
 a different hash, someone else changed it: the editor says so and offers to reload or to
@@ -226,7 +271,7 @@ and 2). A step skipped by its condition is not listed as a failure.
 
 ## Pieces to build
 
-- **Engine and bridge:** the four changes above, with their tests and decision 0019.
+- **Engine and bridge:** the six changes above, with their tests and decision 0019.
 - **Sidecar:** `workflows.save` (workflow, layout, expected hash), `workflows.delete`,
   `workflows.from_category` (the starting graph for a category's lists, for every DCC at
   once), `workflows.users` (who selects a workflow) and selection through the existing
@@ -248,7 +293,7 @@ useful on its own and can be its own pull request.
 
 ## How it is checked
 
-- Engine tests for each of the four changes, plus the category-equals-converted-workflow
+- Engine tests for each of the six changes, plus the category-equals-converted-workflow
   comparison.
 - Hub tests (offscreen Qt, `hub/pytests`): model round trip, adding and wiring with
   simulated mouse input, undo, problems shown, save and the changed-on-disk case, the
@@ -291,7 +336,7 @@ useful on its own and can be its own pull request.
 
 **Whether the engine changes** (Claude's call)
 
-- Close the four gaps so a workflow file equals a category publish. *Chosen.*
+- Close the six gaps so a workflow file equals a category publish. *Chosen.*
 - Leave the engine alone and have the editor work around it (copy a condition onto every
   step after it, one workflow per DCC). Dropped: the graph would show wiring that does
   not behave the way it looks, and the artist's window would still be wrong.
