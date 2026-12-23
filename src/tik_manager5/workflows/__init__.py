@@ -10,6 +10,7 @@ the workflow says what and in what order, the plugin's Python says how. See
 - :mod:`tik_manager5.workflows.convert`: a category's lists as a workflow file.
 - :mod:`tik_manager5.workflows.library`: workflow files in a project, and selection.
 - :mod:`tik_manager5.workflows.runner`: :class:`WorkflowRunner`, the one runner.
+- :mod:`tik_manager5.workflows.preview`: what a workflow does in one DCC, without running it.
 - :mod:`tik_manager5.workflows.runs`: run directories, for resuming a failed publish.
 
 Standard library only, and Python 3.9 syntax: the DCC bridge imports it.
@@ -53,6 +54,7 @@ from tik_manager5.workflows.model import (
     loads_workflow,
     parse_workflow,
 )
+from tik_manager5.workflows.preview import WorkflowPreview, preview_workflow
 from tik_manager5.workflows.runner import (
     InProcessHost,
     PlannedStep,
@@ -87,6 +89,8 @@ __all__ = [
     "check_workflow",
     "bind_workflow",
     "plugin_produces",
+    "WorkflowPreview",
+    "preview_workflow",
     "Selection",
     "WorkflowLibrary",
     "select_name",
