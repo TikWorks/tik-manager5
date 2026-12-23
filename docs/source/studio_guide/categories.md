@@ -21,14 +21,21 @@ only in Maya.
 2. Click the category's button in the **Publish** column.
 
 ```{image} /images/hub/category-publish.webp
-:alt: The publish settings of the Model category: its validations, its extracts, and what each application will do
-:width: 640px
+:alt: The publish of the Model category: the plugins to add, its validations and extracts, and the settings of the selected one
+:width: 760px
 ```
 
-3. Add, remove and order the **validations** and **extracts**. The text below them spells out what a publish
-   will do in each application.
-4. Select one to change its settings for this category. A value that cannot be used turns red and says why. **OK**
+3. Add what you need from the list on the left. Click the **+** on a row, double-click it, or drag it across. The
+   search finds names, applications and file types such as `.fbx`.
+4. Drag the **validations** and **extracts** into the order they should run. The **×** on a row takes it out.
+5. Select one to change its settings for this category. A value that cannot be used turns red and says why. **OK**
    waits until it is fixed.
+
+The logos on a row are the applications that have it. To see what a publish does in one application, click its logo
+at the top: what it does not have is dimmed, and each extract shows the file it writes. Click the logo again to see
+them all.
+
+**Run every plugin** is for a category you have not set up yet. Every check and extract the application has runs.
 
 ## Categories in new tasks
 

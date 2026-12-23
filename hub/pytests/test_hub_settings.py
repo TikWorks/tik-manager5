@@ -4,7 +4,7 @@ what applying changes does (decision 0011)."""
 from __future__ import annotations
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import QCheckBox, QComboBox, QLabel
 
 from tik_manager5.engine.settings import UserSettings
@@ -345,8 +345,14 @@ def test_settings_button_opens_the_window(qtbot, window, monkeypatch):
     assert seen and seen[0].current_page() == "user/general"
 
 
+def _library(editor) -> list[str]:
+    """What the category designer offers to add, without the headings."""
+    rows = [editor.library.item(i) for i in range(editor.library.count())]
+    return [r.data(Qt.ItemDataRole.UserRole) for r in rows if r.data(Qt.ItemDataRole.UserRole)]
+
+
 def test_a_categorys_publish_is_edited_here(qtbot, opened):
-    from tik_manager5_hub.views.category_publish import preview_lines
+    from tik_manager5_hub.views.category_publish import runs_text
 
     dialog = _dialog(qtbot, opened, "project/categories")
     page = dialog.pages["project/categories"]
@@ -355,24 +361,18 @@ def test_a_categorys_publish_is_edited_here(qtbot, opened):
     editor = page.edit_publish("Rig", exec_dialog=False)
     qtbot.addWidget(editor)
     assert editor.validations.names() == ["forbidden_nodes", "turtle"]
-    # Every Maya validator is offered, with the DCCs that have it.
-    offered = [
-        editor.validations.choice.itemData(i) for i in range(editor.validations.choice.count())
-    ]
-    assert "ngons" in offered and "turtle" not in offered
-    assert "Maya" in editor.validations.list.item(0).text()
+    # Every Maya validator is offered; what the category lists already is not.
+    assert "ngons" in _library(editor) and "turtle" not in _library(editor)
 
-    editor.validations.list.setCurrentRow(1)
+    editor.validations.setCurrentRow(1)
     editor.validations.remove_current()
-    editor.validations.add_choice("ngons")
-    editor.validations.add_choice("unique_names")
-    editor.validations.list.setCurrentRow(2)
+    assert "turtle" in _library(editor)
+    editor.add_plugin("validator", "ngons")
+    editor.add_plugin("validator", "unique_names")
+    editor.validations.setCurrentRow(2)
     editor.validations.move(-1)
-    editor.extracts.add_choice("alembic")
+    editor.add_plugin("extractor", "alembic")
     editor.label.setText("Rigging")
-    assert "Rig in Maya runs 3 validators and produces source (.mb), alembic (.abc)" in (
-        editor.preview.text()
-    )
     value = editor.value()
     assert value["validations"] == ["forbidden_nodes", "unique_names", "ngons"]
     assert value["extracts"] == ["source", "rig", "rig_extras", "alembic"]
@@ -384,12 +384,72 @@ def test_a_categorys_publish_is_edited_here(qtbot, opened):
     assert rig["source"] == "project"
     assert rig["value"]["validations"] == ["forbidden_nodes", "unique_names", "ngons"]
 
-    lines = preview_lines("Rig", rig["value"], dialog.catalog())
-    houdini = next(line for line in lines if "Houdini" in line)
-    assert houdini == (
-        "Rig in Houdini runs 0 validators and produces source (.hip, .hiplc, .hipnc), "
-        "alembic (.abc); not in Houdini: forbidden_nodes, unique_names, ngons, rig, rig_extras."
-    )
+    catalog = dialog.catalog()
+    assert runs_text(rig["value"], catalog, "maya") == "Maya: 3 validations, 2 extracts"
+    assert runs_text(rig["value"], catalog, "houdini") == "Houdini: 0 validations, 2 extracts"
+    nothing = {"validations": [], "extracts": ["alembic"]}
+    assert runs_text(nothing, catalog, "nuke") == "Nuke: 0 validations, the scene file only"
+
+
+def test_the_category_designer_finds_and_previews_plugins(qtbot, opened):
+    """TM5-180: search the library, and see a category as one DCC publishes it."""
+    from tik_manager5_hub.views.category_publish import DIM_ROLE, NOTE_ROLE
+
+    page = _dialog(qtbot, opened, "project/categories").pages["project/categories"]
+    editor = page.edit_publish("Model", exec_dialog=False)
+    qtbot.addWidget(editor)
+    editor.search.setText("uv")
+    assert set(_library(editor)) == {"missing_uv", "udim_crossing_uvs"}
+    editor.search.setText(".fbx")  # by file type
+    assert _library(editor) == ["fbx"]
+    editor.search.setText("no such plugin")
+    assert _library(editor) == [] and editor.library.item(0).text() == "Nothing found"
+    editor.search.clear()
+
+    editor.strip.buttons["houdini"].click()
+    assert editor.preview.text() == "Houdini: 0 validations, 2 extracts"
+    assert editor.validations.item(0).data(DIM_ROLE)
+    assert "Not in Houdini" in editor.validations.item(0).toolTip()
+    assert editor.extracts.item(1).data(NOTE_ROLE) == ".abc"
+    assert "job_paths" in _library(editor) and "empty_groups" not in _library(editor)
+    editor.strip.buttons["houdini"].click()  # again: every DCC
+    assert not editor.preview.text() and not editor.validations.item(0).data(DIM_ROLE)
+    assert "empty_groups" in _library(editor)
+
+
+def test_the_category_designer_works_by_mouse_and_keyboard(qtbot, opened):
+    page = _dialog(qtbot, opened, "project/categories").pages["project/categories"]
+    editor = page.edit_publish("Rig", exec_dialog=False)
+    qtbot.addWidget(editor)
+    editor.show()
+    library, validations = editor.library, editor.validations
+
+    def button_of(view, row):
+        rect = view.visualItemRect(view.item(row))
+        return QPoint(rect.right() - 8, rect.center().y())
+
+    name = library.item(1).data(Qt.ItemDataRole.UserRole)
+    qtbot.mouseClick(library.viewport(), Qt.MouseButton.LeftButton, pos=button_of(library, 1))
+    assert validations.names() == ["forbidden_nodes", "turtle", name]
+    # A heading has no button.
+    qtbot.mouseClick(library.viewport(), Qt.MouseButton.LeftButton, pos=button_of(library, 0))
+    assert len(validations.names()) == 3
+    pos = button_of(validations, 0)
+    qtbot.mouseClick(validations.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+    assert validations.names() == ["turtle", name]
+    validations.setCurrentRow(1)
+    qtbot.keyClick(validations, Qt.Key.Key_Up, Qt.KeyboardModifier.AltModifier)
+    assert validations.names() == [name, "turtle"]
+    qtbot.keyClick(validations, Qt.Key.Key_Delete)
+    assert validations.names() == ["turtle"]
+
+    # Dropping: from the library at a place, and within the list.
+    rows = [library.item(i) for i in range(library.count())]
+    ngons = next(r for r in rows if r.data(Qt.ItemDataRole.UserRole) == "ngons")
+    validations.drop(ngons, library, 0)
+    assert validations.names() == ["ngons", "turtle"]
+    validations.drop(validations.item(0), validations, 2)
+    assert validations.names() == ["turtle", "ngons"]
 
 
 def test_category_settings_for_one_plugin(qtbot, opened):
@@ -399,10 +459,10 @@ def test_category_settings_for_one_plugin(qtbot, opened):
     qtbot.addWidget(editor)
     alembic = next(
         i
-        for i in range(editor.extracts.list.count())
-        if editor.extracts.list.item(i).data(Qt.ItemDataRole.UserRole) == "alembic"
+        for i in range(editor.extracts.count())
+        if editor.extracts.item(i).data(Qt.ItemDataRole.UserRole) == "alembic"
     )
-    editor.extracts.list.setCurrentRow(alembic)
+    editor.extracts.setCurrentRow(alembic)
     fields = {path: widget for path, (widget, _spec) in editor.form.editors.items()}
     assert ("Animation", "sub_steps") in fields
     fields[("Animation", "sub_steps")].setText("4")
