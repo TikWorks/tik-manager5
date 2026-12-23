@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import threading
 import uuid
 from pathlib import Path
 
@@ -16,11 +17,12 @@ import pytest
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QCheckBox, QLabel
+from PySide6.QtWidgets import QCheckBox, QLabel, QLineEdit
 
 from tik_manager5 import media
 from tik_manager5.engine import Engine, Principal
 from tik_manager5.engine.tasks import task_status
+from tik_manager5_hub.views import review_window as review_window_module
 from tik_manager5_hub.views.details_parts import FoldSection
 
 #: The fake movie: 60 frames shown as scene frames 1001 to 1060, at 24 a second.
@@ -655,3 +657,519 @@ def test_review_modules_load_only_with_the_window():
         [sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True
     )
     assert done.stdout.strip() == "[]"
+
+
+# -- while something else is on its way --------------------------------------------------
+class Held:
+    """Calls of one kind that wait on their worker thread until ``release``."""
+
+    def __init__(self):
+        self.started = threading.Event()
+        self._go = threading.Event()
+
+    def wait(self) -> None:
+        self.started.set()
+        assert self._go.wait(20)
+
+    def release(self) -> None:
+        self._go.set()
+
+
+@pytest.fixture
+def hold(opened, monkeypatch, qtbot):
+    """``hold(method, error=None)``: calls of a sidecar method wait, then are made, or
+    fail with ``error``."""
+    held = []
+
+    def make(method, error=None):
+        gate, real = Held(), opened.api.call
+        held.append(gate)
+
+        def call(name, **params):
+            if name == method:
+                gate.wait()
+                if error is not None:
+                    raise error
+            return real(name, **params)
+
+        monkeypatch.setattr(opened.api, "call", call)
+        return gate
+
+    yield make
+    for gate in held:
+        gate.release()
+
+
+def _version_name(window, version_id) -> str:
+    return window.queue_rows()[window.version_ids.index(version_id)][0]
+
+
+def _save(window) -> None:
+    QTest.keyClick(window.note_box, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+
+
+def test_a_press_on_the_picture_stops_playing_and_the_drawing_stays(opened, sent, qtbot):
+    window = _open(opened, [sent["anim"]])
+    QTest.keyClick(window, Qt.Key.Key_Space)
+    qtbot.waitUntil(lambda: (window.shown_frame() or 0) >= 2)
+    box = window.canvas.picture_rect()
+    QTest.mousePress(window.canvas, LEFT, pos=box.center().toPoint())
+    at = window.shown_frame()
+    assert not window.is_playing() and window.play_button.text() == "Play"
+    qtbot.wait(150)  # three ticks and more
+    QTest.mouseRelease(window.canvas, LEFT, pos=box.center().toPoint() + QPoint(60, 0))
+    qtbot.wait(100)
+    assert window.shown_frame() == at and len(window.canvas.strokes()) == 1
+
+
+def test_the_first_key_in_the_note_box_stops_playing(opened, jane, sent, qtbot):
+    window = _open(opened, [sent["anim"]])
+    QTest.keyClick(window, Qt.Key.Key_Space)
+    qtbot.waitUntil(lambda: (window.shown_frame() or 0) >= 2)
+    QTest.keyClick(window.note_box, Qt.Key.Key_A)
+    at = window.shown_frame()
+    assert not window.is_playing()
+    qtbot.wait(150)
+    QTest.keyClick(window.note_box, Qt.Key.Key_B)
+    _save(window)
+    opened.settle()
+    (note,) = _reviews(jane, sent["anim"])[0]["notes"]
+    assert (note["text"], note["media_frame"]) == ("ab", at)
+
+
+@pytest.mark.parametrize("tool", ["pen", "text"])
+def test_a_pull_that_lands_mid_stroke_waits_for_it_to_end(
+    opened, sent, pulls, qtbot, monkeypatch, tool
+):
+    window = _open(opened, [sent["anim"]])
+    gate, extract = Held(), media.extract_frames
+
+    def held_extract(*args, **options):
+        gate.wait()
+        return extract(*args, **options)
+
+    monkeypatch.setattr(media, "extract_frames", held_extract)
+    QTest.keyClick(window, Qt.Key.Key_End)
+    assert window.shown_frame() == 35  # the nearest one there is
+    window.canvas.set_tool(tool)
+    at = window.canvas.picture_rect().center().toPoint()
+    QTest.mousePress(window.canvas, LEFT, pos=at)
+    if tool == "text":
+        QTest.mouseRelease(window.canvas, LEFT, pos=at)
+        field = window.canvas.findChild(QLineEdit, "draw_text")
+        QTest.keyClicks(field, "arc")
+    gate.release()
+    opened.settle()
+    assert window.shown_frame() == 35 and window.frame_label.text() == "1036"
+    assert abs(_shown_red(window) - _red(35)) <= 3
+    if tool == "text":
+        QTest.keyClick(field, Qt.Key.Key_Return)
+    else:
+        QTest.mouseRelease(window.canvas, LEFT, pos=at + QPoint(60, 0))
+    # The stroke is done: the picture asked for shows, and the stroke is on its own frame.
+    assert window.shown_frame() == FRAMES - 1 and window.canvas.strokes() == []
+    assert not window.busy.is_busy()
+    window.bar.moved.emit(35)
+    (stroke,) = window.canvas.strokes()
+    assert stroke["tool"] == tool
+
+
+def test_a_reload_mid_stroke_leaves_the_stroke(opened, jane, sent, qtbot):
+    note = jane.add_review_note(sent["anim_review"], "Hip pops")
+    window = _open(opened, [sent["anim"]])
+    at = window.canvas.picture_rect().center().toPoint()
+    window.notes_area.widget().findChild(QCheckBox, f"review_tick:{note.id}").click()
+    QTest.mousePress(window.canvas, LEFT, pos=at)
+    opened.settle()
+    QTest.mouseRelease(window.canvas, LEFT, pos=at + QPoint(60, 0))
+    assert len(window.canvas.strokes()) == 1
+
+
+def test_another_version_mid_stroke_keeps_the_stroke_on_its_frame(opened, sent):
+    window = _open(opened, [sent["anim"], sent["model"]])
+    at = window.canvas.picture_rect().center().toPoint()
+    QTest.mousePress(window.canvas, LEFT, pos=at)
+    QTest.mouseMove(window.canvas, at + QPoint(60, 0))
+    window.next()
+    opened.settle()
+    QTest.mouseRelease(window.canvas, LEFT, pos=at)
+    assert window.shown_frame() == 0 and window.canvas.strokes() == []
+    window.previous()
+    opened.settle()
+    assert len(window.canvas.strokes()) == 1
+
+
+def test_what_is_typed_stays_with_its_version(opened, jane, sent):
+    window = _open(opened, [sent["anim"], sent["model"]])
+    window.line.setText("Lovely anim")
+    window.note_box.setPlainText("Push the arc out")
+    QTest.keyClick(window, Qt.Key.Key_N)
+    opened.settle()
+    assert window.version_id == sent["model"]
+    assert window.line.text() == "" and window.note_box.toPlainText() == ""
+    window.note_box.setPlainText("Collar clips")
+    window.approve_button.click()  # moves on, to the anim
+    opened.settle()
+    assert _reviews(jane, sent["model"])[0]["decision"]["note"] == ""
+    assert window.version_id == sent["anim"]
+    assert window.line.text() == "Lovely anim"
+    assert window.note_box.toPlainText() == "Push the arc out"
+    QTest.keyClick(window, Qt.Key.Key_N)
+    opened.settle()
+    assert window.note_box.toPlainText() == "Collar clips" and window.line.text() == ""
+
+
+def test_a_note_saved_after_moving_on_leaves_no_text_behind(opened, jane, sent, hold, qtbot):
+    window = _open(opened, [sent["anim"], sent["model"]])
+    gate = hold("reviews.note")
+    window.note_box.setPlainText("Same words")
+    _save(window)
+    qtbot.waitUntil(gate.started.is_set)
+    window.next()
+    window.note_box.setPlainText("Same words")
+    gate.release()
+    opened.settle()
+    assert len(_reviews(jane, sent["anim"])[0]["notes"]) == 1
+    assert window.note_box.toPlainText() == "Same words"  # the model's own, not saved yet
+    window.previous()
+    opened.settle()
+    assert window.note_box.toPlainText() == ""
+
+
+def test_a_decision_after_the_window_closed_reaches_the_hub(opened, jane, sent, hold, qtbot):
+    window = _open(opened, [sent["anim"], sent["model"]])
+    gate = hold("reviews.decide")
+    window.approve_button.click()
+    qtbot.waitUntil(gate.started.is_set)
+    window.close()
+    gate.release()
+    opened.settle()
+    assert _reviews(jane, sent["anim"])[0]["state"] == "approved"
+    assert [row["version_id"] for row in opened.tree_panel.queue] == [sent["model"]]
+
+
+@pytest.mark.parametrize("what", ["note", "tick", "delete", "decide"])
+def test_a_write_that_fails_after_the_window_closed_is_said_in_the_hub(
+    opened, jane, sent, hold, qtbot, what
+):
+    note = jane.add_review_note(sent["anim_review"], "Hip pops")
+    window = _open(opened, [sent["anim"]])
+    name = _version_name(window, sent["anim"])
+    method, said = {
+        "note": ("reviews.note", f"Could not save the note on {name}"),
+        "tick": ("reviews.resolve", f"Could not tick the note on {name}"),
+        "delete": ("reviews.delete_note", f"Could not delete the note on {name}"),
+        "decide": ("reviews.decide", f"{name} was not decided"),
+    }[what]
+    gate = hold(method, OSError("the share is gone"))
+    if what == "note":
+        window.note_box.setPlainText("Push the arc out")
+        _save(window)
+    elif what == "tick":
+        window.notes_area.widget().findChild(QCheckBox, f"review_tick:{note.id}").click()
+    elif what == "delete":
+        window.delete_note(note.id)
+    else:
+        window.approve_button.click()
+    qtbot.waitUntil(gate.started.is_set)
+    window.close()
+    gate.release()
+    opened.settle()
+    assert opened.status_text.text() == f"{said}: the share is gone"
+    assert opened.status_text.property("role") == "danger"
+
+
+def test_a_write_that_ends_after_the_project_closed_is_quiet(opened, sent, hold, qtbot):
+    window = _open(opened, [sent["anim"]])
+    gate = hold("reviews.decide")
+    window.approve_button.click()
+    qtbot.waitUntil(gate.started.is_set)
+    asked = []
+    opened.on_work_selected = lambda *args, **kwargs: asked.append(args)
+    opened.close_project()
+    gate.release()
+    opened.settle()
+    assert asked == [] and not opened.api.is_open
+
+
+def test_strokes_drawn_while_a_note_saves_stay(opened, jane, sent, hold, qtbot):
+    window = _open(opened, [sent["anim"]])
+    first = _draw(window, qtbot)
+    gate = hold("reviews.note")
+    _save(window)
+    qtbot.waitUntil(gate.started.is_set)
+    window.tool_buttons["box"].click()
+    second = _draw(window, qtbot)
+    gate.release()
+    opened.settle()
+    (note,) = _reviews(jane, sent["anim"])[0]["notes"]
+    assert note["strokes"] == [first]
+    assert window.canvas.strokes() == [second]
+    # The same where the frame was left meanwhile: what was not sent stays on it.
+    gate = hold("reviews.note")
+    _save(window)
+    qtbot.waitUntil(gate.started.is_set)
+    window.tool_buttons["circle"].click()
+    third = _draw(window, qtbot)
+    QTest.keyClick(window, Qt.Key.Key_Right)
+    gate.release()
+    opened.settle()
+    assert window.shown_frame() == 1 and window.canvas.strokes() == []
+    QTest.keyClick(window, Qt.Key.Key_Left)
+    assert window.canvas.strokes() == [third]
+
+
+@pytest.fixture
+def sequence(opened, jane, project, monkeypatch):
+    """``sequence(count, broken=())``: a version sent with an image sequence, some of its
+    frames (from 0) not pictures at all."""
+    monkeypatch.setattr(media, "find_ffmpeg", lambda configured=None: None)
+
+    def make(count, broken=()):
+        version = _latest(jane, project[1]["layout_work_id"])
+        names = [f"cam.{FIRST + n}.png" for n in range(count)]
+        files = _preview(jane, version, *names, frames=count)
+        jane.send_to_review(version)
+        media_path = Path(jane.reviews_of(version)[0]["media"][0]["abs_path"])
+        for frame in broken:
+            media_path.with_name(files[frame].name).write_bytes(b"not a picture")
+        return version
+
+    return make
+
+
+def test_a_sequence_is_read_off_the_ui_thread(opened, sequence, monkeypatch):
+    """The nearest frame read shows under its own number, with the busy line, meanwhile."""
+    version = sequence(30)
+    gate, ui, read_on_ui = Held(), threading.current_thread(), []
+    gate.release()
+
+    def reading(*args):
+        if args and isinstance(args[0], str):
+            if threading.current_thread() is ui:
+                read_on_ui.append(args[0])
+            else:
+                gate.wait()
+        return QImage(*args)
+
+    monkeypatch.setattr(review_window_module, "QImage", reading)
+    window = _open(opened, [version])
+    assert window.shown_frame() == 0 and not window.busy.is_busy()
+    gate._go.clear()
+    QTest.keyClick(window, Qt.Key.Key_End)
+    assert window.bar.value() == 29 and window.busy.is_busy()
+    near = window.shown_frame()
+    assert 0 < near < 29 and window.frame_label.text() == str(FIRST + near)
+    assert _shown_red(window) == _red(near)
+    gate.release()
+    opened.settle()
+    assert window.shown_frame() == 29 and _shown_red(window) == _red(29)
+    assert not window.busy.is_busy() and read_on_ui == []
+    # Only a handful of frames is kept.
+    for _ in range(12):
+        QTest.keyClick(window, Qt.Key.Key_Left)
+        opened.settle()
+    assert window.shown_frame() == 17
+    assert 17 in window._images and len(window._images) <= review_window_module.KEEP
+
+
+def test_a_frame_that_cannot_be_read_says_so_under_its_number(opened, jane, sequence, qtbot):
+    version = sequence(14, broken=(1, *range(3, 11)))
+    window = _open(opened, [version])
+    QTest.keyClick(window, Qt.Key.Key_Right)
+    opened.settle()
+    assert window.shown_frame() == 1 and window.frame_label.text() == "1002"
+    assert window.canvas.message() == "This frame cannot be read."
+    assert not window.canvas.has_image() and not window.busy.is_busy()
+    # A note can still be tied to it.
+    window.note_box.setPlainText("Render this one again")
+    _save(window)
+    opened.settle()
+    assert _reviews(jane, version)[0]["notes"][0]["media_frame"] == 1
+    QTest.keyClick(window, Qt.Key.Key_Right)
+    assert window.shown_frame() == 2 and _shown_red(window) == _red(2)
+    # Playing goes past the ones that cannot be read, to the end.
+    QTest.keyClick(window, Qt.Key.Key_Home)
+    opened.settle()
+    seen = []
+    window.bar.valueChanged.connect(seen.append)
+    QTest.keyClick(window, Qt.Key.Key_Space)
+    qtbot.waitUntil(lambda: not window.is_playing(), timeout=10000)
+    assert seen == [2, 11, 12, 13] and window.shown_frame() == 13
+    assert _shown_red(window) == _red(13)
+
+
+def test_a_still_that_cannot_be_read_says_so(opened, jane, project, pulls, monkeypatch):
+    version = _latest(jane, project[1]["layout_work_id"])
+    _preview(jane, version, "frame.png")
+    jane.send_to_review(version)
+    Path(jane.reviews_of(version)[0]["media"][0]["abs_path"]).write_bytes(b"not a picture")
+    real = opened.api.call
+
+    def without_thumbnail(method, **params):
+        return {"thumbnails": []} if method == "records.thumbnails" else real(method, **params)
+
+    monkeypatch.setattr(opened.api, "call", without_thumbnail)
+    window = _open(opened, [version])
+    assert window.canvas.message() == "This frame cannot be read."
+
+
+def test_a_failed_decision_names_the_version_it_was_for(opened, sent, hold, qtbot):
+    window = _open(opened, [sent["anim"], sent["model"]])
+    name = _version_name(window, sent["anim"])
+    gate = hold("reviews.decide", OSError("the share is gone"))
+    window.approve_button.click()
+    qtbot.waitUntil(gate.started.is_set)
+    QTest.keyClick(window, Qt.Key.Key_N)
+    gate.release()
+    opened.settle()
+    assert window.version_id == sent["model"] and window.problem_label.isHidden()
+    assert window.status_text.text() == f"{name} was not decided: the share is gone"
+    assert window.status_text.property("role") == "danger"
+    assert window.approve_button.isEnabled()
+
+
+def test_not_promoted_is_said_after_moving_on(opened, sent, hold, qtbot, monkeypatch):
+    window = _open(opened, [sent["anim"], sent["model"]])
+    name = _version_name(window, sent["anim"])
+    real = opened.api.call
+
+    def not_promoting(method, **params):
+        answer = real(method, **params)
+        return {**answer, "promotion": "not_promoted"} if method == "reviews.decide" else answer
+
+    monkeypatch.setattr(opened.api, "call", not_promoting)
+    gate = hold("reviews.decide")
+    window.line.setText("Lovely")
+    window.approve_button.click()
+    qtbot.waitUntil(gate.started.is_set)
+    QTest.keyClick(window, Qt.Key.Key_N)
+    gate.release()
+    opened.settle()
+    assert window.version_id == sent["model"]
+    assert window.status_text.text() == (
+        f"{name}: Not promoted: you may not promote here, or the version is not at the studio yet."
+    )
+    window.previous()
+    opened.settle()
+    assert window.line.text() == ""  # it was sent with the decision
+
+
+def test_task_done_is_offered_as_the_sidecar_says(opened, sent, monkeypatch):
+    """``may_mark_done`` of ``reviews.get``: the window has no rule of its own."""
+    real, may, asked = opened.api.call, [False], []
+
+    def answering(method, **params):
+        asked.append(method)
+        answer = real(method, **params)
+        return {**answer, "may_mark_done": may[0]} if method == "reviews.get" else answer
+
+    monkeypatch.setattr(opened.api, "call", answering)
+    window = _open(opened, [sent["anim"]])
+    assert window.approve_button.isEnabled() and not window.task_done.isVisible()
+    assert "access.can" not in asked and asked.count("records.get") == 1
+    may[0] = True
+    window.show_version(sent["anim"])
+    opened.settle()
+    assert window.task_done.isVisible()
+
+
+def test_ticking_keeps_the_open_folds_and_the_scroll_offset(opened, jane, project, pulls, qtbot):
+    work = project[1]["hero_model_work_id"]
+    versions = sorted(jane.children(work, "work_version"), key=lambda v: v.body["number"])
+    earlier, latest = versions[-2], versions[-1]
+    _preview(jane, earlier.id)
+    first = jane.send_to_review(earlier.id)
+    notes = [jane.add_review_note(first.id, f"Note {n}") for n in range(40)]
+    jane.decide_review(earlier.id, "retake")
+    _preview(jane, latest.id)
+    jane.send_to_review(latest.id)
+    window = _open(opened, [latest.id])
+    (fold,) = window.notes_area.widget().findChildren(FoldSection)
+    fold.header.click()
+    bar = window.notes_area.verticalScrollBar()
+    qtbot.waitUntil(lambda: bar.maximum() > 400)
+    window.go_to_note(notes[0].id)  # the note picked is far above what is looked at
+    bar.setValue(300)
+    window.notes_area.widget().findChild(QCheckBox, f"review_tick:{notes[20].id}").click()
+    opened.settle()
+    (now,) = window.notes_area.widget().findChildren(FoldSection)
+    assert now is not fold and now.is_open() and now.summary_text() == "39 open"
+    qtbot.waitUntil(lambda: bar.maximum() > 400)
+    assert bar.value() == 300
+    # Closed by hand it stays closed, though the note picked is in it.
+    now.header.click()
+    jane.refresh()
+    window._written(latest.id)
+    opened.settle()
+    (now,) = window.notes_area.widget().findChildren(FoldSection)
+    assert not now.is_open()
+
+
+def test_ticking_the_last_note_leaves_the_pane_at_its_end(opened, jane, sent, qtbot):
+    """Notes of several lines: how high the pane is depends on its width."""
+    said = "The arc of the arm drops before the hand gets there, push it out. " * 4
+    notes = [jane.add_review_note(sent["anim_review"], f"{n} {said}") for n in range(15)]
+    window = _open(opened, [sent["anim"]])
+    bar = window.notes_area.verticalScrollBar()
+    qtbot.waitUntil(lambda: bar.maximum() > 400)
+    before = bar.maximum()
+    bar.setValue(before)
+    window.notes_area.widget().findChild(QCheckBox, f"review_tick:{notes[-1].id}").click()
+    opened.settle()
+    qtbot.waitUntil(lambda: bar.maximum() == before)
+    assert bar.value() == before
+
+
+def test_an_older_answer_does_not_land_over_a_newer_one(opened, jane, sent, qtbot, monkeypatch):
+    notes = [jane.add_review_note(sent["anim_review"], text) for text in ("Hips", "Feet")]
+    window = _open(opened, [sent["anim"]])
+    gate, reads, read = Held(), [], review_window_module._read
+
+    def reading(*args):
+        first = not reads
+        reads.append(1)
+        found = read(*args)
+        if first:
+            gate.wait()
+        return found
+
+    monkeypatch.setattr(review_window_module, "_read", reading)
+
+    def ticks():
+        found = window.notes_area.widget().findChildren(QCheckBox)
+        return [t.isChecked() for t in found if t.objectName().startswith("review_tick:")]
+
+    def click(note):
+        window.notes_area.widget().findChild(QCheckBox, f"review_tick:{note.id}").click()
+
+    click(notes[0])
+    qtbot.waitUntil(gate.started.is_set)  # read with one tick, and held there
+    click(notes[1])
+    qtbot.waitUntil(lambda: len(reads) == 2 and not window._reading, timeout=10000)
+    assert ticks() == [True, True]
+    gate.release()
+    opened.settle()
+    assert ticks() == [True, True] and not window.busy.is_busy()
+
+
+def test_a_write_before_the_first_read_lands_still_opens_the_picture(
+    opened, sent, qtbot, monkeypatch
+):
+    gate, reads, read = Held(), [], review_window_module._read
+
+    def reading(*args):
+        reads.append(1)
+        if len(reads) == 1:
+            gate.wait()
+        return read(*args)
+
+    monkeypatch.setattr(review_window_module, "_read", reading)
+    opened.open_review([sent["anim"]], None, None)
+    window = opened.review_window
+    qtbot.waitUntil(gate.started.is_set)
+    window._written(sent["anim"])
+    qtbot.waitUntil(lambda: window.shown_frame() == 0, timeout=10000)
+    gate.release()
+    opened.settle()
+    assert window.shown_frame() == 0 and window.canvas.has_image()

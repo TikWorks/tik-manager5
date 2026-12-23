@@ -203,3 +203,55 @@ def test_tools_are_the_engines_and_the_eraser(canvas):
         canvas.set_tool("spray")
     with pytest.raises(ValueError):
         canvas.set_colour("red")
+
+
+def test_the_canvas_says_when_a_stroke_starts_and_ends(canvas):
+    said = []
+    canvas.pressed.connect(lambda: said.append(("pressed", canvas.is_drawing())))
+    canvas.settled.connect(lambda: said.append(("settled", canvas.is_drawing())))
+    box = canvas.picture_rect().toRect()
+    QTest.mousePress(canvas, LEFT, pos=box.center())
+    assert said == [("pressed", False)] and canvas.is_drawing()
+    QTest.mouseRelease(canvas, LEFT, pos=box.center() + QPoint(40, 0))
+    assert said[1:] == [("settled", False)] and len(canvas.strokes()) == 1
+    # A text field is open until its text is kept or dropped.
+    canvas.set_tool("text")
+    QTest.mouseClick(canvas, LEFT, pos=box.center())
+    assert canvas.is_drawing()
+    field = canvas.findChild(QLineEdit, "draw_text")
+    QTest.keyClicks(field, "arc")
+    QTest.keyClick(field, Qt.Key.Key_Return)
+    assert not canvas.is_drawing() and said[-1] == ("settled", False)
+    assert canvas.strokes()[-1]["text"] == "arc"
+
+
+def test_read_only_strokes_leave_a_stroke_being_drawn_alone(canvas):
+    box = canvas.picture_rect().toRect()
+    QTest.mousePress(canvas, LEFT, pos=box.center())
+    canvas.set_strokes([], editable=False)
+    QTest.mouseRelease(canvas, LEFT, pos=box.center() + QPoint(40, 0))
+    assert len(canvas.strokes()) == 1
+
+
+def test_finish_keeps_what_is_being_drawn(canvas):
+    box = canvas.picture_rect().toRect()
+    QTest.mousePress(canvas, LEFT, pos=box.center())
+    QTest.mouseMove(canvas, box.center() + QPoint(40, 0))
+    canvas.finish()
+    assert len(canvas.strokes()) == 1 and not canvas.is_drawing()
+    QTest.mouseRelease(canvas, LEFT, pos=box.center() + QPoint(60, 0))
+    assert len(canvas.strokes()) == 1
+
+
+def test_removed_strokes_do_not_come_back_with_undo(canvas):
+    box = canvas.picture_rect().toRect()
+    for down in (0, 40):
+        QTest.mousePress(canvas, LEFT, pos=box.center() + QPoint(0, down))
+        QTest.mouseRelease(canvas, LEFT, pos=box.center() + QPoint(40, down))
+    first, second = canvas.strokes()
+    canvas.remove_strokes({first["id"]})
+    assert canvas.strokes() == [second]
+    canvas.undo()
+    assert canvas.strokes() == []
+    canvas.undo()
+    assert canvas.strokes() == []

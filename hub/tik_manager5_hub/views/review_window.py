@@ -11,12 +11,16 @@ The frame on screen is the frame a note records. A movie's frames are pictures f
 out by number into this machine's cache (``review_frames.FrameStore``), a window of them at
 a time on a worker thread: a frame not pulled yet shows the nearest one that is, with the
 thin busy line, and the frame label names the frame shown, never the one asked for. Image
-sequences and stills Qt can read are loaded as they are. Without the file, or without
-ffmpeg, the window says so and everything else works.
+sequences and stills Qt can read are loaded as they are, on a worker thread too: a sequence
+keeps the few frames around the playhead in memory. Without the file, or without ffmpeg,
+the window says so and everything else works.
 
-Nothing here reads a file or asks the engine on the UI thread (a cached frame and a frame
-of a sequence apart, which are single pictures). ``actions.open_review`` imports this, and
-only when a review is opened.
+What is drawn or typed is never moved to another frame: a press on the picture and the
+first key in the note box stop playing, and the picture is not changed under a stroke.
+
+Nothing here reads a file or asks the engine on the UI thread, a movie's frame out of the
+cache apart, which is a single picture. ``actions.open_review`` imports this, and only when
+a review is opened.
 """
 
 from __future__ import annotations
@@ -25,10 +29,11 @@ import contextlib
 import os
 import tempfile
 from bisect import bisect_left
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QRect, QSignalBlocker, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QImageReader, QPainter
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -79,6 +84,7 @@ __all__ = ["ReviewWindow"]
 MISSING = "The preview file is missing."
 NO_FFMPEG = "ffmpeg was not found"
 NO_PICTURE = "Nothing was sent to look at."
+UNREADABLE = "This frame cannot be read."
 NOTHING_LEFT = "Nothing left to review."
 NOT_IN_REVIEW = "This version is not in review."
 OWN_VERSION = "You cannot approve your own version."
@@ -88,27 +94,26 @@ ROW_ROLE = Qt.ItemDataRole.UserRole + 1
 #: The words on the drawing tools, in ``DrawCanvas.TOOLS``' order.
 _TOOL_WORDS = ("Pen", "Arrow", "Box", "Circle", "Text", "Eraser")
 _THUMB = QSize(56, 32)
+#: The frames of an image sequence loaded before they are asked for, after the playhead and
+#: before it, how many are kept in memory, and how many are read at a time.
+AHEAD, BEHIND = 4, 1
+KEEP = 1 + AHEAD + BEHIND
+READS = 2
 
 
 # -- read on a worker thread -------------------------------------------------------------
 def _read(api: Any, version_id: str, read_ffmpeg: bool) -> dict[str, Any]:
     """What the window shows of a version: ``reviews.get``'s answer, what its queue row
-    says, and what this person may do."""
+    says, and why this person may not review it, if they may not."""
     result = api.call("reviews.get", version_id=version_id)
     version = api.call("records.get", record_id=version_id)
-    work = task = None
-    parent = version.get("parent_id")
-    while parent and task is None:  # a publish version's work is two up
-        above = api.call("records.get", record_id=parent)
-        if above["kind"] == "work":
-            work = above
-        elif above["kind"] == "task":
-            task = above
-        parent = above.get("parent_id")
-    checks = [{"action": "annotate.review", "target_id": version_id}]
-    if task is not None:
-        checks.append({"action": "annotate.task_status", "target_id": task["id"]})
-    answers = api.call("access.can", checks=checks)["results"]
+    work_id = version["parent_id"]
+    if version["kind"] == "publish_version":  # its parent is the publish, under the work
+        work_id = api.call("records.get", record_id=work_id)["parent_id"]
+    refusal = ""
+    if not result["may_review"]:
+        checks = [{"action": "annotate.review", "target_id": version_id}]
+        refusal = str(api.call("access.can", checks=checks)["results"][0].get("reason") or "")
     pictures = api.call("records.thumbnails", record_id=version_id)["thumbnails"]
     reviews = result["reviews"]
     notes = [note for review in reviews for note in review["notes"]]
@@ -117,7 +122,7 @@ def _read(api: Any, version_id: str, read_ffmpeg: bool) -> dict[str, Any]:
         "row": {
             "version_id": version_id,
             "kind": version["kind"],
-            "work": api.call("records.label", record_id=work["id"])["label"] if work else "",
+            "work": api.call("records.label", record_id=work_id)["label"],
             "number": int(version["body"]["number"]),
             "sender": reviews[0]["by_name"] if reviews else "",
             "note": reviews[0]["note"] if reviews else "",
@@ -129,9 +134,7 @@ def _read(api: Any, version_id: str, read_ffmpeg: bool) -> dict[str, Any]:
                 "open_notes": sum(not note["resolved"] for note in notes),
             },
         },
-        "task_id": task["id"] if task is not None else None,
-        "may_mark_done": len(answers) > 1 and bool(answers[1]["allowed"]),
-        "refusal": "" if answers[0]["allowed"] else str(answers[0].get("reason") or ""),
+        "refusal": refusal,
     }
     if read_ffmpeg:
         found["ffmpeg"] = _configured_ffmpeg(api)
@@ -205,6 +208,7 @@ def _prepare(entry: dict[str, Any], thumbnail: str | None, ffmpeg: str | None) -
         if files:
             return {"kind": "frames", "files": files, "no_ffmpeg": False}
     found["image"] = _load(path) or _load(thumbnail)
+    found["unreadable"] = found["image"] is None
     return found
 
 
@@ -488,12 +492,11 @@ class ReviewWindow(QWidget):
         self.version_ids: list[str] = []
         self.version_id: str | None = None
         self._rows: dict[str, dict[str, Any]] = {}
-        #: Raised whenever another version is shown: an answer for an earlier one is dropped.
+        #: Raised with every read of a version: only the latest one's answer is shown.
         self._token = 0
         #: What was read of the version shown; None until it is.
         self._result: dict[str, Any] | None = None
         self._review: dict[str, Any] | None = None
-        self._may_mark_done = False
         self._refusal = ""
         self._thumbnail: str | None = None
         self._ffmpeg: str | None = None
@@ -514,12 +517,19 @@ class ReviewWindow(QWidget):
         self._kind = "none"
         self._store: FrameStore | None = None
         self._files: list[str] | None = None
-        #: The frames of the movie that are in the cache, sorted.
+        #: The frames that can be shown at once, sorted: the movie's in the cache, or the
+        #: sequence's in ``_images``.
         self._cached: list[int] = []
+        #: The frames of the sequence in memory, those being read, and those that cannot be.
+        self._images: dict[int, QImage] = {}
+        self._loading: set[int] = set()
+        self._unreadable: set[int] = set()
         #: The frame asked for (the playhead) and the frame whose picture is shown, both
         #: from 0; None while no frame is shown, and for a still.
         self._frame = 0
         self._shown: int | None = None
+        #: Another picture waits for the stroke being drawn to end.
+        self._held = False
         self._pulling = False
         self._preparing = False
         self._reading = False
@@ -529,8 +539,12 @@ class ReviewWindow(QWidget):
         #: the canvas belongs.
         self._drafts: dict[tuple, list[dict[str, Any]]] = {}
         self._drawn_on: tuple | None = None
+        #: ``(decision line, note)`` typed and not saved yet, by version.
+        self._typed: dict[str, tuple[str, str]] = {}
         self._saving = False
         self._deciding = False
+        #: The window was closed: what comes back later is said in the main window.
+        self._gone = False
         #: A movie's frames were pulled into the cache: it is trimmed when the window closes.
         self._used_cache = False
         self._play = QTimer(self)
@@ -645,6 +659,8 @@ class ReviewWindow(QWidget):
         self.canvas = DrawCanvas()
         self.canvas.setObjectName("review_canvas")
         self.canvas.setFocusPolicy(Qt.FocusPolicy.ClickFocus)  # its keys are the window's
+        self.canvas.pressed.connect(self._stay_here)
+        self.canvas.settled.connect(self._show_held)
         layout.addWidget(self.canvas, 1)
         self.busy = _BusyLine()
         layout.addWidget(self.busy)
@@ -746,6 +762,7 @@ class ReviewWindow(QWidget):
         self.note_box.setFixedHeight(72)
         self.note_box.setTabChangesFocus(True)
         self.note_box.save.connect(self.save_note)
+        self.note_box.textChanged.connect(self._stay_here)
         layout.addWidget(self.note_box)
 
         self.line = QLineEdit()
@@ -786,9 +803,18 @@ class ReviewWindow(QWidget):
         message = exc.message if isinstance(exc, HubError) else str(exc)
         self.set_status(f"{doing}: {message}" if doing else message, error=True)
 
+    def _write_failed(self, exc: BaseException, doing: str, version_id: str, name: str) -> None:
+        """Say that something could not be written: in the main window once this one is
+        closed, and with the version's name where another one is shown."""
+        if self._gone:
+            self.main.fail(exc, f"{doing} on {name}")
+        elif version_id != self.version_id:
+            self.fail(exc, f"{doing} on {name}")
+        else:
+            self.fail(exc, doing)
+
     def _update_busy(self) -> None:
-        waits = self._kind == "frames" and self._store is not None
-        waits = waits and (self._shown != self._frame or self._play_waits)
+        waits = self._kind == "frames" and (self._shown != self._frame or self._play_waits)
         self.busy.set_busy(self._reading or self._preparing or waits)
 
     # -- the queue -----------------------------------------------------------------------
@@ -859,8 +885,12 @@ class ReviewWindow(QWidget):
             self.version_ids.append(version_id)
             self._rows[version_id] = {"version_id": version_id}
             self._add_row(version_id)
-        self._token += 1
+        if self.version_id is not None:
+            self._typed[self.version_id] = (self.line.text(), self.note_box.toPlainText())
         self.version_id = version_id
+        line, note = self._typed.pop(version_id, ("", ""))
+        self.line.setText(line)
+        self._set_note_text(note)
         self._result = self._review = None
         self._note_id = None
         self._close_media()
@@ -876,9 +906,15 @@ class ReviewWindow(QWidget):
         self._gate()
         self._load()
 
-    def _load(self, keep: bool = False) -> None:
-        """Read the version shown off the UI thread; ``keep``: it is shown already, and the
-        picture stays where it is."""
+    def _set_note_text(self, text: str) -> None:
+        if text != self.note_box.toPlainText():
+            with QSignalBlocker(self.note_box):  # nobody typed it
+                self.note_box.setPlainText(text)
+
+    def _load(self) -> None:
+        """Read the version shown off the UI thread. Read already, its picture stays where
+        it is. An answer that a later read overtook is dropped."""
+        self._token += 1
         api, version_id, token = self.main.api, self.version_id, self._token
         read_ffmpeg = not self._ffmpeg_read
         self._reading = True
@@ -888,7 +924,7 @@ class ReviewWindow(QWidget):
             if token != self._token:
                 return
             self._reading = False
-            self._loaded(found, keep)
+            self._loaded(found)
             self._update_busy()
 
         def failed(exc):
@@ -900,21 +936,19 @@ class ReviewWindow(QWidget):
 
         self.main.background.run(lambda: _read(api, version_id, read_ffmpeg), show, failed)
 
-    def _loaded(self, found: dict[str, Any], keep: bool) -> None:
+    def _loaded(self, found: dict[str, Any]) -> None:
+        keep = self._result is not None
         self._result = found["result"]
         reviews = self._result["reviews"]
         self._review = reviews[0] if reviews else None
         if "ffmpeg" in found:
             self._ffmpeg, self._ffmpeg_read = found["ffmpeg"], True
-        task = next((n for n in self.main.nodes if n["id"] == found["task_id"]), None)
-        # A task a production tracker owns keeps its status (the engine leaves it alone).
-        self._may_mark_done = found["may_mark_done"] and not (task or {}).get("locked_by")
         self._refusal = found["refusal"]
         self._thumbnail = found["row"]["thumbnail"]
         self._rows[self.version_id].update(found["row"])
         self._draw_row(self.version_id)
         self.title_label.setText(queue_text(self._rows[self.version_id]))
-        self._fill_notes()
+        self._fill_notes(keep)
         self._gate()
         wanted, self._wanted_note = self._wanted_note, None
         if keep:
@@ -956,7 +990,7 @@ class ReviewWindow(QWidget):
             button.setEnabled(decides)
             button.setToolTip(why)
         self.line.setEnabled(decides)
-        self.task_done.setVisible(decides and self._may_mark_done)
+        self.task_done.setVisible(decides and result["may_mark_done"])
         self._name_note_box()
 
     def _name_note_box(self) -> None:
@@ -966,10 +1000,14 @@ class ReviewWindow(QWidget):
 
     # -- the notes -----------------------------------------------------------------------
 
-    def _fill_notes(self) -> None:
+    def _fill_notes(self, keep: bool = False) -> None:
         """This review's notes, then the open notes of the work's other reviews under a
-        fold per version, the newest first."""
+        fold per version, the newest first. ``keep``: they are shown already, and the folds
+        that are open and the place scrolled to stay."""
         result, review = self._result, self._review
+        shown = set(self._notes) if keep else set()
+        opened = {key for key, fold in self._folds.items() if keep and fold.is_open()}
+        offset = self.notes_area.verticalScrollBar().value() if keep else 0
         self._notes, self._note_order, self._note_rows = {}, [], {}
         self._folds, self._pictures = {}, {}
         content = QWidget()
@@ -994,7 +1032,7 @@ class ReviewWindow(QWidget):
             notes = earlier[(number, publish)]
             said = f"From {'publish ' if publish else ''}v{number:03d}"
             key = f"review_from:{'p' if publish else 'w'}{number}"
-            fold = FoldSection(key, said, [(f"{len(notes)} open", "muted")], opened=False)
+            fold = FoldSection(key, said, [(f"{len(notes)} open", "muted")], key in opened)
             fold.header.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             fold.body.setContentsMargins(8, 2, 0, 6)
             for note in notes:
@@ -1006,9 +1044,12 @@ class ReviewWindow(QWidget):
         self.notes_area.setWidget(content)
         if old is not None:
             old.deleteLater()
+        content.ensurePolished()
+        layout.activate()  # so that there is something to scroll already
+        self.notes_area.verticalScrollBar().setValue(offset)
         if self._note_id not in self._notes:
             self._note_id = None
-        self._pick_note(self._note_id)
+        self._pick_note(self._note_id, reveal=self._note_id not in shown)
         self._frames_changed()
 
     def _note_row(self, note: dict[str, Any], fold: str = "") -> QWidget:
@@ -1071,12 +1112,13 @@ class ReviewWindow(QWidget):
         menu.addAction("Delete note", lambda: self.delete_note(note_id))
         return menu
 
-    def _pick_note(self, note_id: str | None) -> None:
+    def _pick_note(self, note_id: str | None, reveal: bool = True) -> None:
+        """Mark a note as the one picked; ``reveal``: open its fold and scroll to it."""
         self._note_id = note_id
         for found, row in self._note_rows.items():
             row.set_picked(found == note_id)
         note = self._notes.get(note_id or "")
-        if note is None:
+        if note is None or not reveal:
             return
         if note["fold"]:
             self._folds[note["fold"]].set_open(True)
@@ -1105,6 +1147,7 @@ class ReviewWindow(QWidget):
             self._wanted_note = note_id if self._result is None or self._reading else None
             return
         self._stop()
+        self.canvas.keep_text()
         self._pick_note(note_id)
         index, frame = self._place(note)
         if index is not None and index != self._media:
@@ -1150,9 +1193,26 @@ class ReviewWindow(QWidget):
             self._pick_note(None)
             self._open_media(index)
 
-    def _swap(self, shown: int | None, image: QImage | None) -> None:
-        """Show ``image`` as frame ``shown``. The drawing made on what was shown is kept for
-        when it is shown again, and the one made on this is put back."""
+    def _stay_here(self) -> None:
+        """Something is drawn or typed about the frame shown: playing stops on it."""
+        if self._play.isActive():
+            self._stop()
+            self._update_busy()
+
+    def _show_held(self) -> None:
+        """The stroke has ended: show the picture that waited for it."""
+        if self._held:
+            self._held = False
+            self._show_frame()
+
+    def _swap(self, shown: int | None, image: QImage | None, said: str = "") -> None:
+        """Show ``image`` as frame ``shown``, or say ``said`` in its place. The drawing made
+        on what was shown is kept for when it is shown again, and the one made on this is
+        put back. While something is being drawn, the picture under it stays."""
+        if self.canvas.is_drawing():
+            self._held = True
+            self._frames_changed()
+            return
         drawn = self.canvas.strokes()
         if self._drawn_on is not None:
             if drawn:
@@ -1161,19 +1221,23 @@ class ReviewWindow(QWidget):
                 self._drafts.pop(self._drawn_on, None)
         self._shown = shown
         self._drawn_on = (self.version_id, self._media, shown) if image is not None else None
+        self.canvas.set_message(said if image is None else "")
         self.canvas.set_image(image)
         self.canvas.set_strokes(self._drafts.get(self._drawn_on, []), editable=True)
         self._show_note_drawing()
         self._frames_changed()
 
     def _close_media(self) -> None:
-        """Show nothing, and drop what is on its way for what was shown."""
+        """Show nothing, and drop what is on its way for what was shown. A stroke that is
+        being drawn ends, and is kept with its frame."""
         self._stop()
+        self._held = False
+        self.canvas.finish()
         self._media_token += 1
         self._kind, self._store, self._files, self._cached = "none", None, None, []
+        self._images, self._loading, self._unreadable = {}, set(), set()
         self._frame, self._pulling, self._preparing, self._play_waits = 0, False, False, False
         self._swap(None, None)
-        self.canvas.set_message("")
         self.ffmpeg_row.hide()
 
     def _open_media(self, index: int, frame: int = 0) -> None:
@@ -1216,9 +1280,7 @@ class ReviewWindow(QWidget):
         self._kind = found["kind"]
         self.ffmpeg_row.setVisible(found["no_ffmpeg"])
         if self._kind == "still":
-            if found["image"] is None:
-                self.canvas.set_message(NO_PICTURE)
-            self._swap(None, found["image"])
+            self._swap(None, found["image"], UNREADABLE if found.get("unreadable") else NO_PICTURE)
             return
         self._store, self._files = found.get("store"), found.get("files")
         self._cached = list(found.get("cached") or ())
@@ -1271,16 +1333,14 @@ class ReviewWindow(QWidget):
         self._name_note_box()
 
     def _has(self, frame: int) -> bool:
-        if self._files is not None:
-            return True
+        """Whether ``frame`` can be shown at once."""
         at = bisect_left(self._cached, frame)
         return at < len(self._cached) and self._cached[at] == frame
 
     def _picture(self, frame: int) -> QImage | None:
-        """The picture of ``frame``, None when it is not pulled yet or cannot be read."""
+        """The picture of ``frame``, None when it is not pulled or read yet."""
         if self._files is not None:
-            image = QImage(self._files[frame])
-            return None if image.isNull() else image
+            return self._images.get(frame)
         if self._store is None or not self._has(frame):
             return None
         path = self._store.path(frame)
@@ -1291,7 +1351,7 @@ class ReviewWindow(QWidget):
         return image
 
     def _nearest(self, frame: int) -> tuple[int, QImage] | None:
-        """The cached frame nearest ``frame`` that can still be read, with its picture."""
+        """The frame nearest ``frame`` that can be shown at once, with its picture."""
         while self._cached:
             at = bisect_left(self._cached, frame)
             near = self._cached[max(0, at - 1) : at + 1]
@@ -1313,23 +1373,22 @@ class ReviewWindow(QWidget):
         """The reviewer goes to ``frame``: no note is picked any more."""
         if self._kind != "frames":
             return
+        self.canvas.keep_text()
         self._pick_note(None)
         self._go(frame)
 
     def _show_frame(self) -> None:
         frame = self._frame
-        image = self._picture(frame)
-        shown = frame
-        if image is None:
-            near = self._nearest(frame) if self._store is not None else None
-            shown, image = near if near is not None else (None, None)
-            if self._store is not None:
-                self._want(frame)
-        if image is not None and shown != self._shown:
-            self._swap(shown, image)
+        shown, image = frame, self._picture(frame)
+        there = image is not None or frame in self._unreadable
+        if not there:
+            shown, image = self._nearest(frame) or (None, None)
+            self._want(frame)
+        if shown is not None and shown != self._shown:
+            self._swap(shown, image, UNREADABLE)
         else:
             self._frames_changed()
-        if image is not None and shown == frame:
+        if there:
             self._play_waits = False
             self._look_ahead()
         self._update_busy()
@@ -1337,6 +1396,9 @@ class ReviewWindow(QWidget):
     def _look_ahead(self) -> None:
         """Pull the frames after the one shown before they are asked for: the next few for
         a step, most of a window while playing, which uses them up as fast as they come."""
+        if self._files is not None:
+            self._read_files()
+            return
         if self._store is None or self._pulling:
             return
         reach = (3 if self._play.isActive() else 1) * WINDOW // 4
@@ -1348,6 +1410,9 @@ class ReviewWindow(QWidget):
 
     def _want(self, frame: int) -> None:
         """Pull the window of frames around ``frame``; one pull at a time."""
+        if self._files is not None:
+            self._read_files()
+            return
         if self._pulling or self._store is None:
             return
         store, token = self._store, self._media_token
@@ -1387,6 +1452,52 @@ class ReviewWindow(QWidget):
             self.set_status(f"Frame {self._label(self._frame)} could not be read.", error=True)
         self._update_busy()
 
+    def _files_wanted(self) -> list[int]:
+        """The frames of the sequence to have in memory, the most needed first. Playing
+        goes past the ones that cannot be read, so it looks for others after them."""
+        end = self._frame_count()
+        reach = end if self._play.isActive() else min(end, self._frame + 1 + AHEAD)
+        ahead = (f for f in range(self._frame + 1, reach) if f not in self._unreadable)
+        behind = range(self._frame - 1, max(-1, self._frame - 1 - BEHIND), -1)
+        return [self._frame, *islice(ahead, AHEAD), *behind]
+
+    def _read_files(self) -> None:
+        """Read the wanted frames of the sequence that are not in memory, a few at a time."""
+        token = self._media_token
+
+        def read(frame: int, path: str) -> None:
+            def done(image):
+                if token != self._media_token:
+                    return
+                self._loading.discard(frame)
+                self._file_read(frame, image)
+
+            self._loading.add(frame)
+            self.main.background.run(lambda: _load(path), done, lambda _exc: done(None))
+
+        for frame in self._files_wanted():
+            if len(self._loading) >= READS:
+                return
+            if not (frame in self._loading or frame in self._unreadable or self._has(frame)):
+                read(frame, self._files[frame])
+
+    def _file_read(self, frame: int, image: QImage | None) -> None:
+        """A frame of the sequence was read (None: it cannot be): keep it, and drop those
+        that are neither wanted nor near when there are more than ``KEEP``."""
+        if image is None:
+            self._unreadable.add(frame)
+        else:
+            self._images[frame] = image
+            wanted = set(self._files_wanted())
+            order = sorted(self._images, key=lambda f: (f not in wanted, abs(f - self._frame)))
+            self._images = {f: self._images[f] for f in order[:KEEP]}
+            self._cached = sorted(self._images)
+        if frame == self._frame:
+            self._show_frame()
+        else:
+            self._read_files()
+        self._update_busy()
+
     # -- playing -------------------------------------------------------------------------
 
     def is_playing(self) -> bool:
@@ -1396,6 +1507,7 @@ class ReviewWindow(QWidget):
         if self._play.isActive():
             self._stop()
         elif self._kind == "frames" and self._frame_count() > 1:
+            self.canvas.keep_text()
             if self._frame >= self._frame_count() - 1:
                 self._move(0)  # from the end it plays from the start
             self._pick_note(None)
@@ -1409,8 +1521,10 @@ class ReviewWindow(QWidget):
         self.play_button.setText("Play")
 
     def _play_tick(self) -> None:
-        """Flip to the next frame if it is cached; else wait for it."""
+        """Flip to the next frame that can be read if it is there; else wait for it."""
         following = self._frame + 1
+        while following in self._unreadable:
+            following += 1
         if following >= self._frame_count():
             self._stop()
         elif self._shown != self._frame:
@@ -1424,12 +1538,20 @@ class ReviewWindow(QWidget):
 
     # -- writing -------------------------------------------------------------------------
 
-    def _written(self, version_id: str, decided: bool = False) -> None:
+    def _written(self, version_id: str) -> None:
         """Something was written to a version's review: the rest of the hub follows, and
-        what is shown is read again."""
-        self.main.review_written(version_id, decided=decided)
-        if version_id == self.version_id:
-            self._load(keep=True)
+        what is shown is read again. The hub comes first: this window may be closed."""
+        self.main.review_written(version_id)
+        if not self._gone and version_id == self.version_id:
+            self._load()
+
+    def _forget_strokes(self, drawn_on: tuple | None, ids: set[str]) -> None:
+        """Strokes were saved in a note: only what was drawn since stays on their frame."""
+        kept = [s for s in self._drafts.pop(drawn_on, []) if s["id"] not in ids]
+        if kept:
+            self._drafts[drawn_on] = kept
+        if drawn_on == self._drawn_on:
+            self.canvas.remove_strokes(ids)
 
     def save_note(self) -> None:
         """Save what is typed and drawn as a note on the frame shown. What was typed stays
@@ -1448,6 +1570,7 @@ class ReviewWindow(QWidget):
             params["strokes"] = strokes
         image = self.canvas.burned() if strokes else None
         api, version_id, drawn_on = self.main.api, self.version_id, self._drawn_on
+        name = queue_text(self._rows[version_id])
         self._saving = True
 
         def write():
@@ -1467,28 +1590,36 @@ class ReviewWindow(QWidget):
 
         def done(note):
             self._saving = False
+            self.main.review_written(version_id)  # first: this window may be closed
+            if self._gone:
+                return
+            self._forget_strokes(drawn_on, {stroke["id"] for stroke in strokes})
+            if version_id != self.version_id:
+                line, typed = self._typed.get(version_id, ("", ""))
+                if typed.strip() == text:
+                    self._typed[version_id] = (line, "")
+                return
             if self.note_box.toPlainText().strip() == text:
-                self.note_box.clear()
-            self._drafts.pop(drawn_on, None)
+                self._set_note_text("")
             if drawn_on == self._drawn_on:
-                self.canvas.set_strokes([], editable=True)
                 self._note_id = note["id"]  # its drawing stays on the picture
             self.set_status("")
-            self._written(version_id)
+            self._load()
 
         def failed(exc):
             self._saving = False
-            self.fail(exc, "Could not save the note")
+            self._write_failed(exc, "Could not save the note", version_id, name)
 
         self.main.background.run(write, done, failed)
 
     def _ticked(self, note_id: str, tick: QCheckBox) -> None:
         api, version_id, answered = self.main.api, self.version_id, tick.isChecked()
+        name = queue_text(self._rows[version_id])
 
         def failed(exc):
             with contextlib.suppress(RuntimeError):  # its row was drawn again meanwhile
                 tick.setChecked(not answered)
-            self.fail(exc, "Could not tick the note")
+            self._write_failed(exc, "Could not tick the note", version_id, name)
 
         self.main.background.run(
             lambda: api.call("reviews.resolve", note_ids=[note_id], reopen=not answered),
@@ -1498,10 +1629,11 @@ class ReviewWindow(QWidget):
 
     def delete_note(self, note_id: str) -> None:
         api, version_id = self.main.api, self.version_id
+        name = queue_text(self._rows[version_id])
         self.main.background.run(
             lambda: api.call("reviews.delete_note", note_id=note_id),
             lambda _result: self._written(version_id),
-            lambda exc: self.fail(exc, "Could not delete the note"),
+            lambda exc: self._write_failed(exc, "Could not delete the note", version_id, name),
         )
 
     def decide(self, state: str) -> None:
@@ -1510,6 +1642,7 @@ class ReviewWindow(QWidget):
         if self._deciding or self.version_id is None:
             return
         api, version_id = self.main.api, self.version_id
+        name = queue_text(self._rows[version_id])
         params = {
             "version_id": version_id,
             "state": state,
@@ -1524,26 +1657,40 @@ class ReviewWindow(QWidget):
 
         def done(result):
             self._deciding = False
-            self._rows[version_id].setdefault("summary", {})["state"] = result["state"]
-            self._draw_row(version_id)
+            said = NOT_PROMOTED if result.get("promotion") == "not_promoted" else ""
             self.main.review_written(version_id, decided=True)
+            if self._gone:
+                if said:
+                    self.main.set_status(f"{name}: {said}")
+                return
+            if version_id in self._rows:  # the queue may be another one by now
+                self._rows[version_id].setdefault("summary", {})["state"] = result["state"]
+                self._draw_row(version_id)
             if version_id != self.version_id:
+                self._typed[version_id] = ("", self._typed.get(version_id, ("", ""))[1])
                 self._gate()
+                if said:
+                    self.set_status(f"{name}: {said}")
                 return
             self.line.clear()
             self.task_done.setChecked(False)
-            said = NOT_PROMOTED if result.get("promotion") == "not_promoted" else ""
             following = self._next_waiting()
             if following is not None:
                 self.show_version(following)
             else:
-                self._load(keep=True)
+                self._load()
                 said = f"{said} {NOTHING_LEFT}".strip()
             self.set_status(said)
 
         def failed(exc):
             self._deciding = False
+            if self._gone:
+                self.main.fail(exc, f"{name} was not decided")
+                return
             self._gate()
+            if version_id != self.version_id:
+                self.fail(exc, f"{name} was not decided")
+                return
             message = exc.message if isinstance(exc, HubError) else str(exc)
             self.problem_label.setText(message)
             self.problem_label.show()
@@ -1602,6 +1749,7 @@ class ReviewWindow(QWidget):
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt's name
         self._stop()
+        self._gone = True
         self._token += 1
         self._media_token += 1
         if self._used_cache and not self.main.background.closed:

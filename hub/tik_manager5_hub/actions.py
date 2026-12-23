@@ -1923,7 +1923,10 @@ class ReviewActions:
 
     def review_written(self: MainWindow, version_id: str, decided: bool = False) -> None:
         """The review window wrote to a version's review (a note, a tick, a decision): the
-        versions list, the details' Review block and To review follow."""
+        versions list, the details' Review block and To review follow. The project may have
+        been closed since."""
+        if not self.api.is_open:
+            return
         if any(v["id"] == version_id for v in self.works_panel._all_versions):
             self.refresh_versions()
         if decided:

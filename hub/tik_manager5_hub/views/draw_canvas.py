@@ -18,6 +18,7 @@ from __future__ import annotations
 import copy
 import math
 import uuid
+from collections.abc import Collection
 from typing import Any
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSizeF, Qt, Signal
@@ -122,6 +123,10 @@ class DrawCanvas(QWidget):
     TOOLS = (*ENGINE_TOOLS, "eraser")
     #: The reviewer's own drawing changed.
     changed = Signal()
+    #: The picture was pressed: something is about to be drawn, typed or erased on it.
+    pressed = Signal()
+    #: The stroke, the erasing or the text that was going on ended (``is_drawing``).
+    settled = Signal()
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -179,7 +184,7 @@ class DrawCanvas(QWidget):
     def set_tool(self, name: str) -> None:
         if name not in self.TOOLS:
             raise ValueError(f"tool must be one of {', '.join(self.TOOLS)}, not {name!r}")
-        self._keep_text()
+        self.keep_text()
         self._tool = name
 
     def tool(self) -> str:
@@ -205,10 +210,10 @@ class DrawCanvas(QWidget):
 
     def set_strokes(self, strokes: list[dict[str, Any]], *, editable: bool) -> None:
         """Replace the reviewer's own drawing (``editable``), or the read-only strokes shown
-        under it."""
-        self._drop_field()
-        self._drawing = None
+        under it, which leaves what is being drawn alone."""
         if editable:
+            self._drop_field()
+            self._drawing = None
             self._strokes, self._history = copy.deepcopy(list(strokes)), []
         else:
             self._fixed = copy.deepcopy(list(strokes))
@@ -219,6 +224,15 @@ class DrawCanvas(QWidget):
         self._drop_field()
         if self._strokes:
             self._change([])
+
+    def remove_strokes(self, ids: Collection[str]) -> None:
+        """Take the strokes with these ids out of the reviewer's own drawing, for ``undo``
+        too: they are saved. The others, and what is being drawn, stay."""
+        states = [[s for s in state if s["id"] not in ids] for state in self._history]
+        self._strokes = [s for s in self._strokes if s["id"] not in ids]
+        after = [*states[1:], self._strokes]
+        self._history = [state for state, then in zip(states, after) if state != then]
+        self.update()
 
     def undo(self) -> None:
         """Take back the last stroke drawn, erased or cleared."""
@@ -246,6 +260,15 @@ class DrawCanvas(QWidget):
 
     # -- drawing -------------------------------------------------------------------------
 
+    def is_drawing(self) -> bool:
+        """Whether a stroke or an erasing is under the mouse button, or a text is typed."""
+        return self._drawing is not None or self._erasing or self._field is not None
+
+    def finish(self) -> None:
+        """End what is being drawn or typed here and now, and keep it."""
+        self.keep_text()
+        self._end_stroke()
+
     def _point(self, position: QPointF) -> list[float]:
         """``position`` in the widget as x, y from 0 to 1 across the picture."""
         rect = self.picture_rect()
@@ -259,6 +282,7 @@ class DrawCanvas(QWidget):
             return
         if not self.picture_rect().contains(position):
             return
+        self.pressed.emit()
         if self._tool == "eraser":
             self._erasing = True
             self._erase(position)
@@ -284,20 +308,26 @@ class DrawCanvas(QWidget):
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt's name
         if event.button() != Qt.MouseButton.LeftButton:
             return
+        if self._drawing is not None:
+            self._extend(event.position())
+        self._end_stroke()
+
+    def _end_stroke(self) -> None:
+        if self._drawing is None and not self._erasing:
+            return
         self._erasing = False
         stroke, self._drawing = self._drawing, None
-        if stroke is None:
-            return
-        self._extend(event.position(), stroke)
-        points = stroke["points"]
-        if stroke["tool"] in _SHAPES and points[0] == points[1]:
-            self.update()  # a click: no shape
-            return
-        self._change([*self._strokes, stroke])
+        if stroke is not None:
+            points = stroke["points"]
+            if stroke["tool"] in _SHAPES and points[0] == points[1]:
+                self.update()  # a click: no shape
+            else:
+                self._change([*self._strokes, stroke])
+        self.settled.emit()
 
-    def _extend(self, position: QPointF, stroke: dict[str, Any] | None = None) -> None:
+    def _extend(self, position: QPointF) -> None:
         """Take the stroke being drawn to ``position``."""
-        stroke = stroke or self._drawing
+        stroke = self._drawing
         points, point = stroke["points"], self._point(position)
         if stroke["tool"] in _SHAPES:
             points[1] = point
@@ -332,12 +362,12 @@ class DrawCanvas(QWidget):
 
     def _ask_text(self, position: QPointF) -> None:
         """A field at ``position``: Enter keeps what was typed as a stroke, Escape not."""
-        self._keep_text()
+        self.keep_text()
         field = QLineEdit(self)
         field.setObjectName("draw_text")
         field.setPlaceholderText("Text")
         field.installEventFilter(self)
-        field.editingFinished.connect(self._keep_text)
+        field.editingFinished.connect(self.keep_text)
         width = max(60, min(240, self.width() - round(position.x()) - 4))
         field.setGeometry(
             round(position.x()), round(position.y()), width, field.sizeHint().height()
@@ -346,7 +376,8 @@ class DrawCanvas(QWidget):
         field.show()
         field.setFocus()
 
-    def _keep_text(self) -> None:
+    def keep_text(self) -> None:
+        """Keep the text being typed, if any, as a stroke."""
         field, self._field = self._field, None
         if field is None:
             return
@@ -363,12 +394,14 @@ class DrawCanvas(QWidget):
                 "text": text,
             }
             self._change([*self._strokes, stroke])
+        self.settled.emit()
 
     def _drop_field(self) -> None:
         field, self._field = self._field, None
         if field is not None:
             field.hide()
             field.deleteLater()
+            self.settled.emit()
 
     def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt's name
         escape = event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape
