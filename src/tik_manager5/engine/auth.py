@@ -179,6 +179,16 @@ ACTIONS: dict[str, str] = {
     "annotate.thumbnail": "review",
     "preview_own": "write_work_versions",
     "annotate.preview": "review",
+    # Artist review (TM5-200): sending or withdrawing your own version, answering the notes
+    # on it and deleting a note you wrote; everything else about a review needs ``review``.
+    "review_own": "write_work_versions",
+    "create_review": "review",
+    "create_review_note": "review",
+    "review_note_own": "write_work_versions",
+    "annotate.review": "review",
+    "annotate.resolved": "review",
+    "resolved_own": "write_work_versions",
+    "review_note_delete_own": "write_work_versions",
     # Changing a tracker-driven project's structure by hand, and resolving sync findings.
     "override_lock": "manage_integrations",
     "resolve_finding": "manage_integrations",

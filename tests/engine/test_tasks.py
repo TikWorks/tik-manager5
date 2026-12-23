@@ -99,6 +99,21 @@ def test_the_people_on_a_task_move_it_along_but_only_the_lead_marks_it_done(make
         adam.set_task_status([task.id], "in_progress")  # no longer on it
 
 
+def test_retake_is_a_status_an_assignee_may_set_and_leave(make_engine, shot):
+    admin = make_engine()
+    project, task = shot["project"], shot["task"]
+    admin.create_principal(project.id, ADAM.id, "user", "adam@studio.test")
+    grant(admin, project.id, ADAM.id, project.id, ["write_work_versions"])
+    admin.assign([task.id], [ADAM.id])
+    adam = make_engine(ADAM, policy=GrantPolicy(admin.store))
+    adam.set_task_status([task.id], "retake")
+    assert task_status(adam.index, task.id) == "retake"
+    with pytest.raises(PermissionDenied, match="assign"):
+        adam.set_task_status([task.id], "done")
+    adam.set_task_status([task.id], "in_progress")
+    assert task_status(adam.index, task.id) == "in_progress"
+
+
 def test_a_status_batch_with_one_refused_task_changes_none_of_them(make_engine, shot):
     admin = make_engine()
     project, task = shot["project"], shot["task"]

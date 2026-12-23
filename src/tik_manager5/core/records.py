@@ -40,6 +40,8 @@ KINDS = frozenset(
         "grant",  # principal + subtree + capabilities
         "assignment",  # a principal assigned to a task; derives its grant (external seats)
         "submission",  # an external seat's publish, held in the studio's inbox until accepted
+        "review",  # one send of a version for review; body: note, media, reviewers, ...
+        "review_note",  # a reviewer's note under a review; body: text, frame, strokes, ...
         "studio",  # root of a studio folder's store: studio settings are annotations on it
         "studio_identity",  # a studio's uid, for studios made before it had one
         "studio_project",  # a studio's acceptance of a bound project (the studio lock)

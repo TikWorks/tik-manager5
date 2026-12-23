@@ -78,7 +78,7 @@ Params:
 
 - `handle` (string, required): A handle returned by project.open.
 - `target_id` (id, required)
-- `field` (string, required): One of: `category_order`, `deleted`, `label`, `note`, `parent`, `relay`, `status`, `subproject_type`, `sync_request`, `tag`, `task_status`.
+- `field` (string, required): One of: `category_order`, `deleted`, `label`, `note`, `parent`, `relay`, `resolved`, `status`, `subproject_type`, `sync_request`, `tag`, `task_status`.
 - `value` (any, required, may be null): label: non-empty string; status/note: string or null; tag: string or string[]; deleted: boolean.
 
 Result: `Record (the annotation)`
@@ -1827,7 +1827,7 @@ Result: `{people: {id, name, initials, type, active, me}[]}`
 
 ### `tasks.set_status`
 
-Set tasks' status: a task_status annotation each (not_started, in_progress, review, done; null: not started). The lead (assign) sets any; the people assigned to a task move it between not started, in progress and review. Refused on a task a production tracker owns.
+Set tasks' status: a task_status annotation each (not_started, in_progress, review, retake, done; null: not started). The lead (assign) sets any; the people assigned to a task move it between not started, in progress, review and retake. Refused on a task a production tracker owns.
 
 Params:
 

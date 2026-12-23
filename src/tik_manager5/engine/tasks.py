@@ -6,8 +6,8 @@ annotation (``TASK_STATUSES``); a task with none reads as ``not_started``. Both 
 refused on a task a production tracker owns: the tracker's sync writes them there.
 
 Who may: assigning and ending assignments needs ``assign`` (the lead); the people assigned
-to a task move its status between not started, in progress and review, and only the lead
-marks it done or reopens it (``Projects._owner_action``).
+to a task move its status between not started, in progress, review and retake, and only the
+lead marks it done or reopens it (``Projects._owner_action``).
 """
 
 from __future__ import annotations

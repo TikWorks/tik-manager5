@@ -293,6 +293,7 @@ def test_resolve_without_a_project(studio_dir):
         "preview",
         "checks",
         "publish",
+        "review",
         "categories",
         "metadata",
         "access",

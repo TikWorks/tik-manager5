@@ -16,6 +16,7 @@ from tik_manager5.core.annotations import (
     INGEST_STATES,
     INPUT_STATES,
     RESERVED_ANNOTATION_FIELDS,
+    REVIEW_STATES,
     TASK_STATUSES,
     input_of,
     tracker_of,
@@ -559,6 +560,10 @@ class Projects:
             raise WrongKind(f"only a version has a thumbnail; {target_id} is a {target.kind}")
         if field == "preview" and target.kind not in VERSION_KINDS:
             raise WrongKind(f"only a version has previews; {target_id} is a {target.kind}")
+        if field == "review" and target.kind not in VERSION_KINDS:
+            raise WrongKind(f"only a version is reviewed; {target_id} is a {target.kind}")
+        if field == "resolved" and target.kind != "review_note":
+            raise WrongKind(f"only a review note is resolved; {target_id} is a {target.kind}")
         if field in ("storage", "sync_request") and target.kind not in VERSION_KINDS:
             raise WrongKind(f"only a version has a {field}; {target_id} is a {target.kind}")
         if field == "checks" and target.kind != "work_version":
@@ -746,15 +751,16 @@ class Projects:
     ) -> str | None:
         """TM4's owner rules for a plain annotation: deleting, restoring and renaming
         your own work, editing your own notes (``tik_manager5.engine.deletion``); moving
-        a task you are assigned to along, short of done (TM5-176)."""
-        if field not in ("deleted", "label", "note", "task_status"):
+        a task you are assigned to along, short of done (TM5-176); resolving the review
+        notes on your own version and deleting one you wrote (TM5-200)."""
+        if field not in ("deleted", "label", "note", "task_status", "resolved"):
             return None
         target = self.ctx.index.find(target_id)
         if target is None:
             return None
         if field == "task_status":
             # The lead (``assign``) marks a task done or reopens it; its people move it
-            # between not started, in progress and review.
+            # between not started, in progress, review and retake.
             current = self.ctx.index.value(target_id, "task_status")
             if target.kind != "task" or "done" in (value, current):
                 return None
@@ -764,13 +770,27 @@ class Projects:
                 return "create_grant"
             if target.kind == "assignment":
                 return "create_assignment"
+            if target.kind == "review_note" and principal.is_me(target.created_by):
+                return "review_note_delete_own"
             return delete_action(self.ctx.index, principal, target, restoring=value is not True)
         if field == "label":
             return rename_action(principal, target)
+        if field == "resolved":
+            return "resolved_own" if self._on_my_version(principal, target) else None
         author = target.body.get("author") or target.created_by
         if target.kind in VERSION_KINDS and principal.is_me(author):
             return "note_own"
         return None
+
+    def _on_my_version(self, principal: Principal, note: Record) -> bool:
+        """``note`` is a review note on a version ``principal`` made (TM5-200)."""
+        if note.kind != "review_note":
+            return False
+        review = self.ctx.index.find(note.parent_id or "")
+        version = self.ctx.index.find(review.parent_id or "") if review is not None else None
+        return version is not None and principal.is_me(
+            version.body.get("author") or version.created_by
+        )
 
     def rename(self, principal: Principal, target_id: str, label: str) -> Record:
         """Change the display label. Files on disk keep the name the record was created with."""
@@ -1086,6 +1106,28 @@ def _validate_value(field: str, value: Any) -> Any:
         if value is not None and value not in TASK_STATUSES:
             raise ValueError(f"task_status must be one of {list(TASK_STATUSES)} or null")
         return value
+    if field == "review":
+        if (
+            not isinstance(value, dict)
+            or value.get("state") not in REVIEW_STATES
+            or not is_id(value.get("review"))
+            or not isinstance(value.get("note", ""), str)
+        ):
+            raise ValueError(
+                f"review must be {{state, review, note}} with a state of {list(REVIEW_STATES)}"
+            )
+        return {"state": value["state"], "review": value["review"], "note": value.get("note", "")}
+    if field == "resolved":
+        # ``by`` is the version that answers the note, null when ticked by hand.
+        if value is False:
+            return False
+        if (
+            not isinstance(value, dict)
+            or "by" not in value
+            or not (value["by"] is None or is_id(value["by"]))
+        ):
+            raise ValueError("resolved must be {by: a version id or null}, or false to reopen")
+        return {"by": value["by"]}
     if field == "category_order":
         return value  # checked against the task's categories (Projects._check_category_order)
     if field == "ingest":

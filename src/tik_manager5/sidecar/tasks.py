@@ -63,8 +63,8 @@ def _tasks_unassign(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     "Set tasks' status: a task_status annotation each ("
     + ", ".join(TASK_STATUSES)
     + "; null: not started). The lead (assign) sets any; the people assigned to a task move "
-    "it between not started, in progress and review. Refused on a task a production tracker "
-    "owns.",
+    "it between not started, in progress, review and retake. Refused on a task a production "
+    "tracker owns.",
     (HANDLE, TASKS, Param("status", "string", nullable=True, description="The new status.")),
     result="{written: number}",
 )
