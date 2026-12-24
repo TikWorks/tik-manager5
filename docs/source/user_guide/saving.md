@@ -97,3 +97,15 @@ page. See [Preview settings](settings.md#preview).
 
 Tick **Send to Review** in the Create Preview dialog to send the version to your lead with the movie
 it makes. See [Review](review.md).
+
+## Save Works
+
+A tool that makes several files at once, such as TikWorks' Auto Face, asks where all of them go in one
+window, **Save Works**, before it makes anything.
+
+Each row is one file the tool will save: what it is, where it goes and what that saves (the first version of
+a new work, or the next version of a work that already has that name). Pick a category in the tree and every
+empty row takes it. To send one row somewhere else, select the row, then pick its category. **Name** is the
+name the works get.
+
+Tik Manager remembers the places for each tool and project, and offers them the next time.
