@@ -78,6 +78,9 @@ _ENGINES: Dict[str, object] = {}
 #: A Tik tool's document kinds and the tool their works are of (``TOOL_SPECS``): each
 #: version is the document's own file, written by the tool (``documents``).
 DOCUMENT_DCCS = {"shape_author": "shape_author", "face_scheme": "face_designer"}
+#: The element a document's own file is in its publish, where it is not the document's
+#: kind (Shape Author's store publishes the working file as ``shapes``).
+_DOCUMENT_ENTRY = {"shape_author": "shapes"}
 
 
 def _tool_extensions(kind: str) -> tuple:
@@ -1135,6 +1138,27 @@ def provider_class():
                     ticket, extract(ticket.directory), entry, notes=said
                 )
             return reference(published.parent_id, entry, v=_number(published), **_tag(ref))
+
+        def publish_document(self, ref, extras=None, notes: str = "") -> str:
+            """One publish of a document's work version (:meth:`new_document_work`), with
+            ``extras`` (``{element: file}``, each copied in: Shape Author's pack beside
+            its working file) as elements of the same publish; the reference of the
+            publish, following its LIVE. A reader names the element it wants as the
+            reference's role."""
+            engine = self._engine(ref)
+            work, version = self._work_version(engine, ref)
+            role = _DOCUMENT_ENTRY.get(ref.role, ref.role)
+            if extras:
+                where = engine.locate(version.id)
+                if where.path is None:
+                    raise LookupError(where.reason)
+                elements = [(role, str(where.path))]
+                elements += [(str(key), str(path)) for key, path in extras.items()]
+                self.publish_elements(ref, elements, role, notes)
+            else:
+                self.publish_data(ref, notes, again=True)
+            publish = engine.publish_of(work.id)
+            return reference(publish.id, ref.role, via="live", **self._project_tag(engine))
 
         def reserve_publish(self, ref) -> dict:
             """Take the next publish version number of the work version ``ref`` names

@@ -1816,3 +1816,39 @@ def test_ask_slots_shows_the_hub_s_window_in_this_process_only(monkeypatch):
         "places": {},
     }
     assert seen == [("/proj", "auto_face", slots, "anna")]
+
+
+def test_a_document_is_published_with_what_is_beside_it(trigger, project, tmp_path):
+    vcs = provider.register()()
+
+    def save(path):
+        Path(path).write_text("#usda 1.0 working")
+        return True
+
+    made = vcs.new_document_work("shape_author", "anna", save, place=_place(project))
+    pack = tmp_path / "anna_pack.usdc"
+    pack.write_text("the pack")
+    published = vcs.publish_document(fake_trigger.parse(made), {"pack": str(pack)}, "First shapes")
+    found = fake_trigger.parse(published)
+    assert found.via == "live" and "project=" in published
+    engine = project["engine"]
+    version = engine.resolve(found.item, None, via="live")
+    assert version.body["entry"] == "shapes"
+    assert sorted(e["role"] for e in version.body["elements"]) == ["pack", "shapes"]
+    as_pack = fake_trigger.ItemRef(found.scheme, found.item, dict(found.query, role="pack"))
+    assert Path(str(vcs.resolve(as_pack).path)).read_text() == "the pack"
+    assert pack.read_text() == "the pack"  # copied in, never moved
+
+
+def test_a_document_alone_is_published_as_it_is(trigger, project):
+    vcs = provider.register()()
+
+    def save(path):
+        Path(path).write_text("{}")
+        return True
+
+    made = vcs.new_document_work("face_scheme", "anna", save, place=_place(project))
+    published = vcs.publish_document(fake_trigger.parse(made), None, "First layout")
+    found = fake_trigger.parse(published)
+    assert found.via == "live" and found.role == "face_scheme"
+    assert Path(str(vcs.resolve(found).path)).read_text() == "{}"
