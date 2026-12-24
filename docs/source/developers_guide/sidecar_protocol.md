@@ -2558,7 +2558,8 @@ publish_version_id?, checks: Check[]}`; a refused action is `ok: false`, not an 
 Check = {                               // one validator's result (dcc.validate, fix, select)
   step: string,                         // its step in the selected workflow file, else the plugin
   plugin: string, label: string, version: string,
-  state: "ok" | "warning" | "failed" | "unavailable",
+  state: "ok" | "warning" | "failed" | "unavailable"
+         | "skipped",                   // the step's condition does not hold: it did not run
   message: string, items: string[],     // what it found (node names, say)
   ignorable: boolean, fixable: boolean, selectable: boolean
 }
@@ -2638,8 +2639,8 @@ selected.
 version.
 
 #### `dcc.publish`
-`{handle, notes?, ignore?: {[validator: string]: string} | null, skip?: string[] | null,
-settings?: {[plugin: string]: object} | null, tracker?: {[tracker: string]: string} |
+`{handle, notes?, ignore?: {[step_or_validator: string]: string} | null, skip?: string[] |
+null, settings?: {[step_or_plugin: string]: object} | null, tracker?: {[tracker: string]: string} |
 null}` → `DccResult`. `tracker` is the status each linked production tracker's task moves
 to with this publish (`""` leaves it; left out, the link's `publish_status`); a status the
 studio keeps for supervisors (`publish.tracker_statuses`) is dropped and `details` says so.
@@ -2669,7 +2670,8 @@ PublishPlan = {
   work_name, category, label, work_version: integer,
   expected_number: integer,              // about which publish version (never reserved)
   modified: boolean, scene_hash: string | null,
-  validations: Check[],                  // state "idle" (or "unavailable")
+  validations: Check[],                  // state "idle" (or "unavailable", or "skipped" when
+                                         // the step's condition does not hold)
   extracts: {step, plugin, label, optional, description, outputs: string[],
              settings: CatalogPlugin["settings"], values: object,
              sources: {[dotted_key: string]: {source: "studio" | "project" | "workflow"
@@ -2702,7 +2704,8 @@ are stale once the saved scene's hash changes). Runs the scene
 validators a publish would (the category's `validations` when it lists them, else
 every validator enabled by default here), or just `plugin`, without publishing. When a
 workflow file is selected these are its steps, each with its own settings, and `plugin` may
-be a step's id.
+be a step's id. A step whose condition does not hold is not run: its check is `skipped`, with
+the reason as its message, and does not make `ok` false.
 `ok` is false when a check failed. A validator the category lists that is not
 loaded in this DCC is `unavailable`.
 

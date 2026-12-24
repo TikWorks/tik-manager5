@@ -152,15 +152,16 @@ If somebody else saved the same one while you had it open, Tik Manager asks befo
 - **Cancel** changes nothing, so you can talk to them first.
 
 If somebody took the name of a new one in the meantime, you are asked for another name. Closing the window with unsaved
-changes asks you too.
+changes asks you too, also when you only moved steps.
 
 Saving needs the right to change the project's settings. Choosing who publishes with it needs the right to change
-metadata. **Advanced publish…** checks both before it opens, and says who can help when one is missing.
+metadata. **Advanced publish…** checks the first before it opens. It checks the second only when the category does not
+use an advanced publish yet, because only then does saving choose one. When a right is missing, it says who can help.
 
 ## See them all
 
 **Settings > Project > Publish Workflows** lists every advanced publish of the project, who uses it, and whether
-something is wrong with it.
+something is wrong with it. When Check shows an error or a warning, click it to read why.
 
 ```{image} /images/hub/advanced-page.webp
 :alt: The Publish Workflows page: two advanced publishes with their steps, who uses them and their check
@@ -177,8 +178,9 @@ something is wrong with it.
 :width: 540px
 ```
 
-- **Delete** first names the places that still use it. They go back to what is chosen above them, or to their
-  category's lists. The file is moved to the project's `_deleted` folder. If you may not see some of the places, or a
+- **Delete** first names the places that still use it. Where the same place, or one above it, chooses another advanced
+  publish for every other category, they publish with that one, and the question names it. Everywhere else they go back
+  to their category's lists, or to the project's `default` advanced publish when there is one. The file is moved to the project's `_deleted` folder. If you may not see some of the places, or a
   choice could not be removed, Tik Manager says so: somebody has to choose again there before the next publish.
 
 ## What the artist sees
@@ -193,8 +195,9 @@ the advanced publish in the order they run, with the same buttons and settings.
 
 - When one extract or validation is in the publish twice, each has its own row, with the step's name behind it. The
   artist can switch off, set, run or ignore one without touching the other.
-- A step whose condition does not hold says **Skipped** when the publish runs. That is not a failure.
-- **Validate All** runs every validation in the list, also one with a condition.
+- A step whose condition does not hold is skipped by the publish. That is not a failure.
+- A validation whose condition does not hold says **Skipped**, with the reason, as soon as the window opens. **Validate
+  All** does not run it, it never stops the publish, and nobody has to say why it may be ignored.
 
 ## Good to know
 

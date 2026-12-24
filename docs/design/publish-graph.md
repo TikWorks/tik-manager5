@@ -208,8 +208,8 @@ library places it as an ordinary step, and it then runs where it was placed.
 with the unsaved document, against every DCC's plugins) off the UI thread. A node with a
 problem gets a red outline and the message; a missing input is a red port. A cycle cannot be
 drawn, and one in a hand-written file does not open (marking its wires is not built). A chip
-in the top bar counts problems and lists them; picking one selects its node. Save is refused while there is an error, as `WorkflowLibrary.write`
-already refuses. Warnings do not block.
+in the top bar counts problems and lists them; picking one selects its node. Save is refused
+while there is an error, as `WorkflowLibrary.write` already refuses. Warnings do not block.
 
 **Preview in a DCC.** The row of DCC logos from the category window is reused. Picking a
 logo greys out the nodes that would not run there: a plugin that DCC does not have, and

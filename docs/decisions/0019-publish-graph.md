@@ -21,11 +21,15 @@ file publishes as the category did. It did not:
 The workflow file format does not change. A project with no workflow file publishes as before.
 
 1. **The window follows the workflow.** The publish window, Validate and the checks after a save use
-   the selected workflow file's validator and extract steps, in its order.
+   the selected workflow file's validator and extract steps, in its order. A validator step whose
+   condition does not hold is `skipped` there too, with the condition as the reason: it does not run,
+   never blocks Publish and asks for no reason to ignore it. A condition reads the metadata, the
+   step's settings or the category, work name and DCC, which are all known before the publish.
 2. **The artist's choices apply.** An optional extract can be switched off, and settings can be
    changed for one publish. A choice, an ignored check included, names a step by its id, or every
    step of a plugin by the plugin's name. A name that is a step's id means that step only: the graph
-   names the first step of a plugin after it. The publish window has a row per step and sends the id. A step switched off is recorded as `skipped`.
+   names the first step of a plugin after it. The publish window has a row per step and sends the
+   id. A step switched off is recorded as `skipped`.
 3. **A step this DCC cannot run is left out.** When its plugin is not loaded in the running DCC, the
    step does not run and is recorded as `unavailable`. Steps that only run after it still run.
    The artist is told as in a category: a missing validator is a check the window shows as
@@ -81,7 +85,12 @@ building it:
 - **Moving a node is not an undo step.** The layout is written only when a node was moved, or with a
   new file.
 - **A save raises `version` by one**, and one that changes nothing writes nothing.
-- **Checks and saves run off the UI thread**, through the hub's `Background`.
+- **Checks and writes run off the UI thread**, through the hub's `Background`: saving, duplicating
+  and deleting a workflow, choosing who uses one, and everything a click on **Advanced publish…**
+  reads. In a hub opened from a DCC such a call can take seconds, and a blocked window would freeze
+  the DCC. A settings window reads the plugin catalog once.
+- **Closing asks also when only the layout changed**, since the title already marks it as not saved.
+  A new graph that nobody edited or moved closes without a question.
 - **A taken name asks for another one** and never overwrites a file the person has not seen. A file
   that changed since it was opened offers Reload and Save over it.
 - **`default` and the names Windows reserves are refused** as new names. `default.json` changes every
