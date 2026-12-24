@@ -57,7 +57,8 @@ python tools/docs/shoot_krita.py /srv/northlight /opt/krita/AppRun
 ```
 
 Add names to retake only some, for example `shoot_hub.py /srv/northlight overview tree`. The hub's
-pictures need PySide6 and Pillow. Blender's and Krita's also need Linux with Xvfb, and each of them saves
+pictures need PySide6 and Pillow, and ffmpeg for the review window's (without it the demo's previews are single
+pictures and `review-window` stops). Blender's and Krita's also need Linux with Xvfb, and each of them saves
 new works, so give each a new demo project. The other applications are photographed by hand, with the same
 demo project.
 

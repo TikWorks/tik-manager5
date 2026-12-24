@@ -17,7 +17,7 @@ Projects on the left are the ones in your projects folder. Drag the ones you use
 
 :::{grid-item}
 Click **My tasks** above the tree. Everything you are assigned to is there, grouped by how far
-along it is.
+along it is. What needs another pass is on top.
 
 The mark on each task is its status:
 
@@ -26,6 +26,7 @@ The mark on each task is its status:
 | ring | Not started |
 | blue dot | In progress |
 | purple diamond | Review |
+| red triangle | Retake: a [review](review.md) came back with notes |
 | green tick | Done |
 
 To move your task along, select it and use the status at the top of the works. A lead marks it
@@ -33,7 +34,7 @@ done.
 :::
 :::{grid-item}
 ```{image} /images/hub/my-tasks.webp
-:alt: My tasks, with two tasks in progress and two not started
+:alt: My tasks: one task in retake, one in progress and two in review
 ```
 :::
 ::::

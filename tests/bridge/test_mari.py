@@ -357,12 +357,14 @@ def test_menu_and_signals(mari, monkeypatch):
         ("MainWindow/Tik Manager", "Tik Manager"),
         ("MainWindow/Tik Manager", "New Version"),
         ("MainWindow/Tik Manager", "Publish Scene"),
+        ("MainWindow/Tik Manager", "Send to Review"),
     ]
     assert [s for s, _slot in mari.connections] == ["opened", "saved", "closed"]
     ran = []
     monkeypatch.setattr(launch.ATTACH, "run_action", lambda action, notes=None: ran.append(action))
     exec(mari.actions[2].script, {})  # what Mari runs on a click
-    assert ran == ["publish"]
+    exec(mari.actions[3].script, {})
+    assert ran == ["publish", "send_to_review"]
     monkeypatch.setattr(launch.ATTACH, "run_action", lambda *a: 1 / 0)
     menu.run("new_version")  # the error is printed, Mari goes on
     notified = []

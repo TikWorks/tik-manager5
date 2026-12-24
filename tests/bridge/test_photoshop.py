@@ -13,12 +13,14 @@ import subprocess
 import sys
 import threading
 import time
+import types
 import zipfile
 from pathlib import Path
 
 import pytest
 
 from tik_bridge import photoshop_link, photoshop_setup
+from tik_bridge.actions import SHELF_ACTIONS
 from tik_bridge.handlers import handler_for
 from tik_bridge.handlers.photoshop import (
     Layer,
@@ -551,6 +553,29 @@ def test_panel_clicks_run_tm4s_actions(ps, link, monkeypatch, project):
     ps.send({"type": "event", "event": "changed", "replaced": True})  # TM5-175
     assert wait_for(lambda: len(notified) == 2)
     assert notified == ["replaced", "notify"]
+
+
+def test_the_panels_send_to_review_opens_the_hubs_dialog(ps, link, monkeypatch, project, hubs):
+    monkeypatch.setenv("TIK_PROJECT_ROOT", str(project["root"]))
+    monkeypatch.setattr(host.ATTACH, "host", lambda: types.SimpleNamespace(runtime_dir="run"))
+    link.on_message = host.on_message
+    ps.new_document()
+    session = Session(project["engine"], PhotoshopHandler())
+    assert session.new_work(project["category"].id, "matte", "start").ok
+    ps.send({"type": "action", "action": "send_to_review"})
+    assert wait_for(lambda: any(m.get("type") == "done" for m in ps.received))
+    assert hubs.dialogs() == ["review"]
+
+
+def test_the_panel_has_a_button_for_every_action():
+    page, script = (UXP / "index.html").read_text(), (UXP / "index.js").read_text()
+    buttons = re.findall(r'<sp-button id="(\w+)"[^>]*>([^<]+)<', page)
+    assert [label for _id, label in buttons] == [a.label for a in SHELF_ACTIONS]
+    clicks = re.findall(
+        r'getElementById\("(\w+)"\)\.addEventListener\("click", \(\) => run\("(\w+)"', script
+    )
+    assert clicks == [(a.key, a.action) for a in SHELF_ACTIONS]
+    assert set(host.ACTIONS) == {a.action for a in SHELF_ACTIONS}
 
 
 def test_host_main_serves_until_idle(tmp_path, monkeypatch):

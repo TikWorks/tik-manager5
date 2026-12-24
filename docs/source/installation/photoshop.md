@@ -3,7 +3,7 @@
 |  |  |
 |---|---|
 | **Works with** | Photoshop 2023 (24.4) or newer, on Windows or macOS |
-| **Where to find it** | **Plugins > Tik Manager 5**, a small panel with the same three tools |
+| **Where to find it** | **Plugins > Tik Manager 5**, a small panel with the same four tools |
 | **State** | Built and tested, but it has had less time in the real application. [Tell us](https://github.com/TikWorks/tik-manager5/issues) what breaks. |
 
 ## The first time

@@ -8,6 +8,7 @@ The hub on its own. The numbers are explained below.
 
 1. **The tree.** The project's subprojects and tasks. The coloured initials are the people on a
    task, and the mark after them is its status. **My tasks** at the top shows only yours.
+   **To review** lists the versions that wait for [your review](review.md).
 2. **The task bar.** The status of the selected task and who is on it.
 3. **Works.** The scenes of what is selected in the tree. The icon says which application made
    it, and the number how many versions it has. The **Publish** tab beside it shows what has been published.

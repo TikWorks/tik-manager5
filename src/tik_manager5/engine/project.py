@@ -16,6 +16,7 @@ from tik_manager5.core.annotations import (
     INGEST_STATES,
     INPUT_STATES,
     RESERVED_ANNOTATION_FIELDS,
+    REVIEW_STATES,
     TASK_STATUSES,
     input_of,
     tracker_of,
@@ -489,7 +490,7 @@ class Projects:
             published = target is not None and target.kind in publish_kinds
             action = "annotate.tracker_publish" if published else "annotate.tracker"
         elif action is None:
-            action = self._owner_action(principal, target_id, field, value) or f"annotate.{field}"
+            action = self.plain_action(principal, target_id, field, value)
         self.ctx.authorize(principal, action, target_id)
         target = self.ctx.get(target_id)
         if target.kind == "annotation":
@@ -559,6 +560,10 @@ class Projects:
             raise WrongKind(f"only a version has a thumbnail; {target_id} is a {target.kind}")
         if field == "preview" and target.kind not in VERSION_KINDS:
             raise WrongKind(f"only a version has previews; {target_id} is a {target.kind}")
+        if field == "review" and target.kind not in VERSION_KINDS:
+            raise WrongKind(f"only a version is reviewed; {target_id} is a {target.kind}")
+        if field == "resolved" and target.kind != "review_note":
+            raise WrongKind(f"only a review note is resolved; {target_id} is a {target.kind}")
         if field in ("storage", "sync_request") and target.kind not in VERSION_KINDS:
             raise WrongKind(f"only a version has a {field}; {target_id} is a {target.kind}")
         if field == "checks" and target.kind != "work_version":
@@ -741,20 +746,26 @@ class Projects:
             )
         return target
 
+    def plain_action(self, principal: Principal, target_id: str, field: str, value: Any) -> str:
+        """The action a plain annotation of ``field`` needs: the owner's, else the field's."""
+        return self._owner_action(principal, target_id, field, value) or f"annotate.{field}"
+
     def _owner_action(
         self, principal: Principal, target_id: str, field: str, value: Any
     ) -> str | None:
         """TM4's owner rules for a plain annotation: deleting, restoring and renaming
         your own work, editing your own notes (``tik_manager5.engine.deletion``); moving
-        a task you are assigned to along, short of done (TM5-176)."""
-        if field not in ("deleted", "label", "note", "task_status"):
+        a task you are assigned to along, short of done (TM5-176); resolving the review
+        notes where you save versions, whoever made the version, and deleting one you
+        wrote, both also open to whoever holds ``review`` (TM5-200)."""
+        if field not in ("deleted", "label", "note", "task_status", "resolved"):
             return None
         target = self.ctx.index.find(target_id)
         if target is None:
             return None
         if field == "task_status":
             # The lead (``assign``) marks a task done or reopens it; its people move it
-            # between not started, in progress and review.
+            # between not started, in progress, review and retake.
             current = self.ctx.index.value(target_id, "task_status")
             if target.kind != "task" or "done" in (value, current):
                 return None
@@ -764,13 +775,26 @@ class Projects:
                 return "create_grant"
             if target.kind == "assignment":
                 return "create_assignment"
+            if target.kind == "review_note" and principal.is_me(target.created_by):
+                if self._reviews(principal, target_id):
+                    return "review_note_delete_reviewer"
+                return "review_note_delete_own"
             return delete_action(self.ctx.index, principal, target, restoring=value is not True)
         if field == "label":
             return rename_action(principal, target)
+        if field == "resolved":
+            # Not only the version's author: a work can be taken over, and whoever makes
+            # its next version answers its notes.
+            if target.kind != "review_note" or self._reviews(principal, target_id):
+                return None
+            return "resolved_own"
         author = target.body.get("author") or target.created_by
         if target.kind in VERSION_KINDS and principal.is_me(author):
             return "note_own"
         return None
+
+    def _reviews(self, principal: Principal, target_id: str) -> bool:
+        return self.ctx.policy.allows(principal, "review", target_id)
 
     def rename(self, principal: Principal, target_id: str, label: str) -> Record:
         """Change the display label. Files on disk keep the name the record was created with."""
@@ -1086,6 +1110,28 @@ def _validate_value(field: str, value: Any) -> Any:
         if value is not None and value not in TASK_STATUSES:
             raise ValueError(f"task_status must be one of {list(TASK_STATUSES)} or null")
         return value
+    if field == "review":
+        if (
+            not isinstance(value, dict)
+            or value.get("state") not in REVIEW_STATES
+            or not is_id(value.get("review"))
+            or not isinstance(value.get("note", ""), str)
+        ):
+            raise ValueError(
+                f"review must be {{state, review, note}} with a state of {list(REVIEW_STATES)}"
+            )
+        return {"state": value["state"], "review": value["review"], "note": value.get("note", "")}
+    if field == "resolved":
+        # ``by`` is the version that answers the note, null when ticked by hand.
+        if value is False:
+            return False
+        if (
+            not isinstance(value, dict)
+            or "by" not in value
+            or not (value["by"] is None or is_id(value["by"]))
+        ):
+            raise ValueError("resolved must be {by: a version id or null}, or false to reopen")
+        return {"by": value["by"]}
     if field == "category_order":
         return value  # checked against the task's categories (Projects._check_category_order)
     if field == "ingest":

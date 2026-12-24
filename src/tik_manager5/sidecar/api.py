@@ -2432,6 +2432,7 @@ def _work_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]
                     "notes_edited": bool(index.notes(work_version.id)),
                     "conflicts": conflicted.get(work_version.id, []),
                     "storage": storage.get(work_version.id),
+                    "review": _review_summary(engine, work_version.id),
                     **_latest_preview(engine, previews_of(index, work_version)),
                     **_quick_checks(index, work_version),
                 }
@@ -2448,6 +2449,16 @@ def _quick_checks(index, work_version: Record) -> dict[str, Any]:
     current = index.value(work_version.id, "scene_sha256") or work_version.body.get("scene_sha256")
     checked = found.get("scene_sha256")
     return {"checks": {**found, "stale": bool(current and checked and current != checked)}}
+
+
+def _review_summary(engine: Engine, version_id: str) -> dict[str, Any] | None:
+    """How a version's review stands (TM5-200), or None when it was never sent: then this is
+    one index lookup, and the review code is not imported."""
+    if engine.index.value(version_id, "review") is None:
+        return None
+    from tik_manager5.engine.reviews import summary
+
+    return summary(engine, version_id)
 
 
 def _latest_preview(engine: Engine, previews: list[dict[str, Any]]) -> dict[str, Any]:
@@ -2604,6 +2615,7 @@ def _publish_versions_details(api: SidecarApi, p: dict[str, Any]) -> dict[str, A
                     "notes_edited": bool(index.notes(pv.id)),
                     "conflicts": conflicted.get(pv.id, []),
                     "storage": storage.get(pv.id),
+                    "review": _review_summary(engine, pv.id),
                 }
             )
     return {
@@ -2962,6 +2974,7 @@ from tik_manager5.sidecar import people as _people  # noqa: E402, F401
 from tik_manager5.sidecar import plugins as _plugins  # noqa: E402, F401
 from tik_manager5.sidecar import projects as _projects  # noqa: E402, F401
 from tik_manager5.sidecar import record_info as _record_info  # noqa: E402, F401
+from tik_manager5.sidecar import reviews as _reviews  # noqa: E402, F401 (TM5-200)
 from tik_manager5.sidecar import settings as _settings  # noqa: E402, F401
 from tik_manager5.sidecar import structure_moves as _structure_moves  # noqa: E402, F401
 from tik_manager5.sidecar import studios as _studios  # noqa: E402, F401

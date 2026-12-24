@@ -40,6 +40,8 @@ __all__ = [
     "ANNOTATION_FIELDS",
     "RESERVED_ANNOTATION_FIELDS",
     "INGEST_STATES",
+    "REVIEW_LABELS",
+    "REVIEW_STATES",
     "TASK_STATUSES",
     "AnnotationRef",
     "Resolution",
@@ -100,11 +102,14 @@ ANNOTATION_FIELDS = frozenset(
         "checks",
         # A task's progress, set by its lead or the people assigned to it (TM5-176).
         "task_status",
+        # Artist review (TM5-200): a version's review state, and whether a note is answered.
+        "review",
+        "resolved",
     }
 )
 
 #: A task's progress (``task_status``), in order. No annotation reads as ``not_started``.
-TASK_STATUSES = ("not_started", "in_progress", "review", "done")
+TASK_STATUSES = ("not_started", "in_progress", "review", "retake", "done")
 
 #: Fields only their own engine paths write: ``ingest`` (a submission's state in the
 #: studio's inbox) is written by ``tik_manager5.inbox`` alone, never by a generic annotate call;
@@ -123,6 +128,7 @@ TASK_STATUSES = ("not_started", "in_progress", "review", "done")
 #: ``tik_manager5.engine.people``, which checks that names and logins stay unique.
 #: ``promoted`` and ``live_set`` (who moved a publish's pointers) by
 #: ``tik_manager5.engine.publishing``.
+#: ``review`` (a version's review state, TM5-200) by ``tik_manager5.engine.reviews``.
 RESERVED_ANNOTATION_FIELDS = frozenset(
     {
         "ingest",
@@ -144,8 +150,19 @@ RESERVED_ANNOTATION_FIELDS = frozenset(
         "hooks",
         "checks",
         "storage",
+        "review",
     }
 )
+
+#: The states of a version's ``review`` annotation (TM5-200); none: it was never sent.
+REVIEW_STATES = ("in_review", "approved", "retake", "withdrawn")
+#: What people read for each.
+REVIEW_LABELS = {
+    "in_review": "In review",
+    "approved": "Approved",
+    "retake": "Retake",
+    "withdrawn": "Withdrawn",
+}
 
 #: A submission's states in the studio's inbox, in the order they usually come
 #: (decision 0007). ``rejected`` and ``live`` are final.

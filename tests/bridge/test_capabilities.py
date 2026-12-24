@@ -67,12 +67,14 @@ def test_every_dcc_menu_comes_from_one_actions_table():
     from tik_bridge.nuke_setup import menu as nuke
 
     labels = [a.label for a in actions.SHELF_ACTIONS]
-    assert labels == ["Tik Manager", "New Version", "Publish Scene"]
+    assert labels == ["Tik Manager", "New Version", "Publish Scene", "Send to Review"]
     assert [i[0] for i in maya.ITEMS] == labels
     assert [i[0] for i in nuke.ITEMS] == labels
     assert [i[1] for i in houdini.ITEMS] == labels
     assert nuke.ITEMS[1][1].endswith("launch.run_action('increment_version')")
     assert nuke.ITEMS[0][2] == "ctrl+alt+shift+T"
+    assert nuke.ITEMS[3][1].endswith("launch.run_action('send_to_review')")
+    assert nuke.ITEMS[3][2] == ""  # no default hotkey
     assert actions.maya_hotkey("Ctrl+Alt+Shift+P") == {
         "keyShortcut": "p",
         "ctrlModifier": True,
@@ -143,6 +145,7 @@ def test_maya_offers_runtime_commands_and_binds_free_keys(monkeypatch):
         "TikManager5_hub",
         "TikManager5_new_version",
         "TikManager5_publish",
+        "TikManager5_send_to_review",
     ]
     assert locked.runtime["TikManager5_publish"]["commandLanguage"] == "python"
     # Ctrl+Alt+Shift+V is the artist's; plain Ctrl+Alt+T is another chord.

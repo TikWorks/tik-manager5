@@ -8,8 +8,8 @@ from __future__ import annotations
 import pytest
 
 from tests.grant_helper import grant
-from tik_manager5.engine import NotConflicted
-from tik_manager5.engine.conflicts import describe
+from tik_manager5.engine import NotConflicted, Principal
+from tik_manager5.engine.conflicts import describe, value_text
 from tik_manager5.engine.publishing import live_pointer, promoted_pointer
 
 from .conftest import ADAM, FakeSceneHandler
@@ -279,3 +279,81 @@ def test_the_author_resolves_their_own_thumbnail_without_review(make_engine, sho
     settled = desk.resolve_conflict(mine.id, "thumbnail", a.id)  # thumbnail_own, not review
     assert settled.body["value"] == a.body["value"]
     assert desk.conflicts() == []
+
+
+def _in_review(arda, shot):
+    version = arda.new_work_version(shot["work"].id, FakeSceneHandler())
+    return version, arda.send_to_review(version.id)
+
+
+def test_two_decisions_at_once_read_as_words(make_engine, shot, monkeypatch):
+    arda = make_engine()
+    version, _ = _in_review(arda, shot)
+    john = make_engine(Principal("john", "John Smith", "user"))
+    jane = make_engine(Principal("jane", "Jane Doe", "user"))
+    _concurrently(
+        monkeypatch,
+        lambda e: e.decide_review(version.id, "approved"),
+        lambda e: e.decide_review(version.id, "retake", "too\nfast"),
+        john,
+        jane,
+    )
+    (conflict,) = john.conflicts(version.id)
+    assert conflict.field == "review"
+    assert {v.by: v.text for v in conflict.values} == {
+        "john": "Approved",
+        "jane": "Retake: too fast",
+    }
+    assert conflict.text == (
+        "Review set to Retake: too fast by jane and to Approved by john at the same time; "
+        f"showing {conflict.shown.text}."
+    )
+
+
+def test_the_states_of_a_review_read_as_words():
+    assert value_text("review", {"state": "in_review", "review": "r"}) == "In review"
+    assert value_text("review", {"state": "withdrawn", "review": "r"}) == "Withdrawn"
+    assert value_text("review", {"state": "retake", "review": "r", "note": ""}) == "Retake"
+    assert value_text("review", {"state": "retake", "note": "x" * 500}).endswith("\u2026")
+    assert value_text("review", None) == "nothing"
+
+
+def test_ticks_that_agree_are_no_conflict(make_engine, shot, monkeypatch):
+    arda = make_engine()
+    version, review = _in_review(arda, shot)
+    john = make_engine(Principal("john", "John Smith", "user"))
+    jane = make_engine(Principal("jane", "Jane Doe", "user"))
+    note = john.add_review_note(review.id, "Lower the arm")
+    jane.refresh()
+    _concurrently(
+        monkeypatch,
+        lambda e: e.resolve_review_notes([note.id], version.id),
+        lambda e: e.resolve_review_notes([note.id]),
+        john,
+        jane,
+    )
+    assert len(john.index.conflicts(note.id, "resolved")) == 2
+    assert john.conflicts() == [] and john.conflicts(note.id) == []
+
+
+def test_a_tick_against_a_reopening_reads_as_words(make_engine, shot, monkeypatch):
+    arda = make_engine()
+    _version, review = _in_review(arda, shot)
+    john = make_engine(Principal("john", "John Smith", "user"))
+    jane = make_engine(Principal("jane", "Jane Doe", "user"))
+    note = john.add_review_note(review.id, "Lower the arm")
+    john.resolve_review_notes([note.id])
+    jane.refresh()
+    _concurrently(
+        monkeypatch,
+        lambda e: e.annotate(note.id, "resolved", {"by": None}),
+        lambda e: e.resolve_review_notes([note.id], reopen=True),
+        john,
+        jane,
+    )
+    (conflict,) = john.conflicts(note.id)
+    assert {v.by: v.text for v in conflict.values} == {"john": "answered", "jane": "open"}
+    assert conflict.text == (
+        "Note marked open by jane and answered by john at the same time; "
+        f"showing {conflict.shown.text}."
+    )

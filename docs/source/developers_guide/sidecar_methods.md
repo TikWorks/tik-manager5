@@ -6,7 +6,7 @@ Every JSON-RPC method the sidecar serves, with its params and result, from the m
 
 Not served (they need the DCC's live scene, so the DCC bridge calls them in process): `work_versions.new_work_version`, `work_versions.save`, `publish_versions.publish`.
 
-Families: `access`, `annotations`, `assignments`, `conflicts`, `create`, `engine`, `events`, `files`, `grants`, `inbox`, `local`, `metadata`, `naming`, `notes`, `paths`, `pick`, `plugins`, `presence`, `principals`, `project`, `publish_versions`, `publishes`, `purge`, `records`, `relay`, `search`, `seat`, `settings`, `structure`, `studio`, `subproject`, `support`, `tasks`, `templates`, `tm4`, `tracker`, `work_versions`, `workflows`, `works`.
+Families: `access`, `annotations`, `assignments`, `conflicts`, `create`, `engine`, `events`, `files`, `grants`, `inbox`, `local`, `metadata`, `naming`, `notes`, `paths`, `pick`, `plugins`, `presence`, `principals`, `project`, `publish_versions`, `publishes`, `purge`, `records`, `relay`, `reviews`, `search`, `seat`, `settings`, `structure`, `studio`, `subproject`, `support`, `tasks`, `templates`, `tm4`, `tracker`, `work_versions`, `workflows`, `works`.
 
 ## access
 
@@ -78,7 +78,7 @@ Params:
 
 - `handle` (string, required): A handle returned by project.open.
 - `target_id` (id, required)
-- `field` (string, required): One of: `category_order`, `deleted`, `label`, `note`, `parent`, `relay`, `status`, `subproject_type`, `sync_request`, `tag`, `task_status`.
+- `field` (string, required): One of: `category_order`, `deleted`, `label`, `note`, `parent`, `relay`, `resolved`, `status`, `subproject_type`, `sync_request`, `tag`, `task_status`.
 - `value` (any, required, may be null): label: non-empty string; status/note: string or null; tag: string or string[]; deleted: boolean.
 
 Result: `Record (the annotation)`
@@ -1449,6 +1449,133 @@ Params:
 
 Result: `RelayStatus`
 
+## reviews
+
+### `reviews.decide`
+
+Approve a version sent for review, or ask for a retake, which says what to change in note or in a note on the review. Deciding again changes it. Needs review. promoted: this approval made the publish version the promoted one (review.approve_promotes). promotion: promoted, already (it was before), not_promoted (this person may not promote it, or it is not at the studio yet), or null when nothing was to be promoted.
+
+Params:
+
+- `handle` (string, required): A handle returned by project.open.
+- `version_id` (id, required): A work version or publish version.
+- `state` (string, required): approved or retake.
+- `note` (string, optional, default `""`)
+- `task_done` (boolean, optional, default `false`): With approved: mark the task done.
+
+Result: `{state: string, promoted: boolean, promotion: 'promoted' | 'already' | 'not_promoted' | null}`
+
+### `reviews.delete_note`
+
+Delete a note: your own, or anyone's with create_structure.
+
+Params:
+
+- `handle` (string, required): A handle returned by project.open.
+- `note_id` (id, required)
+
+Result: `{}`
+
+### `reviews.get`
+
+A version's reviews with their notes, newest first, the open notes of its work, and what this person may do: may_review (write notes), may_decide (approve or ask for a retake; not on their own version unless review.self_approve is on), may_mark_done (mark the version's task done; never one a production tracker owns).
+
+Params:
+
+- `handle` (string, required): A handle returned by project.open.
+- `version_id` (id, required): A work version or publish version.
+
+Result: `{reviews: Review[], open_notes: ReviewNote[], may_review: boolean, may_decide: boolean, may_mark_done: boolean, author_is_me: boolean}`
+
+### `reviews.note`
+
+Write a note on a review: text, a drawing or both, on one frame of what was sent, a range of frames or the whole version. Needs review; the version's author replies with write_work_versions.
+
+Params:
+
+- `handle` (string, required): A handle returned by project.open.
+- `review_id` (id, required)
+- `text` (string, optional, default `""`)
+- `media` (integer, optional, default `null`, may be null): The entry of the review's media, from 0.
+- `media_frame` (integer, optional, default `null`, may be null): The frame inside that entry, from 0.
+- `media_frame_to` (integer, optional, default `null`, may be null): The last frame of a range.
+- `strokes` (array, optional, default `null`, may be null): The drawing: {id, tool, colour, width, points}[].
+- `image_path` (string, optional, default `null`, may be null): A PNG on this machine of the frame with the drawing on it; it is copied.
+- `reply_to` (id, optional, default `null`, may be null): The note this one answers.
+
+Result: `{note: ReviewNote}`
+
+### `reviews.open_notes`
+
+The review notes nobody answered yet on a work's versions and on the publish versions made from it, by version number.
+
+Params:
+
+- `handle` (string, required): A handle returned by project.open.
+- `work_id` (id, required)
+
+Result: `{notes: ReviewNote[]}`
+
+### `reviews.queue`
+
+The versions waiting for this person's review: the newest day first, inside it the ones that name them and then by the tree. at is when it was sent, in UTC: the days here are UTC's, and the client shows its own. may_review: they may review something in the project, whether or not anything waits.
+
+Params:
+
+- `handle` (string, required): A handle returned by project.open.
+
+Result: `{rows: ReviewQueueRow[], count: number, may_review: boolean}`
+
+### `reviews.resolve`
+
+Tick notes as answered by a version, or by hand without one, or reopen them; all of them or, when one is refused, none. Whoever may save versions there, or review.
+
+Params:
+
+- `handle` (string, required): A handle returned by project.open.
+- `note_ids` (array, required): The notes' ids.
+- `by` (id, optional, default `null`, may be null): The version that answers them (null: ticked by hand).
+- `reopen` (boolean, optional, default `false`)
+
+Result: `{written: number}`
+
+### `reviews.send`
+
+Send a work version or publish version for review. The task moves to Review where the sender may move it. A version already in review is not sent twice: its open review comes back. The author needs write_work_versions, anyone else review.
+
+Params:
+
+- `handle` (string, required): A handle returned by project.open.
+- `version_id` (id, required): A work version or publish version.
+- `note` (string, optional, default `""`): One line for them.
+- `preview` (id, optional, default `null`, may be null): The preview to send (default: the newest).
+- `reviewers` (array, optional, default `[]`): Principal ids of the people asked (none: everyone who may review).
+- `answered` (array, optional, default `[]`): Ids of the open notes this version answers; they are ticked.
+
+Result: `{review: Review}`
+
+### `reviews.send_options`
+
+What the Send to Review dialog offers for a version: its previews, newest first (none for a publish version without one: what is sent is then picked for it), the people to ask, the open notes of its work and its review state. unsaved is null here; a DCC says whether its scene has unsaved changes.
+
+Params:
+
+- `handle` (string, required): A handle returned by project.open.
+- `version_id` (id, required): A work version or publish version.
+
+Result: `{previews: {id, label, movies: number}[], people: {id, name, initials, type, active, me}[], open_notes: ReviewNote[], unsaved: null, state: string | null}`
+
+### `reviews.withdraw`
+
+Take a version back out of review.
+
+Params:
+
+- `handle` (string, required): A handle returned by project.open.
+- `version_id` (id, required): A work version or publish version.
+
+Result: `{state: string}`
+
 ## search
 
 ### `search.works`
@@ -1828,7 +1955,7 @@ Result: `{people: {id, name, initials, type, active, me}[]}`
 
 ### `tasks.set_status`
 
-Set tasks' status: a task_status annotation each (not_started, in_progress, review, done; null: not started). The lead (assign) sets any; the people assigned to a task move it between not started, in progress and review. Refused on a task a production tracker owns.
+Set tasks' status: a task_status annotation each (not_started, in_progress, review, retake, done; null: not started). The lead (assign) sets any; the people assigned to a task move it between not started, in progress, review and retake. Refused on a task a production tracker owns.
 
 Params:
 

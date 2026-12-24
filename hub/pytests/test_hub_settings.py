@@ -55,6 +55,14 @@ def test_without_a_project_only_user_pages_open(qtbot, window):
     assert not dialog.apply_button.isEnabled()
 
 
+def test_the_review_settings_have_a_project_page(qtbot, opened):
+    dialog = _dialog(qtbot, opened, "project/review")
+    assert dialog.current_page() == "project/review"
+    pages = _nav(dialog)["Project  ·  Demo Show"]
+    assert pages[pages.index("Preview") + 1] == "Review"
+    assert set(dialog.pages["project/review"].rows) == {"self_approve", "approve_promotes"}
+
+
 def test_a_project_value_is_set_here_and_reset_inherits(qtbot, opened):
     dialog = _dialog(qtbot, opened, "project/preview")
     assert "Project  ·  Demo Show" in _nav(dialog)
@@ -79,6 +87,7 @@ def test_a_project_value_is_set_here_and_reset_inherits(qtbot, opened):
 def test_the_page_is_in_the_project_group(qtbot, opened):
     assert _nav(_dialog(qtbot, opened))["Project  ·  Demo Show"] == [
         "Preview",
+        "Review",
         "Scene Checks",
         "Publishing",
         "Categories",
@@ -137,6 +146,7 @@ def test_studio_folder_brings_studio_pages_and_categories(qtbot, opened, tmp_pat
         "People",
         "Plugin approval",
         "Preview",
+        "Review",
         "Scene Checks",
         "Publishing",
         "Categories",

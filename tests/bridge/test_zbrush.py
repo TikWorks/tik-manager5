@@ -221,6 +221,7 @@ def test_menu_and_prompts(zb, monkeypatch):
         "ZPlugin:Tik Manager:Tik Manager",
         "ZPlugin:Tik Manager:New Version",
         "ZPlugin:Tik Manager:Publish Scene",
+        "ZPlugin:Tik Manager:Send to Review",
         "ZPlugin:Tik Manager:Hub Sync",
     ]
     # The hub wakes ZBrush with Hub Sync's hotkey (ZBrush runs no Python while idle).

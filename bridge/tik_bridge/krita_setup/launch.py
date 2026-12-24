@@ -126,6 +126,7 @@ MENU_ACTIONS = (
     ("show_hub", "Tik Manager", "open_hub"),
     ("new_version", "New Version", "increment_version"),
     ("publish", "Publish Scene", "publish"),
+    ("send_to_review", "Send to Review", "send_to_review"),
 )
 
 

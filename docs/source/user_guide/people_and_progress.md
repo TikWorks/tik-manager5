@@ -22,8 +22,11 @@ who has worked in the project.
 
 ## Follow a task
 
-A task is **Not started**, **In progress**, in **Review** or **Done**. Its artists move it along. Only
-a lead can mark it Done.
+A task is **Not started**, **In progress**, in **Review**, in **Retake** or **Done**. Its artists move it
+along. Only a lead can mark it Done.
+
+Sending a version for [review](review.md) moves its task to Review, and a retake moves it to Retake. An
+approval leaves the task where it is, unless the reviewer ticks **Task done**.
 
 The tree shows both at a glance: initials for who, a coloured mark for how far.
 

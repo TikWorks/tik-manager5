@@ -78,6 +78,7 @@ DARK = Palette(
     task_not_started="#8A92A4",
     task_in_progress="#3B82F6",
     task_review="#A77BFF",
+    task_retake="#D9706A",
     task_done="#3FBF7F",
 )
 
@@ -114,6 +115,7 @@ LIGHT = Palette(
     task_not_started="#687084",
     task_in_progress="#2563EB",
     task_review="#7C4DDB",
+    task_retake="#B0453F",
     task_done="#1F9D57",
 )
 

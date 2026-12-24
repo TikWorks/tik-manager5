@@ -3,9 +3,9 @@
 
 The files under ``houdini/`` are generated here; run ``python -m
 tik_bridge.houdini_setup.menu`` after changing ``ITEMS``. As TM4's shelf: Tik Manager (the
-hub, attached to this Houdini), New Version and Publish Scene. ``pythonX.Ylibs/pythonrc.py``
-(every Python a supported Houdini runs) starts ``startup.run()``: scene callbacks,
-``$JOB`` and the Tik Import loaders.
+hub, attached to this Houdini), New Version and Publish Scene; and Send to Review.
+``pythonX.Ylibs/pythonrc.py`` (every Python a supported Houdini runs) starts
+``startup.run()``: scene callbacks, ``$JOB`` and the Tik Import loaders.
 
 Python 3.9 syntax. Nothing here imports ``hou``.
 """

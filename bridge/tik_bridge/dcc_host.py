@@ -107,7 +107,7 @@ def result_dict(result: ActionResult) -> Dict[str, Any]:
     """An ``ActionResult`` as JSON for the hub."""
     work_version = result.work_version
     publish_version = result.publish_version
-    return {
+    out = {
         "action": result.action,
         "ok": bool(result.ok),
         "message": result.message,
@@ -119,6 +119,10 @@ def result_dict(result: ActionResult) -> Dict[str, Any]:
         "scene_hash": getattr(result, "scene_hash", None),
         "ingested": getattr(result, "ingested", None),
     }
+    preview = getattr(result, "preview", None)
+    if preview is not None:  # the hub sends exactly this one to review
+        out["version_id"], out["preview_id"] = preview.parent_id, preview.id
+    return out
 
 
 class DccHost:
@@ -720,7 +724,9 @@ class DccHost:
         add(
             "dcc.create_preview",
             "TM4's Create Preview: run the DCC's preview extractor on the open scene into a "
-            "new folder of its work version and record it there (every run is kept).",
+            "new folder of its work version and record it there (every run is kept). "
+            "`version_id` is that work version, `preview_id` the preview's annotation; "
+            "neither is there when no preview was made.",
             lambda api, p: host.run(
                 p["handle"],
                 lambda s: s.create_preview(
@@ -739,6 +745,7 @@ class DccHost:
                 Param("resolution", "array", required=False, nullable=True),
                 Param("label", "string", required=False, default=""),
             ),
+            "DccResult & {version_id?, preview_id?}",
         )
         add(
             "dcc.check",

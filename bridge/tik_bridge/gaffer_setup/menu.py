@@ -1,6 +1,6 @@
-"""The Tik Manager menu in every Gaffer script window (TM4's three actions) and the
-signals that refresh an attached hub. ``~/gaffer/startup/gui/tik_manager5.py`` calls
-:func:`install` with Gaffer's ``application``.
+"""The Tik Manager menu in every Gaffer script window (TM4's three actions and Send
+to Review) and the signals that refresh an attached hub.
+``~/gaffer/startup/gui/tik_manager5.py`` calls :func:`install` with Gaffer's ``application``.
 
 Python 3.9 syntax: this runs inside Gaffer.
 """

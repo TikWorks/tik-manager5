@@ -1540,6 +1540,7 @@ class SettingsDialog(QDialog):
                 where_text = f"{managed_by(self.resolved, scope)} {where_text}"
             for name in (
                 "preview",
+                "review",
                 "checks",
                 "publish",
                 "categories",

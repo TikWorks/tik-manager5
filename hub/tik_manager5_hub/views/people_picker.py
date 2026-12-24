@@ -82,11 +82,13 @@ class PeoplePicker(QDialog):
         tasks: list[dict[str, Any]],
         me: str = "",
         parent=None,
+        *,
+        title: str = "Assign people",
     ):
         super().__init__(parent)
         # Only Popup: added to a dialog's flags it makes a tool window with a title bar.
         self.setWindowFlags(Qt.WindowType.Popup)
-        self.setWindowTitle("Assign people")
+        self.setWindowTitle(title)
         self.people = people
         self.tasks = tasks
         self.me = me
@@ -94,9 +96,9 @@ class PeoplePicker(QDialog):
         layout.setContentsMargins(10, 10, 10, 10)
         layout.setSpacing(8)
         head = QHBoxLayout()
-        title = QLabel("Assign people")
-        title.setStyleSheet("font-weight: 600;")
-        head.addWidget(title, 1)
+        heading = QLabel(title)
+        heading.setStyleSheet("font-weight: 600;")
+        head.addWidget(heading, 1)
         if len(tasks) > 1:
             count = QLabel(f"{len(tasks)} tasks")
             set_role(count, "muted")

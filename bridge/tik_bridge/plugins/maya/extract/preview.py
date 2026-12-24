@@ -24,6 +24,7 @@ Python 3.9 syntax: this runs inside Maya.
 from __future__ import annotations
 
 import contextlib
+import logging
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Mapping, Optional
 
@@ -38,15 +39,22 @@ from tik_manager5.plugins.api import (
 )
 from tik_manager5.plugins.settings import Setting
 
+LOG = logging.getLogger(__name__)
+
 #: Image formats ``playblast`` writes here (TM4's choices).
 FORMATS = ("jpg", "png", "iff", "tga")
 DEFAULT_RESOLUTION = _preview.DEFAULT_RESOLUTION
 #: Project preview settings (``preview`` section) that switch Maya's own HUDs.
 HUDS = {
     "show_frame_number": "HUDCurrentFrame",
-    "show_fps": "HUDFrameRate",
     "show_scene_name": "HUDSceneName",
 }
+#: Maya's own frame rate HUD is how fast the viewport draws, "0 fps" in a playblast. It is
+#: always off in a preview; ``show_fps`` stamps the scene's rate with a HUD of ours instead.
+DRAW_SPEED_HUD = "HUDFrameRate"
+FPS_HUD = "tikPreviewFps"
+#: The HUD section at the bottom right, where Maya keeps its frame rate.
+FPS_HUD_SECTION = 9
 #: Project preview settings that switch camera gates (camera shape attributes).
 GATES = {
     "display_field_chart": "displayFieldChart",
@@ -178,16 +186,21 @@ def preview_options(values: Mapping[str, Any], context: PluginContext) -> Dict[s
     huds = values.get("display_huds")
     if huds is None:
         huds = any(bool(project.get(key)) for key in HUDS) or bool(
-            project.get("show_frame_range") or project.get("show_category")
+            project.get("show_fps")
+            or project.get("show_frame_range")
+            or project.get("show_category")
         )
     hud_items = {name: bool(project.get(key)) for key, name in HUDS.items()}
+    hud_items[DRAW_SPEED_HUD] = False
+    stamp_fps = bool(project.get("show_fps"))
     if project.get("huds_as_it_is") and values.get("display_huds") is None:
         # HUDs as they are: the artist's HUDs show, none is switched on or off.
-        huds, hud_items = True, {}
+        huds, hud_items, stamp_fps = True, {}, False
     return {
         "resolution": (width, height),
         "huds": bool(huds),
         "hud_items": hud_items,
+        "stamp_fps": stamp_fps,
         "gates": {attr: bool(project.get(key)) for key, attr in GATES.items()},
         "percent": int(project.get("percent") or 100),
         "quality": int(project.get("quality") or 100),
@@ -274,14 +287,47 @@ def keep_huds(options: Mapping[str, Any]) -> Iterator[None]:
                 cmds.headsUpDisplay(name, edit=True, visible=show)
             except RuntimeError:
                 continue
+        if options["stamp_fps"]:
+            add_fps_hud()
     try:
         yield
     finally:
+        remove_fps_hud()
         for name, shown in before.items():
             try:
                 cmds.headsUpDisplay(name, edit=True, visible=shown)
             except RuntimeError:
                 pass
+
+
+def add_fps_hud() -> None:
+    """Stamp the scene's frame rate at the bottom right, sized and aligned like Maya's own
+    HUDs. It sits a line above the frame number: Maya keeps the lowest block for its own
+    frame rate even while that is hidden."""
+    cmds = _maya.cmds()
+    remove_fps_hud()
+    try:
+        cmds.headsUpDisplay(
+            FPS_HUD,
+            section=FPS_HUD_SECTION,
+            block=cmds.headsUpDisplay(nextFreeBlock=FPS_HUD_SECTION),
+            blockSize="small",
+            blockAlignment="right",
+            label="%g fps" % round(_maya.get_scene_fps(), 3),
+            labelFontSize="large",
+            allowOverlap=True,
+        )
+    except RuntimeError as exc:
+        LOG.warning("The preview has no fps stamp: %s", exc)
+
+
+def remove_fps_hud() -> None:
+    cmds = _maya.cmds()
+    try:
+        if cmds.headsUpDisplay(FPS_HUD, exists=True):
+            cmds.headsUpDisplay(FPS_HUD, remove=True)
+    except RuntimeError:
+        pass
 
 
 @contextlib.contextmanager

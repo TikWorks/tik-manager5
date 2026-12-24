@@ -424,7 +424,12 @@ def test_ingestors(registry, c4d, tmp_path):
 def test_plugin_registers_the_menu_and_watches_the_document(c4d, doc, monkeypatch):
     assert plugin.register()
     commands = {i: v for i, v in c4d.registered.items() if v[0] == "command"}
-    assert [v[1] for v in commands.values()] == ["Tik Manager", "New Version", "Publish Scene"]
+    assert [v[1] for v in commands.values()] == [
+        "Tik Manager",
+        "New Version",
+        "Publish Scene",
+        "Send to Review",
+    ]
     assert plugin.plugin_message(c4d.C4DPL_BUILDMENU, None)
     assert not plugin.plugin_message(42, None)
     attached = []
@@ -433,13 +438,18 @@ def test_plugin_registers_the_menu_and_watches_the_document(c4d, doc, monkeypatc
     (submenu,) = [v for k, v in c4d.menu.items if k == c4d.MENURESOURCE_SUBMENU]
     assert submenu.items[0] == (c4d.MENURESOURCE_SUBTITLE, "Tik Manager")
     assert submenu.items[3] == (c4d.MENURESOURCE_COMMAND, "PLUGIN_CMD_1066304")
+    # The one id of Tik Manager's own that no plugin had: a new one is registered with Maxon.
+    review = plugin.COMMAND_IDS["send_to_review"]
+    assert submenu.items[4] == (c4d.MENURESOURCE_COMMAND, f"PLUGIN_CMD_{review}")
+    assert review == 1066300 and len(c4d.registered) == 5
 
     ran = []
     monkeypatch.setattr(launch.ATTACH, "run_action", lambda action, notes=None: ran.append(action))
     commands[1066304][2].Execute(doc)
+    commands[review][2].Execute(doc)
     monkeypatch.setattr(launch.ATTACH, "run_action", lambda *a: 1 / 0)
     assert commands[1066303][2].Execute(doc)  # the error is printed, Cinema 4D goes on
-    assert ran == ["publish"]
+    assert ran == ["publish", "send_to_review"]
 
     notified = []
     monkeypatch.setattr(launch.ATTACH, "notify", lambda: notified.append("notify"))

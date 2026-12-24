@@ -519,7 +519,7 @@ def test_a_model_fbx_comes_in_without_animation(registry, rt, tmp_path):
 def test_menu_on_2025_registers_through_the_menu_manager(rt):
     startup.run()
     startup.run()  # again: nothing doubles
-    assert len(rt.macros) == 6
+    assert len(rt.macros) == 8
     macro = rt.macros[0]
     assert macro.startswith('macroScript tik_manager5_hub category:"Tik Manager 5"')
     assert "launch.menu_action('show_hub')" in macro
@@ -533,6 +533,10 @@ def test_menu_on_2025_registers_through_the_menu_manager(rt):
     (submenu,) = rt.menu_bar.submenus
     assert submenu.title == "Tik Manager"
     assert submenu.actions[1] == (647394, "tik_manager5_new_version`Tik Manager 5")
+    assert submenu.actions[3] == (647394, "tik_manager5_send_to_review`Tik Manager 5")
+    assert "launch.menu_action('send_to_review')" in rt.macros[3]
+    assert launch.MENU_ACTIONS["send_to_review"] == "send_to_review"
+    assert len(set(menu.ITEM_IDS)) == len(menu.ACTIONS)
 
 
 def test_menu_on_2024_uses_menu_man(monkeypatch):
@@ -546,6 +550,7 @@ def test_menu_on_2024_uses_menu_man(monkeypatch):
         "Tik Manager 5`tik_manager5_hub",
         "Tik Manager 5`tik_manager5_new_version",
         "Tik Manager 5`tik_manager5_publish",
+        "Tik Manager 5`tik_manager5_send_to_review",
     ]
     assert not [c for c in rt.callback_scripts if c[0] == "cuiRegisterMenus"]
 

@@ -17,7 +17,7 @@ the studio folder, is recorded, and shows a banner until another owner acknowled
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -266,6 +266,30 @@ class Rights:
         a whole), whatever the mode."""
         return self.explain(principal, target_id)[0]
 
+    def granted_scopes(self, principal: Principal) -> set[str]:
+        """The scopes ``principal`` was given a role or capabilities on, here or by the
+        studio."""
+        ids = [principal.id, *principal.aliases]
+        person = self.person_for(principal)
+        grants = []
+        if person is not None:
+            ids = [person.id, *ids]
+            grants = self._studio_grants(person.id)
+        grants += self._project_grants(ids)
+        return {str(g.body.get("scope_id")) for g in grants}
+
+    def capabilities_by_target(
+        self, principal: Principal
+    ) -> Callable[[str | None], frozenset[str]]:
+        """:meth:`capabilities` of ``principal`` for one target after another, with what
+        does not depend on the target read once."""
+        roles, access, person = self.roles(), self.access(), self.person_for(principal)
+        studio_engine = self.studio._fresh() if self.studio is not None else None
+        by_principal = self._by_principal()
+        return lambda target_id: self._explain(
+            principal, target_id, roles, access, person, studio_engine, by_principal
+        )[0]
+
     def explain(
         self, principal: Principal, target_id: str | None
     ) -> tuple[frozenset[str], list[str]]:
@@ -476,6 +500,19 @@ class AccessPolicy:
         if mode == "enforced":
             return False
         return capability in self.rights().capabilities(principal, target_id)
+
+    def allows_each(self, principal: Principal, capability: str) -> Callable[[str | None], bool]:
+        """:meth:`allows` as a check of one target after another: the access mode and the
+        principal's rights are worked out once, so it is made for one read and dropped."""
+        if capability not in CAPABILITIES:
+            return lambda target_id: False
+        if capability in READ_CAPABILITIES:
+            return lambda target_id: True
+        mode = self.mode()
+        if mode in ("open", "enforced"):
+            return lambda target_id: mode == "open"
+        held = self.rights().capabilities_by_target(principal)
+        return lambda target_id: capability in held(target_id)
 
     def refusal_text(self, principal: Principal, capability: str, target_id: str | None) -> str:
         return self.rights().refusal(principal, capability, target_id).text(principal.display_name)

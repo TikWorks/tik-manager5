@@ -1191,7 +1191,7 @@ TreeNode = {
                          // or asset/shot-typed subproject up the tree, else "global"
   assignees?: {id: string, name: string, initials: string}[]
                          // live assignment records, oldest first (decision 0007, TM5-176)
-  task_status?: "not_started" | "in_progress" | "review" | "done"  // tasks.set_status
+  task_status?: "not_started" | "in_progress" | "review" | "retake" | "done"  // tasks.set_status
   // On a work (TM5-157), from the index, no file calls:
   version_count?: number, latest_number?: number  // live work versions; 0 when none
   version_authors?: string[]  // principals who saved its live versions, sorted ("Mine")
@@ -1242,7 +1242,8 @@ WorkVersionDetail = {
     results: Check[],             // none ran; Check as dcc.validate gives them
     issues: number,               // failed and warning results
     stale: boolean                // the scene was saved again since they ran
-  } | null
+  } | null,
+  review: ReviewSummary | null    // how its review stands; null: never sent (see reviews)
 }
 ```
 
@@ -1283,7 +1284,8 @@ PublishVersionDetail = {
   out_of_date: integer,                  // inputs that are behind, as in WorkVersionDetail
   thumbnail_path: string | null,         // the thumbnail kept in the package (TM5-167)
   notes: string, notes_edited: boolean,  // as in WorkVersionDetail
-  conflicts: string[]                    // as in WorkVersionDetail
+  conflicts: string[],                   // as in WorkVersionDetail
+  review: ReviewSummary | null           // as in WorkVersionDetail
 }
 
 // Recorded when the folder was published (TM5-166); paths relative to the folder.
@@ -2504,11 +2506,116 @@ per person and task; someone already on a task is left alone. Needs `assign`.
 people's assignments (a `deleted` annotation each). Needs `assign`.
 
 #### `tasks.set_status`
-`{handle, task_ids: Id[], status: "not_started" | "in_progress" | "review" | "done" | null}`
+`{handle, task_ids: Id[], status: "not_started" | "in_progress" | "review" | "retake" | "done" | null}`
 → `{written: number}`. A `task_status` annotation per task not already there. Needs
 `assign`, except that a person assigned to the task may move it between not started, in
-progress and review (`task_status_own`); marking it done or reopening a done task is the
+progress, review and retake (`task_status_own`); marking it done or reopening a done task is the
 lead's.
+
+### reviews (artist review, TM5-200)
+
+An artist sends a work version or publish version for review; a reviewer finds it in the
+queue, writes notes on its frames and approves it or asks for a retake. What is recorded and
+who may do what: Reviews in [the schema](schema.md). A refusal is `PermissionDenied`
+(-32001), a wrong record `WrongKind` (-32007), a wrong value -32602; `message` is a sentence
+to show, such as "Say what to change.".
+
+```ts
+ReviewSummary = {state: ReviewState, review_id: Id, open_notes: number, notes: number}
+                                          // notes of all its reviews, without the replies
+ReviewState = "in_review" | "approved" | "retake" | "withdrawn"
+
+Review = {
+  id: Id, version_id: Id, by: string, by_name: string, at: string, note: string,
+  media_from: "preview" | "publish" | "work_version" | "thumbnail",
+  media: {path, role, sha256, size, first_frame, last_frame,
+          frames: number | null, fps: number | null,   // null: a still (or not known)
+          abs_path: string, exists: boolean}[],
+  reviewers: string[],                    // principal ids; none: everyone who may review
+  state: ReviewState | null,              // this review's own
+  decision: {state, by, by_name, at, note} | null,
+  notes: ReviewNote[]                     // by media entry and frame, then by author
+}
+
+ReviewNote = {
+  id: Id, review_id: Id, version_id: Id, by: string, by_name: string, at: string,
+  text: string, media: number | null,     // the entry of the review's media, from 0
+  media_frame: number | null, media_frame_to: number | null,  // inside that entry, from 0
+  frame: number | null,                   // the scene frame of media_frame
+  strokes: object[] | null, image: string | null,  // absolute path of its picture
+  reply_to: Id | null, resolved: boolean, resolved_by: Id | null,
+  replies: ReviewNote[],
+  version_number?: number, version_kind?: string   // in lists of open notes
+}
+
+ReviewQueueRow = {
+  version_id: Id, review_id: Id, kind: "work_version" | "publish_version",
+  at: string,                             // when it was sent, in UTC
+  path: string, work: string, number: number,  // path: down to the category
+  sender: string, sender_id: string, note: string, thumbnail: string | null,
+  for_me: boolean, mine: boolean          // it names this person; it is their own
+}
+```
+
+#### `reviews.send`
+`{handle, version_id: Id, note?: string, preview?: Id | null, reviewers?: string[],
+answered?: Id[]}` → `{review: Review}`. `preview` is one of `reviews.send_options`
+(default: the newest), `answered` the open notes this version answers, which are ticked. The
+task moves to `review` where the sender may move it. A version already in review is not sent
+twice: its open review comes back.
+
+#### `reviews.withdraw`
+`{handle, version_id: Id}` → `{state: "withdrawn"}`.
+
+#### `reviews.queue`
+`{handle}` → `{rows: ReviewQueueRow[], count: number, may_review: boolean}`: what waits for this person, the
+newest day first, inside it the ones that name them and then by the tree. The days it is
+ordered by are UTC's. `at` is the time itself: a client shows the day it was on its own
+machine. `thumbnail` may name a file that is not on this machine yet. `may_review` is true
+where this person may review something in the project, even when nothing waits.
+
+#### `reviews.get`
+`{handle, version_id: Id}` → `{reviews: Review[], open_notes: ReviewNote[], may_review:
+boolean, may_decide: boolean, may_mark_done: boolean, author_is_me: boolean}`: its reviews,
+newest first, and the open notes of its work. `may_decide` is false on one's own version
+unless the setting `review.self_approve` is on. `may_mark_done` says whether this person may
+mark the version's task done: false on a task a production tracker owns.
+
+#### `reviews.open_notes`
+`{handle, work_id: Id}` → `{notes: ReviewNote[]}`: the notes nobody answered yet on the
+work's versions and the publish versions made from it, by version number.
+
+#### `reviews.note`
+`{handle, review_id: Id, text?: string, media?: number | null, media_frame?: number | null,
+media_frame_to?: number | null, strokes?: object[] | null, image_path?: string | null,
+reply_to?: Id | null}` → `{note: ReviewNote}`. It needs text or strokes. `image_path` is a
+PNG on this machine of the frame with the drawing on it; it is copied. A reply to a deleted
+note is refused.
+
+#### `reviews.resolve`
+`{handle, note_ids: Id[], by?: Id | null, reopen?: boolean = false}` → `{written: number}`.
+Ticks notes as answered by the version `by` (null: by hand) or reopens them: all of them or,
+when one is refused, none. A deleted note is skipped.
+
+#### `reviews.delete_note`
+`{handle, note_id: Id}` → `{}`. Your own, or anyone's with `create_structure`.
+
+#### `reviews.decide`
+`{handle, version_id: Id, state: "approved" | "retake", note?: string, task_done?: boolean =
+false}` → `{state, promoted: boolean, promotion: "promoted" | "already" | "not_promoted" |
+null}`. A retake says what to change, in `note` or in a note
+on the review. Deciding again changes the decision. `promotion` says what an approval of a
+publish version did with the setting `review.approve_promotes` on: `promoted`, `already` (it
+was the promoted one before) or `not_promoted` (this person may not promote it, or it is not
+at the studio yet; say so). It is null for a retake, a work version, or with the setting off.
+`promoted` is true only for `promoted`.
+
+#### `reviews.send_options`
+`{handle, version_id: Id}` → `{previews: {id, label, movies: number}[], people: {id, name,
+initials, type, active, me}[], open_notes: ReviewNote[], unsaved: null, state: ReviewState |
+null}`: what the Send to Review dialog offers. `previews` are the version's own, newest
+first; a publish version without one sends what it was published with. `people` is
+`tasks.people`'s list. `unsaved` is null outside a DCC.
 
 ### seat (this machine as an external seat)
 
@@ -2606,10 +2713,12 @@ the open scene (TM5-152). `cameras` are every camera the DCC's `preview` extract
 metadata, then the category's extractor settings, then the timeline and the project's
 preview size. `ok` is false, with a message, outside a work version or when no `preview`
 extractor runs in this DCC. `dcc.create_preview` `{handle, cameras?, start_frame?,
-end_frame?, resolution?, label?}` → `DccResult`: runs that extractor, the one a publish
+end_frame?, resolution?, label?}` → `DccResult & {version_id?, preview_id?}`: runs that extractor, the one a publish
 runs, on the open scene into a new folder of its work version and records it (see
 `records.previews`); the values given win over the category's, the studio's and the
-extractor's own. A failed run records nothing.
+extractor's own. `version_id` is the work version the preview was recorded on and
+`preview_id` the preview's annotation, what `reviews.send` takes as `version_id` and
+`preview`. A failed run records nothing and returns neither.
 
 #### `dcc.check`, `dcc.apply_project_settings`
 `dcc.check` `{handle, action?, record_id?}` → `{findings: [{key, message, scene, expected,

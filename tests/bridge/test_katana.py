@@ -272,9 +272,15 @@ def test_callbacks_and_shelf_actions(graph, monkeypatch):
     ran = []
     monkeypatch.setattr(launch.ATTACH, "run_action", lambda action, notes=None: ran.append(action))
     scripts = katana_setup.shelf_scripts()
-    assert sorted(scripts) == ["1_show_hub.py", "2_new_version.py", "3_publish.py"]
+    assert sorted(scripts) == [
+        "1_show_hub.py",
+        "2_new_version.py",
+        "3_publish.py",
+        "4_send_to_review.py",
+    ]
     exec(scripts["3_publish.py"], {})  # what Katana runs on a click
-    assert ran == ["publish"]
+    exec(scripts["4_send_to_review.py"], {})
+    assert ran == ["publish", "send_to_review"]
     monkeypatch.setattr(launch.ATTACH, "run_action", lambda *a: 1 / 0)
     exec(scripts["2_new_version.py"], {})  # the error is printed, Katana goes on
 

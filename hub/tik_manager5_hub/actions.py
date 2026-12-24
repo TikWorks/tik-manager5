@@ -4,7 +4,9 @@
 categories, and edit their metadata. ``VersionActions``: open, reveal, notes, live publish,
 works from files, delete and restore. ``DccActions``: the DCC bar and every action that
 runs inside the DCC that opened the hub (Save New Work, New Version, Ingest Version,
-Publish Scene, Load, Import, Reference).
+Publish Scene, Load, Import, Reference). ``ReviewActions``, part of ``DccActions``: send a
+version for review, withdraw it, tick the notes a new version answers, and read what waits
+for the person's own review.
 """
 
 from __future__ import annotations
@@ -42,6 +44,7 @@ from tik_manager5_hub.dccs import (
     open_with_viewer,
     reveal,
 )
+from tik_manager5_hub.layout import ui_state
 from tik_manager5_hub.owner import clear_owner, set_owner
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.access_gate import live_action_text
@@ -54,6 +57,7 @@ from tik_manager5_hub.views.metadata_dialog import edit_metadata
 from tik_manager5_hub.views.preflight_dialog import PreflightDialog, run_preflight
 from tik_manager5_hub.views.preview_cameras import PreviewCameras
 from tik_manager5_hub.views.publish_window import PublishWindow
+from tik_manager5_hub.views.task_status import in_review
 from tik_manager5_hub.views.thumbnail_tools import (
     PICKABLE,
     Lightbox,
@@ -68,8 +72,15 @@ from tik_manager5_hub.workers import POLL_MS, Poller
 
 if TYPE_CHECKING:
     from tik_manager5_hub.main_window import MainWindow
+    from tik_manager5_hub.views.send_review import SendReviewDialog
 
-__all__ = ["DccActions", "StructureActions", "VersionActions", "CategoryPicker"]
+__all__ = [
+    "CategoryPicker",
+    "DccActions",
+    "ReviewActions",
+    "StructureActions",
+    "VersionActions",
+]
 
 #: The shipped subproject types offered in New/Edit Subproject. A type typed by hand, or one an
 #: older project already uses (character, prop...), still works and is treated as an asset.
@@ -77,6 +88,9 @@ SUBPROJECT_TYPES = ("global", "asset", "shot", "sequence", "episode")
 ASSET_CATEGORIES = ("Model", "Assembly", "LookDev", "Rig")
 SHOT_CATEGORIES = ("Layout", "Animation", "Lighting", "Fx", "Comp")
 SHOT_TYPES = ("shot", "sequence", "episode", "season")
+
+#: A DCC started before artist review was installed answers no ``reviews`` calls.
+DCC_WITHOUT_REVIEWS = "Update Tik Manager in the DCC to send for review"
 
 #: What a subproject's type drives (TM5-158), shown under the Type field.
 TYPE_HINTS = {
@@ -906,6 +920,42 @@ class VersionActions:
             self.refresh_versions(version["id"])
             self.set_status("Saved the notes")
 
+    def resolve_review_note(self: MainWindow, version_id: str, note_id: str, answered: bool):
+        """Tick a review note as answered, by hand, or reopen it."""
+        self._write_review(
+            version_id, note_id, "reviews.resolve", note_ids=[note_id], reopen=not answered
+        )
+
+    def reply_to_review_note(
+        self: MainWindow, version_id: str, review_id: str, note_id: str, text: str
+    ):
+        self._write_review(
+            version_id, note_id, "reviews.note", review_id=review_id, text=text, reply_to=note_id
+        )
+
+    def _write_review(self: MainWindow, version_id: str, note_id: str, method: str, **params):
+        """Write to a review off the UI thread, then read the versions again (the row says
+        how many notes are open). The details' Review block says why it was refused."""
+        api = self.api
+
+        def done(_result):
+            block = self.details.review_of(version_id)
+            if block is not None:
+                block.written(note_id, reply=method == "reviews.note")
+            if self.api is api and any(
+                v["id"] == version_id for v in self.works_panel._all_versions
+            ):
+                self.refresh_versions()
+
+        def failed(exc):
+            block = self.details.review_of(version_id)
+            if block is not None:
+                block.refused(note_id, exc.message if isinstance(exc, HubError) else str(exc))
+            else:
+                self.fail(exc, "Could not write to the review")
+
+        self.background.run(lambda: api.call(method, **params), done, failed)
+
     def set_live(self: MainWindow, version: dict[str, Any]) -> None:
         try:
             self.api.call("publish_versions.set_live", publish_version_id=version["id"])
@@ -1287,6 +1337,13 @@ class VersionActions:
             promote = menu.addAction("Promote", lambda: self.promote(version))
             promote.setEnabled(not version.get("is_promoted") and not deleted)
             self.add_tracker_menu(menu, version["id"])
+        menu.addSeparator()
+        if in_review(version):
+            menu.addAction("Withdraw from Review", lambda: self.withdraw_review(version))
+        else:
+            send = menu.addAction("Send to Review", lambda: self.send_to_review(version))
+            send.setEnabled(not deleted)
+        menu.addSeparator()
         copy = self.add_locate_menu(menu, version["id"], version["kind"])  # TM5-159
         for element in version.get("elements") or ():
             path = str(element.get("abs_path") or "")
@@ -1744,7 +1801,325 @@ def dcc_gone(api: Any, failures: int) -> bool:
     return not pid_alive(pid) if pid else failures >= 3
 
 
-class DccActions:
+class ReviewActions:
+    """Sending versions for review and reviewing them (TM5-200). ``views.send_review`` is
+    imported only when a dialog that needs it opens, ``views.review_window`` (and with it the
+    drawing canvas and the frame cache) only when a review is opened."""
+
+    def _send_dialog(
+        self: MainWindow, options: dict[str, Any], version: dict[str, Any], **scene: Any
+    ) -> SendReviewDialog:
+        """The Send to Review dialog, whose Send sends ``version``."""
+        from tik_manager5_hub.views.send_review import SendReviewDialog
+
+        api = self.api
+        dialog = SendReviewDialog(self, options, version, **scene)
+        dialog.background = self.background
+        dialog.apply = lambda _d: api.call(
+            "reviews.send", version_id=version["id"], **dialog.chosen
+        )
+        return dialog
+
+    def send_to_review(self: MainWindow, version: dict[str, Any]) -> bool:
+        """The Send to Review dialog for a work version or publish version; True once sent."""
+        number = str(version.get("number_text") or "")
+        try:
+            options = self.ask_dcc("reviews.send_options", version_id=version["id"])
+            body = (version.get("record") or {}).get("body") or {}
+            if version["kind"] == "publish_version" and not body.get("previews"):
+                # Without a preview of its own, its work version's is what reviewers see.
+                source = body.get("work_version_id")
+                if source and not options["previews"]:
+                    options["previews"] = self._previews_of(source)
+        except HubError as exc:
+            self._cannot_send(exc)
+            return False
+        if options["state"] == "in_review":  # someone sent it since the list was read
+            self.refresh_versions(version["id"])
+            self.set_status(f"{number} is in review already")
+            return False
+        work = str((self.works_panel.selected_work() or {}).get("label", ""))
+        dialog = self._send_dialog(options, dict(version, label=f"{work} {number}".strip()))
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return False
+        self.refresh_versions(version["id"])
+        self.refresh(quiet=True)  # its task may have moved to Review
+        self.set_status(f"Sent {number} for review")
+        return True
+
+    def _previews_of(self: MainWindow, version_id: str) -> list[dict[str, Any]]:
+        """A publish version's work version's previews; none when they cannot be read (it
+        may be deleted, or not synced yet), which does not keep the publish from being sent."""
+        try:
+            return self.ask_dcc("reviews.send_options", version_id=version_id)["previews"]
+        except HubError:
+            return []
+
+    def _cannot_send(self: MainWindow, exc: HubError) -> None:
+        """Say why what to send could not be read."""
+        if exc.type == "MethodNotFound":
+            self.set_status(DCC_WITHOUT_REVIEWS, error=True)
+        else:
+            self.fail(exc, "Could not read what to send")
+
+    def withdraw_review(self: MainWindow, version: dict[str, Any]) -> None:
+        """Take a version back out of review; the engine says who may."""
+        api = self.api
+
+        def done(_result):
+            if self.api is api and any(
+                v["id"] == version["id"] for v in self.works_panel._all_versions
+            ):
+                self.refresh_versions()
+            self.load_review_queue()
+            self.set_status(f"Withdrew {version.get('number_text', '')} from review")
+
+        self.background.run(
+            lambda: api.call("reviews.withdraw", version_id=version["id"]),
+            done,
+            lambda exc: self.fail(exc, "Could not withdraw it"),
+        )
+
+    def open_review(
+        self: MainWindow,
+        version_ids: list[str],
+        start: str | None = None,
+        note_id: str | None = None,
+    ) -> None:
+        """Open the review window on ``version_ids``, at ``start`` and its note ``note_id``.
+        There is one review window: the one that is open is raised and moved there."""
+        from tik_manager5_hub.views.review_window import ReviewWindow
+
+        window = self.review_window
+        if window is None:
+            window = self.review_window = ReviewWindow(self, version_ids, start)
+            window.closed.connect(self._review_closed)
+        else:
+            window.set_queue(version_ids, start)
+        if note_id:
+            window.go_to_note(note_id)
+        window.show()
+        window.raise_()
+        window.activateWindow()
+        window.setFocus()  # its keys step frames: not the note box's until it is clicked
+
+    def review_shown(self: MainWindow, version_id: str, note_id: str = "") -> None:
+        """The details' Review button: in To review the window holds the whole queue, at
+        this version, as a double-click on its row; elsewhere it holds this version alone."""
+        waiting = self.tree_panel.review_ids()
+        ids = waiting if version_id in waiting else [version_id]
+        self.open_review(ids, version_id, note_id or None)
+
+    def _review_closed(self: MainWindow) -> None:
+        self.review_window = None
+
+    def close_review(self: MainWindow) -> bool:
+        """Close the review window: what it shows is the project that is being closed. False
+        when the reviewer keeps it open for what is not saved there."""
+        return self.review_window is None or self.review_window.close()
+
+    def review_written(self: MainWindow, version_id: str, decided: bool = False) -> None:
+        """The review window wrote to a version's review (a note, a tick, a decision): the
+        versions list, the details' Review block and To review follow. The project may have
+        been closed since."""
+        if not self.api.is_open:
+            return
+        if any(v["id"] == version_id for v in self.works_panel._all_versions):
+            self.refresh_versions()
+        if decided:
+            self.refresh(quiet=True)  # its task may have moved; To review is read after it
+        else:
+            self.load_review_queue()
+
+    def load_review_queue(self: MainWindow) -> None:
+        """Read what waits for this person's review, off the UI thread, for To review, which
+        is hidden for who may review nowhere here. One read at a time: asked again meanwhile,
+        it reads once more after. A DCC started before artist review was installed knows no
+        reviews: it is asked once."""
+        if not self.api.is_open or self._api_without_reviews is self.api:
+            return
+        if self._queue_loading:
+            self._queue_again = True
+            return
+        self._queue_loading, self._queue_again = True, False
+        api, handle = self.api, self.api.handle
+
+        def settled() -> bool:
+            """Read again if asked to; True when the answer is still for the open project."""
+            self._queue_loading = False
+            current = self.api is api and api.handle == handle
+            if self._queue_again or not current:
+                self.load_review_queue()
+            return current
+
+        def show(result):
+            if settled():
+                self.tree_panel.set_queue(result["rows"] if result["may_review"] else None)
+
+        def failed(exc):
+            unknown = getattr(exc, "type", "") == "MethodNotFound"
+            if unknown:
+                self._api_without_reviews = api
+            if not settled():
+                return
+            if unknown or getattr(exc, "type", "") == "PermissionDenied":
+                self.tree_panel.set_queue(None)
+            else:  # the last rows read stay
+                self.fail(exc, "Could not read what to review")
+
+        self.background.run(lambda: api.call("reviews.queue", handle=handle), show, failed)
+
+    def show_review_row(self: MainWindow, row: dict[str, Any]) -> None:
+        """Show the version picked in To review in the works list and the details. The row
+        does not say which work it is in, so its records are asked, off the UI thread."""
+        api, version_id = self.api, row["id"]
+        publish = row["row"]["kind"] == "publish_version"
+
+        def fetch():
+            parent = api.call("records.get", record_id=version_id)["parent_id"]
+            if publish:  # a publish version is in the work's publish
+                parent = api.call("records.get", record_id=parent)["parent_id"]
+            return parent
+
+        def picked() -> bool:
+            shown = self.tree_panel.selected_review()
+            return self.api is api and shown is not None and shown["id"] == version_id
+
+        def find(work_id):
+            """The work, once the tree has what its tab lists: for a publish version, its
+            publish too."""
+            if publish and all(
+                n["kind"] != "publish" or n["parent_id"] != work_id for n in self.nodes
+            ):
+                return None
+            return next((n for n in self.nodes if n["id"] == work_id), None)
+
+        def show(work_id):
+            if not picked():
+                return
+            work = find(work_id)
+            if work is None:  # made since the tree was read
+                self.reload()
+                work = find(work_id)
+            if work is None:
+                self._show_no_work()
+                self.review_row_not_here()
+                return
+            self.tree_panel.place_review(version_id, work["parent_id"], work_id)
+            tab = WorksPanel.PUBLISH if publish else WorksPanel.WORKS
+            self._review_asked = (work_id, tab, version_id)
+            self.reveal(work["parent_id"], work_id, version_id, tab)
+
+        def failed(exc):
+            if picked():
+                self._show_no_work()
+                self.fail(exc, "Could not show the version")
+
+        self.background.run(fetch, show, failed)
+
+    def _show_no_work(self: MainWindow) -> None:
+        """Empty the lists and the details: what they show is not the row picked."""
+        self.tree_panel.forget_place()
+        self.on_node_selected(None)
+        self.works_panel.set_works([])
+
+    def _review_pick(self: MainWindow, work: dict[str, Any] | None) -> str | None:
+        """The version of ``work`` picked in To review that is still to be shown, if any."""
+        row = self.tree_panel.selected_review()
+        if self._review_asked is None or row is None or work is None:
+            return None
+        asked = (work["id"], self.works_panel.tab, row["id"])
+        return row["id"] if self._review_asked == asked else None
+
+    def review_row_not_here(self: MainWindow) -> None:
+        """Say that the version picked in To review cannot be shown."""
+        row = (self.tree_panel.selected_review() or {}).get("row") or {}
+        self.set_status(
+            f"{row.get('work', '')} v{row.get('number', 0):03d} was deleted or is not synced "
+            "here yet."
+        )
+
+    def _open_notes_of(self: MainWindow, work_id: str | None) -> list[dict[str, Any]]:
+        """The work's open review notes, for the dialogs that make its next version."""
+        if not work_id:
+            return []
+        try:
+            return self.ask_dcc("reviews.open_notes", work_id=work_id)["notes"]
+        except HubError:  # an older sidecar: the version can still be made
+            return []
+
+    def _review_made(
+        self: MainWindow,
+        version_id: str | None,
+        answered: list[str],
+        send: dict[str, Any] | None = None,
+    ) -> str:
+        """Tick the notes a version just made answers, then send it for review when ``send``
+        (its note) is given. The version stays whatever is refused; returns why, or ""."""
+        api, problems = self.api, []
+
+        def step(doing: str, method: str, **params: Any) -> bool:
+            try:
+                self.background.wait(lambda: api.call(method, **params))
+            except (HubError, RuntimeError) as exc:
+                if getattr(exc, "type", "") == "MethodNotFound":
+                    problems.append(DCC_WITHOUT_REVIEWS)
+                else:
+                    problems.append(f"{doing}: {getattr(exc, 'message', exc)}")
+                return False
+            return True
+
+        if not version_id:
+            return ""
+        if answered and not step(
+            "Could not tick the notes", "reviews.resolve", note_ids=answered, by=version_id
+        ):
+            answered = []  # else sending is refused for the same reason
+        if send is not None:
+            doing = "Could not send it for review"
+            step(doing, "reviews.send", version_id=version_id, answered=answered, **send)
+        return " ".join(problems)
+
+    def _send_preview(self: MainWindow, version_id: str, preview_id: str, label: str) -> str:
+        """Send a work version with the preview just made of it, on the worker that made it;
+        returns why it was refused, or ""."""
+        try:
+            options = self.api.call("reviews.send_options", version_id=version_id)
+            if options["state"] == "in_review":  # sending again would keep the older preview
+                return (
+                    "Could not send it for review: this version is in review already. "
+                    "Withdraw it from review, then send it with the new preview."
+                )
+            self.api.call("reviews.send", version_id=version_id, preview=preview_id, note=label)
+        except HubError as exc:
+            if exc.type == "MethodNotFound":
+                return DCC_WITHOUT_REVIEWS
+            return f"Could not send it for review: {exc.message}"
+        return ""
+
+    def _ticked_last_time(self: MainWindow, key: str) -> bool:
+        return ui_state(self.settings).get(key) is True
+
+    def _remember_tick(self: MainWindow, key: str, on: bool) -> None:
+        """Keep a dialog's "Send to Review" tick for next time, per user."""
+        if on != self._ticked_last_time(key):
+            ui_state(self.settings)[key] = on
+            self.settings.save()
+
+    def _after_made(
+        self: MainWindow, result: dict[str, Any], done: str, problem: str, sent: bool = False
+    ) -> None:
+        """Show what a scene action made and, of its review part, that it was ``sent`` or
+        why it was refused."""
+        self._after_scene_action(result, done)
+        made = str(result.get("message") or done).rstrip(".")
+        if problem:
+            self.set_status(f"{made}. {problem}", error=True)
+        elif sent:
+            self.set_status(f"{made}. Sent for review.")
+
+
+class DccActions(ReviewActions):
     def attach_dcc(self: MainWindow) -> None:
         """Show the DCC bar, stay in front of the DCC, and follow its scene."""
         dcc = self.api.dcc
@@ -1808,11 +2183,14 @@ class DccActions:
 
     def dcc_gone(self: MainWindow) -> None:
         """The DCC this hub follows has exited (or crashed). A hub the DCC opened closes
-        with it; a hub that launched the DCC works on its own again (TM5-44)."""
+        with it, without asking about a review: nothing can be saved over a dead connection.
+        A hub that launched the DCC works on its own again (TM5-44)."""
         self.stop_dcc()
         if getattr(self, "_own_api", None) is not None:
             self.detach_launched_dcc()
             return
+        if self.review_window is not None:
+            self.review_window.leave()
         self.close()
 
     def own_by_dcc(self: MainWindow) -> bool:
@@ -1972,6 +2350,7 @@ class DccActions:
         *,
         with_format: bool = True,
         with_name: bool = False,
+        open_notes: list[dict[str, Any]] | None = None,
     ) -> FormDialog:
         dialog = FormDialog(self, title, where, action=action)
         dialog.background = self.background
@@ -1992,6 +2371,12 @@ class DccActions:
                 dialog.add_hint("format", default)
         dialog.add_notes("notes", "Notes", placeholder="What changed in this version?")
         dialog.require_notes("notes", self.notes_rule("work_version"))
+        if open_notes:
+            from tik_manager5_hub.views.send_review import OpenNotes
+
+            dialog.open_notes = OpenNotes()
+            dialog.add_widget(dialog.open_notes)
+            dialog.open_notes.set_notes(open_notes)
         self._add_plan_card(dialog)
         return dialog
 
@@ -2298,7 +2683,10 @@ class DccActions:
             return
         if not run_preflight(self, "increment"):
             return
-        dialog = self._scene_dialog("New Version", str(ctx.get("label", "")), "Save")
+        open_notes = self._open_notes_of(ctx.get("work_id"))
+        dialog = self._scene_dialog(
+            "New Version", str(ctx.get("label", "")), "Save", open_notes=open_notes
+        )
         _formats, default = self._formats()
         self._plan_next(dialog, ctx.get("work_id"), default)
         dialog.apply = lambda d: _ok(
@@ -2309,7 +2697,10 @@ class DccActions:
             )
         )
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            self._after_scene_action(dialog.result_value or {}, "Saved the next version")
+            result = dialog.result_value or {}
+            answered = dialog.open_notes.ticked() if open_notes else []
+            problem = self._review_made(result.get("work_version_id"), answered)
+            self._after_made(result, "Saved the next version", problem)
 
     def ingest_version(self: MainWindow, work: dict[str, Any] | None = None) -> None:
         """Save the open scene as the next version of ``work`` (the selected one unless
@@ -2363,9 +2754,11 @@ class DccActions:
         dialog.exec()
         self.refresh_dcc_state_later()
 
-    def create_preview(self: MainWindow) -> bool:
+    def create_preview(self: MainWindow, sent_next: bool = False) -> bool:
         """TM4's Create Preview (TM5-152): playblast the open scene, with the cameras, frame
-        range and resolution picked here, into a new preview of its work version."""
+        range and resolution picked here, into a new preview of its work version.
+        ``sent_next``: Send to Review asked for it and sends it, so the tick starts off,
+        whatever it was last time, and is not remembered."""
         ctx = (self.dcc_state or {}).get("context")
         if not ctx:
             return False
@@ -2399,6 +2792,10 @@ class DccActions:
         width, height = (list(options.get("resolution") or []) + [1920, 1080])[:2]
         dialog.add_text("resolution", "Resolution", f"{width}x{height}", "1920x1080")
         dialog.add_text("label", "Label", "", "blocking, for review, camera test...")
+        remembered = "preview_send_to_review"
+        dialog.add_check(
+            "send_review", "Send to Review", not sent_next and self._ticked_last_time(remembered)
+        )
 
         def read(d):
             start = _number(d.value("start"))
@@ -2427,24 +2824,37 @@ class DccActions:
 
         def apply(d):
             start, end, size = read(d)
-            return _ok(
+            label = d.value("label").strip()
+            made = _ok(
                 self.api.call(
                     "dcc.create_preview",
                     cameras=list(picked) or None,
                     start_frame=start,
                     end_frame=end,
                     resolution=list(size) if size else None,
-                    label=d.value("label").strip(),
+                    label=label,
                 )
             )
+            if not d.value("send_review"):
+                return made
+            # What the DCC says it previewed: its scene may have changed since the dialog
+            # opened, and someone else may have previewed the same version.
+            version_id, preview_id = made.get("version_id"), made.get("preview_id")
+            if not version_id or not preview_id:
+                problem = "Not sent to review: update Tik Manager in this DCC."
+                return dict(made, message="Made a preview.", review_problem=problem)
+            # Refused, the preview stays: failing here would have the artist make it again.
+            return dict(made, review_problem=self._send_preview(version_id, preview_id, label))
 
         dialog.apply = apply
         dialog.recheck()
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return False
-        self._after_scene_action(
-            dict(dialog.result_value or {}, work_id=ctx.get("work_id")), "Made a preview"
-        )
+        if not sent_next:
+            self._remember_tick(remembered, dialog.value("send_review"))
+        result = dict(dialog.result_value or {}, work_id=ctx.get("work_id"))
+        sent = "review_problem" in result  # the tick was on: sent, or refused with a reason
+        self._after_made(result, "Made a preview", result.pop("review_problem", ""), sent)
         return True
 
     def add_previews_menu(self: MainWindow, menu: QMenu, version: dict[str, Any]) -> None:
@@ -2491,9 +2901,19 @@ class DccActions:
         window = PublishWindow(self.api, self.background, parent=self)
         window.work_version_id = ctx.get("work_version_id")  # its folder shows (TM5-158)
         window.notes_min = self.notes_rule("publish")
+        window.show_open_notes(self._open_notes_of(ctx.get("work_id")))
+        remembered = "publish_send_to_review"
+        window.send_review.setChecked(self._ticked_last_time(remembered))
         window.load()
         if window.exec() == QDialog.DialogCode.Accepted and window.result:
-            self._after_scene_action(window.result, "Published")
+            send = window.send_review.isChecked()
+            self._remember_tick(remembered, send)
+            problem = self._review_made(
+                window.result.get("publish_version_id"),
+                window.open_notes.ticked() if window.open_notes else [],
+                {"note": window.notes.toPlainText().strip()} if send else None,
+            )
+            self._after_made(window.result, "Published", problem, send)
         else:
             self.refresh_dcc_state_later()
 

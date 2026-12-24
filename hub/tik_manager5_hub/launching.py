@@ -305,8 +305,9 @@ class LaunchActions:
             self.set_status(f"{name} started; it runs on its own (this hub follows another DCC).")
             return False
         root = self._root_to_reopen()
-        if self.api.is_open:
-            self.close_project()
+        if self.api.is_open and not self.close_project():
+            self.set_status(f"{name} started; it runs on its own (a review is still open).")
+            return False
         self._own_api = self.api
         self.api = api
         self.attach_dcc()
@@ -355,7 +356,7 @@ class LaunchActions:
         self.stop_dcc()
         self.disown()
         if self.api.is_open:
-            self.close_project()
+            self.close_project(gone=True)
         self.api, self._own_api = own, None
         self._dcc_state = None
         self.dcc_bar.hide()

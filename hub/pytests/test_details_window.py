@@ -56,7 +56,10 @@ def test_a_redraw_does_not_ask_the_engine_again(window, project, monkeypatch):
     real = window.api.call
 
     def counting(method, **params):
-        calls.append(method)
+        # To review asks access.can too, after each read of the tree: only Promote's count.
+        checks = [check["action"] for check in params.get("checks", ())]
+        if checks in ([], ["promote_publish_version"]):
+            calls.append(method)
         return real(method, **params)
 
     monkeypatch.setattr(window.api, "call", counting)

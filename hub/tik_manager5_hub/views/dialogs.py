@@ -143,7 +143,8 @@ class FormDialog(QDialog):
         and sets ``choice`` to ``key`` (Discard and Load beside New Version, then Load)."""
         button = QPushButton(label)
         button.setObjectName(f"choice_{key}")
-        set_role(button, "danger" if danger else "ghost")
+        if danger:
+            set_role(button, "danger")
 
         def chosen() -> None:
             if not self.cancel_button.isEnabled():  # busy, as in reject()
@@ -450,6 +451,7 @@ def confirm(
     detail: str = "",
     *,
     action: str = "OK",
+    cancel: str = "Cancel",
     danger: bool = False,
     apply: Callable[[FormDialog], Any] | None = None,
     background=None,
@@ -457,6 +459,7 @@ def confirm(
     """Ask a yes/no question; with ``apply`` the action runs inside the dialog, and with a
     ``background`` too off the UI thread (``FormDialog.background``)."""
     dialog = FormDialog(parent, title, question, action=action, danger=danger)
+    dialog.cancel_button.setText(cancel)
     if detail:
         card = QFrame()
         set_role(card, "card")

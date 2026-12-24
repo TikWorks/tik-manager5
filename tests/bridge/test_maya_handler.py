@@ -557,6 +557,28 @@ def test_shelf_new_version_and_publish_open_the_hubs_dialog(maya, project, monke
     assert result.ok and len(hubs.started) == 2
 
 
+def test_shelf_send_to_review_opens_the_hubs_dialog(maya, project, monkeypatch, hubs):
+    from tik_bridge.maya_setup import launch
+
+    cmds, _ = maya
+    told = []
+    monkeypatch.setitem(launch._STATE, "dialog", None)
+    monkeypatch.setattr(launch, "host", lambda: types.SimpleNamespace(runtime_dir="rt"))
+    monkeypatch.setattr(launch, "_flash", lambda message: None)
+    monkeypatch.setattr(launch, "_tell", told.append)
+    monkeypatch.setenv("TIK_PROJECT_ROOT", str(project["root"]))
+    assert launch.run_action("send_to_review") is None
+    assert told == ["Save the scene as a work first."] and hubs.started == []
+    session = Session(project["engine"], MayaHandler())
+    assert session.new_work(project["category"].id, "main", "first").ok
+    assert launch.run_action("send_to_review").ok
+    assert hubs.started[-1][0][-4:] == ["--runtime-dir", "rt", "--dialog", "review"]
+    assert not MayaHandler().current_scene().endswith("_v002.ma")
+    cmds.batch = True
+    assert not launch.run_action("send_to_review").ok  # no window, no dialog: says so
+    assert len(told) == 2 and len(hubs.started) == 1
+
+
 def test_a_new_or_opened_scene_drops_the_held_inputs(maya, monkeypatch):
     """File > New and File > Open replace the scene the held ingests went into; a save
     keeps it (TM5-175)."""

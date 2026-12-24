@@ -1871,6 +1871,7 @@ def _preview_registry(seen):
 
 
 def test_create_a_preview_of_the_open_work_version(project, handler):
+    from tik_bridge.dcc_host import result_dict
     from tik_manager5 import plugins
 
     seen = []
@@ -1897,6 +1898,9 @@ def test_create_a_preview_of_the_open_work_version(project, handler):
     assert preview["movies"][0].endswith("/main_review.mp4")
     assert preview["sequences"][0]["name"] == "shotCam"
     assert preview["settings"]["cameras"] == ["shotCam"]
+    sent = result_dict(result)  # which preview it was, for the hub to send to review
+    assert sent["version_id"] == version.id and sent["preview_id"] == preview["annotation_id"]
+    assert not {"version_id", "preview_id"} & set(result_dict(session.save()))
 
 
 def test_a_preview_without_its_movie_says_why(project, handler):
