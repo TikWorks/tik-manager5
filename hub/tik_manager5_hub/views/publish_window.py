@@ -137,6 +137,9 @@ class PublishWindow(QDialog):
         #: The work's open review notes to tick (TM5-200); None when it has none.
         self.open_notes: OpenNotes | None = None
         self._extract_values: dict[str, dict] = {}
+        #: The extracts the artist switched off, by key. Kept while a plan skips one by its
+        #: condition, whose box is then off without the artist.
+        self._off: set[str] = set()
         self._shown_extract: str | None = None
 
         outer = QVBoxLayout(self)
@@ -330,7 +333,6 @@ class PublishWindow(QDialog):
         # Read again after a failed publish: the extracts turned off and the values set for
         # this publish stay, as the notes, the reasons and the tracker choice do.
         self._keep_extract_values()
-        unchecked = self._switched_off()
         kept = self._extract_values
         self._shown_extract = None  # clearing the rows must not save the form again
         self.extracts.setRowCount(0)
@@ -338,9 +340,10 @@ class PublishWindow(QDialog):
         planned = {_key(e) for e in extracts}
         names = _names(extracts)
         self._extract_values = {k: v for k, v in kept.items() if k in planned}
+        self._off &= planned
         for extract in extracts:
             key = _key(extract)
-            self._add_extract(dict(extract, label=names[key]), checked=key not in unchecked)
+            self._add_extract(dict(extract, label=names[key]), checked=key not in self._off)
         if self.extracts.rowCount():
             self.extracts.selectRow(0)
         self._update_buttons()
@@ -581,7 +584,7 @@ class PublishWindow(QDialog):
                     _state_text(state, "" if state in ("ok", "running") else message)
                 )
                 item.setToolTip(event.get("detail") or message)
-                if state == "skipped" and key in self._skipped_extracts():
+                if state == "skipped":
                     item.setForeground(QColor(theme.current()["muted"]))
                 self.extracts.setItem(row, 2, item)
         self.status.setText(f"{name}: {STATES.get(state, (state, ''))[0]}")
@@ -701,12 +704,14 @@ class PublishWindow(QDialog):
     def _add_extract(self, extract: dict[str, Any], checked: bool = True) -> None:
         row = self.extracts.rowCount()
         self.extracts.insertRow(row)
+        key = _key(extract)
         optional = bool(extract.get("optional"))
         skipped = extract.get("state") == "skipped"  # its condition does not hold
         message = extract.get("message") or ""
         box = QCheckBox(extract["label"])
         box.setChecked(not skipped and (checked or not optional))  # a required one is always on
         box.setEnabled(optional and not skipped)
+        box.toggled.connect(lambda on: self._set_switched_off(key, not on))
         note = "" if optional else "\nEvery publish of this category writes it."
         if skipped:
             note = f"\n{message}"
@@ -717,7 +722,7 @@ class PublishWindow(QDialog):
         hl.addWidget(box)
         self.extracts.setCellWidget(row, 0, holder)
         writes = QTableWidgetItem(", ".join(extract.get("outputs") or []) or "-")
-        writes.setData(Qt.ItemDataRole.UserRole, _key(extract))
+        writes.setData(Qt.ItemDataRole.UserRole, key)
         writes.setData(Qt.ItemDataRole.UserRole + 1, extract)
         self.extracts.setItem(row, 1, writes)
         state = QTableWidgetItem(_state_text("skipped", message) if skipped else STATES["idle"][0])
@@ -737,8 +742,16 @@ class PublishWindow(QDialog):
         """The extracts whose condition does not hold: the publish skips them by itself."""
         return {_key(e) for e in self._planned_extracts() if e.get("state") == "skipped"}
 
+    def _set_switched_off(self, key: str, off: bool) -> None:
+        """The artist's click on an extract's box."""
+        if off:
+            self._off.add(key)
+        else:
+            self._off.discard(key)
+
     def _switched_off(self) -> list[str]:
-        """The extracts the artist switched off, by their key."""
+        """The extracts to leave out of this publish because the artist switched them off, by
+        their key. One its condition skips is not among them."""
         skipped = self._skipped_extracts()
         return [
             key

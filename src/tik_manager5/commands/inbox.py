@@ -36,7 +36,7 @@ from tik_manager5.inbox import (
     reject,
     validate,
 )
-from tik_manager5.workflows import WorkflowError
+from tik_manager5.workflows import WorkflowError, step_reason
 
 
 def register(subparsers) -> None:
@@ -201,7 +201,8 @@ def run_validate(args: argparse.Namespace) -> int:
     workflow = report.workflow or {}
     print(f"Workflow: {workflow.get('name', '?')} (version {workflow.get('version', '?')})")
     for step in report.steps:
-        message = f": {step['message']}" if step.get("message") else ""
+        reason = step_reason(step["state"], step.get("message") or "")
+        message = f": {reason}" if reason else ""
         print(f"  {step['step']}: {step['state']}{message}")
     for problem in report.problems:
         print(f"  problem: {problem}")

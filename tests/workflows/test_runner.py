@@ -21,6 +21,7 @@ from tik_manager5.workflows import (
     Condition,
     RunDir,
     Step,
+    StepResult,
     Workflow,
     WorkflowError,
     WorkflowRunner,
@@ -291,6 +292,14 @@ def test_the_record_says_why_each_step_did_not_run(tmp_path):
         "gone": ("unavailable", "Not available in maya."),
         "check": ("skipped", why),
     }
+
+
+@pytest.mark.parametrize("state", ["ok", "warning", "failed", "blocked", "unavailable"])
+def test_only_a_skipped_step_drops_skipped_from_its_reason(state):
+    said = "Skipped: 3 objects have no UVs"
+    assert StepResult("uvs", "uvs", "validator", state=state, message=said).reason == said
+    skipped = StepResult("uvs", "uvs", "validator", state="skipped", message=said)
+    assert skipped.reason == "3 objects have no UVs"
 
 
 def test_left_out_steps_know_what_they_would_have_written():

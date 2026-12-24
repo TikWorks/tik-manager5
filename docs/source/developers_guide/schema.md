@@ -668,11 +668,14 @@ version is written, each `{hook, version, sha256, scope, origin, phase}`; what t
 the publish version's `hooks` annotation.
 
 `state` is what the step did (`ok`, `warning`, `failed` but ignored by the artist, `skipped`
-by its condition, by the artist's switch or because a step before it did not run,
-`unavailable` when its plugin is not loaded in the running DCC; decision 0019). A `skipped` or
-`unavailable` step says why in `message`, in the words a skipped validation has in `validations`
-(`Skipped: metadata stage is "blocking".`); publish versions made before this have none. `cached` marks a step reused from an earlier, failed attempt (its inputs
-hash matched). Publish versions made before workflows, or without the plugin runner, have no
+by its condition, by the artist's switch, because a step before it did not run or by the
+extract itself while it ran, `unavailable` when its plugin is not loaded in the running DCC;
+decision 0019). A `skipped` or `unavailable` step says why in `message`:
+`Skipped: metadata stage is "blocking".`, `Switched off for this publish.`,
+`Not available in maya.`, or the plugin's own words when the extract skipped itself. The text
+is for people: do not parse it, read `state`. Publish versions made before this have no
+`message`. `cached` marks a step reused from an earlier, failed attempt (its inputs hash
+matched). Publish versions made before workflows, or without the plugin runner, have no
 `workflow` key.
 
 Run directories (what each step did, for resuming) are per machine and outside the project

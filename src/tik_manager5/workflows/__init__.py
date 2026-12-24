@@ -65,6 +65,7 @@ from tik_manager5.workflows.runner import (
     WorkflowRunner,
     WorkflowRunResult,
     run_action,
+    step_reason,
 )
 from tik_manager5.workflows.runs import RUNS_ENV, RunDir, default_runs_root
 
@@ -109,6 +110,7 @@ __all__ = [
     "with_hooks",
     "with_scene_fallback",
     "run_action",
+    "step_reason",
 ]
 
 

@@ -96,6 +96,7 @@ __all__ = [
     "InProcessHost",
     "WorkflowRunner",
     "run_action",
+    "step_reason",
 ]
 
 _VALIDATION_STATES = {
@@ -106,6 +107,12 @@ _VALIDATION_STATES = {
 
 #: ``prepare()`` returns the output folder, or ``(folder, publish version number)``.
 Prepared = Any
+
+
+def step_reason(state: str, message: str) -> str:
+    """A step's message for a line that already says its state: a skipped step's without the
+    "Skipped: " it may start with, any other step's whole."""
+    return message.removeprefix("Skipped: ") if state == "skipped" else message
 
 
 @dataclass
@@ -142,8 +149,8 @@ class StepResult:
 
     @property
     def reason(self) -> str:
-        """``message`` for a line that already says the step was skipped."""
-        return self.message.removeprefix("Skipped: ")
+        """``message`` for a line that already says the state (:func:`step_reason`)."""
+        return step_reason(self.state, self.message)
 
     @property
     def vetoed(self) -> bool:

@@ -644,6 +644,53 @@ def test_values_set_for_an_extract_that_is_now_skipped_are_not_sent(qtbot):
     assert window.options()["settings"] == {}
 
 
+def test_a_refused_value_of_a_skipped_extract_does_not_stop_the_publish(qtbot):
+    window, api = _publish_window(qtbot, STEPS_PLAN)
+    window.notes.setPlainText("Final")
+    window.extracts.selectRow(window._extract_row("alembic"))
+    window.form.editors[("step",)][0].setText("fast")
+    window.publish()
+    assert "fast is not a number" in window.problem.text()
+    assert "dcc.publish_start" not in [method for method, _params in api.calls]
+    source, abc, second = STEPS_PLAN["extracts"]
+    skipped = dict(abc, state="skipped", message='Skipped: metadata stage is "blocking".')
+    api.plan = dict(STEPS_PLAN, extracts=[source, skipped, second])
+    window.load()
+    for shown in ("source", "alembic"):  # the refused text is remembered, or in the form
+        window.extracts.selectRow(window._extract_row(shown))
+        window.publish()
+        assert api.calls[-1][0] == "dcc.publish_start" and api.calls[-1][1]["settings"] == {}
+        assert window.problem.text() == ""
+        window._timer.stop()
+        window._set_busy(False)
+
+
+def test_an_extract_switched_off_stays_off_after_its_condition_skipped_it(qtbot):
+    window, api = _publish_window(qtbot, STEPS_PLAN)
+    source, abc, second = STEPS_PLAN["extracts"]
+    why = 'Skipped: metadata stage is "blocking".'
+    skipped = dict(STEPS_PLAN, extracts=[source, dict(abc, state="skipped", message=why), second])
+
+    def failed_publish(plan):
+        api.plan = plan
+        window._finished({"ok": False, "message": "boom"})  # reads the plan again
+
+    _extract_box(window, "alembic").setChecked(False)
+    for _again in range(2):
+        failed_publish(skipped)
+        assert _extract_state(window, "alembic") == (why, True)
+        assert window.options()["skip"] == []  # its condition skips it, not the artist
+    failed_publish(STEPS_PLAN)
+    assert not _extract_box(window, "alembic").isChecked()
+    assert _extract_box(window, "alembic-2").isChecked()
+    assert window.options()["skip"] == ["alembic"]
+    # Switched on again by the artist, it stays on the same way.
+    _extract_box(window, "alembic").setChecked(True)
+    failed_publish(skipped)
+    failed_publish(STEPS_PLAN)
+    assert _extract_box(window, "alembic").isChecked() and window.options()["skip"] == []
+
+
 @pytest.mark.parametrize(
     ("message", "shown"),
     [
@@ -659,7 +706,7 @@ def test_a_skipped_extract_says_skipped_once(qtbot, message, shown):
         {"step": "alembic", "plugin": "alembic", "kind": "extractor"}
         | {"state": "skipped", "message": message}
     )
-    assert window.extracts.item(1, 2).text() == shown
+    assert _extract_state(window, "alembic") == (shown, True)  # muted, as if the plan had said it
 
 
 def test_two_plugins_with_one_label_keep_it(qtbot):
