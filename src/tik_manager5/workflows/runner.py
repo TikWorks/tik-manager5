@@ -141,6 +141,11 @@ class StepResult:
         return self.kind == "validator" and self.state == "failed" and not self.ignored
 
     @property
+    def reason(self) -> str:
+        """``message`` for a line that already says the step was skipped."""
+        return self.message.removeprefix("Skipped: ")
+
+    @property
     def vetoed(self) -> bool:
         """A hook stopped the publish here."""
         return self.kind == "action" and self.state == "failed"
@@ -275,7 +280,8 @@ class WorkflowRunResult:
     def provenance(self) -> dict[str, Any]:
         """What a publish version records: the workflow's name, version and content
         hash, and every step's plugin pinned by version and source hash (a left-out
-        step's too, when its plugin is loaded)."""
+        step's too, when its plugin is loaded). A step that was skipped or is unavailable
+        keeps its ``message``, which says why."""
         states = {r.step: r for r in self.steps}
         by_id: dict[str, BoundStep | LeftOut] = {s.id: s for s in self.workflow.steps}
         by_id.update((s.id, s) for s in self.workflow.left_out)
@@ -286,6 +292,8 @@ class WorkflowRunResult:
             entry.pop("source", None)
             result = states.get(bound.id)
             entry["state"] = result.state if result is not None else "blocked"
+            if result is not None and result.state in ("skipped", "unavailable") and result.message:
+                entry["message"] = result.message
             if result is not None and result.cached:
                 entry["cached"] = True
             if result is not None and result.settings and result.settings.get("sources"):

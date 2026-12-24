@@ -2224,7 +2224,7 @@ class Session:
                 if step.target == "scene" or step.state == "failed":
                     out.append("%s: %s" % (step.plugin, step.message))
             elif step.kind == "extractor" and step.state not in ("ok", "blocked", "unavailable"):
-                out.append("%s %s: %s" % (step.plugin, step.state, step.message))
+                out.append("%s %s: %s" % (step.plugin, step.state, step.reason))
         if _preview_without_movie(result.steps):
             note = self.no_movie_note()
             if note:
@@ -2327,7 +2327,8 @@ class Session:
         """What a publish of the open work version will do, for the publish window: the
         work and about which publish version it becomes, every check (idle, not run yet)
         and every extract with its settings, the files it writes and whether the artist may
-        switch it off. Nothing runs and nothing is written."""
+        switch it off. A check or an extract whose step's condition does not hold is
+        ``skipped``, with the reason as its message. Nothing runs and nothing is written."""
         ctx = self.context()
         if ctx is None:
             return {"ok": False, "message": "Save this scene as a Tik Manager work version first."}
@@ -2355,6 +2356,8 @@ class Session:
                         "step": "scene",
                         "plugin": "scene",
                         "label": "Scene file",
+                        "state": "idle",
+                        "message": "",
                         "optional": False,
                         "outputs": [os.path.basename(ctx.scene_path)],
                         "settings": {},
@@ -2416,11 +2419,14 @@ class Session:
                 plugin, _StepView(step), None, context, getattr(workflow, "builtin", True)
             )
             values = resolved.values
+            skipped = _unmet(runner, info, context, step.when, step.settings)
             extracts.append(
                 {
                     "step": step.id,
                     "plugin": step.plugin,
                     "label": info.label,
+                    "state": "skipped" if skipped else "idle",
+                    "message": skipped,
                     "optional": bool(getattr(plugin, "optional", False)),
                     "description": _first_paragraph(info.plugin),
                     "outputs": [
@@ -3687,10 +3693,10 @@ def _scene_validator_steps(workflow, runner) -> list:
 
 
 def _unmet(runner, info, context, when, settings) -> str:
-    """Why a publish skips a check whose condition is ``when``, in the publish's own words, or
-    "" when it runs. Every condition reads the metadata, the step's settings or the category,
-    work and DCC, all known before the publish. A plugin that cannot start reads "": running
-    it says why."""
+    """Why a publish skips a check or an extract whose condition is ``when``, in the publish's
+    own words, or "" when it runs. Every condition reads the metadata, the step's settings or
+    the category, work and DCC, all known before the publish. A plugin that cannot start
+    reads "": running it says why."""
     if when is None:
         return ""
     from tik_manager5.workflows import Step

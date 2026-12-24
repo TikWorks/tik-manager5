@@ -1329,6 +1329,7 @@ def test_an_optional_extract_of_a_workflow_file_can_be_switched_off(file_session
     assert steps["source"] == "ok"
     assert [e["role"] for e in result.publish_version.body["elements"]] == ["source"]
     assert "alembic skipped: Switched off for this publish." in result.details
+    assert _recorded_steps(result)["abc"]["message"] == "Switched off for this publish."
 
 
 def test_a_plugin_name_switches_off_every_step_of_it_and_an_id_only_one(file_session, project):
@@ -1470,6 +1471,59 @@ def test_a_check_whose_condition_does_not_hold_is_skipped_as_the_publish_skips_i
     said = {e["step"]: e for e in file_session.progress if e["kind"] == "validator"}
     assert said["strict_again"]["state"] == "skipped"
     assert said["strict_again"]["message"] == planned["strict_again"]["message"]
+
+
+def _condition_on_abc(project, **when):
+    """The extract ``abc`` runs only when ``when`` holds; ``abc_check`` needs its file."""
+    from tik_manager5.workflows.model import Condition
+
+    condition = Condition(**when)
+    _rewrite_workflow(
+        project,
+        lambda steps: [
+            dataclasses.replace(s, when=condition) if s.id == "abc" else s for s in steps
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    ("when", "why"),
+    [
+        (
+            {"source": "context", "key": "dcc", "op": "equals", "value": "houdini"},
+            'context dcc is "maya".',
+        ),
+        (
+            {"source": "setting", "key": "sub_steps", "op": "not_equals", "value": 1},
+            "setting sub_steps is 1.",
+        ),
+    ],
+)
+def test_an_extract_whose_condition_does_not_hold_says_why_before_and_after_the_publish(
+    file_session, project, when, why
+):
+    _condition_on_abc(project, **when)
+    planned = {e["step"]: e for e in file_session.publish_plan()["extracts"]}
+    assert (planned["source"]["state"], planned["source"]["message"]) == ("idle", "")
+    assert (planned["abc"]["state"], planned["abc"]["message"]) == ("skipped", f"Skipped: {why}")
+
+    result = file_session.publish(notes="n")
+    steps = _recorded_steps(result)
+    assert (steps["abc"]["state"], steps["abc"]["message"]) == ("skipped", f"Skipped: {why}")
+    assert steps["abc_check"]["state"] == "skipped"
+    assert steps["abc_check"]["message"].endswith(" did not run.")
+    assert "message" not in steps["source"]
+    said = [e for e in file_session.progress if e["step"] == "abc"][-1]
+    assert said["message"] == planned["abc"]["message"]
+    # What ``tik publish`` prints too.
+    assert f"alembic skipped: {why}" in result.details
+
+
+def test_an_extract_whose_condition_holds_is_planned_to_run(file_session, project):
+    _condition_on_abc(project, source="context", key="dcc", op="equals", value="maya")
+    planned = {e["step"]: e["state"] for e in file_session.publish_plan()["extracts"]}
+    assert planned == {"source": "idle", "abc": "idle"}
+    assert _recorded_steps(file_session.publish(notes="n"))["abc"]["state"] == "ok"
 
 
 def test_a_check_whose_condition_holds_still_runs(file_session, project):

@@ -197,8 +197,11 @@ the advanced publish in the order they run, with the same buttons and settings.
 - When one extract or validation is in the publish twice, each has its own row, with the step's name behind it. The
   artist can switch off, set, run or ignore one without touching the other.
 - A step whose condition does not hold is skipped by the publish. That is not a failure.
-- A validation whose condition does not hold says **Skipped**, with the reason, as soon as the window opens. **Validate
-  All** does not run it, it never stops the publish, and nobody has to say why it may be ignored.
+- A validation or an extract whose condition does not hold says **Skipped**, with the reason, as soon as the window
+  opens. The artist cannot switch such an extract on.
+- **Validate All** does not run a skipped validation, it never stops the publish, and nobody has to say why it may be
+  ignored.
+- The publish version keeps the reason for every step that was skipped.
 
 ## Good to know
 

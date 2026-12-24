@@ -2781,11 +2781,14 @@ PublishPlan = {
   modified: boolean, scene_hash: string | null,
   validations: Check[],                  // state "idle" (or "unavailable", or "skipped" when
                                          // the step's condition does not hold)
-  extracts: {step, plugin, label, optional, description, outputs: string[],
+  extracts: {step, plugin, label, state: "idle" | "skipped", message: string,
+             optional, description, outputs: string[],
              settings: CatalogPlugin["settings"], values: object,
              sources: {[dotted_key: string]: {source: "studio" | "project" | "workflow"
                        | "category" | "metadata" | "artist", key?: string, from?: string}}}[],
-                                         // where each value came from (TM5-169)
+                                         // skipped: the step's condition does not hold, with
+                                         // the reason in message; sources: where each value
+                                         // came from (TM5-169)
   trackers: {tracker, label, task_id, task, status, statuses: string[], default}[],
                                          // the tracker task the publish posts to, its
                                          // status at the last sync, what the artist may

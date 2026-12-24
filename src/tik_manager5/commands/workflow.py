@@ -396,7 +396,7 @@ def run_run(args: argparse.Namespace) -> int:
     print(f"{workflow.name} v{workflow.version} for {args.dcc} into {args.output}")
     for r in result.steps:
         cached = " (reused)" if r.cached else ""
-        message = f": {r.message}" if r.message else ""
+        message = f": {r.reason}" if r.reason else ""
         print(f"  {r.step}: {r.state}{cached}{message}")
     for warning in result.warnings:
         print(f"  warning: {warning}")

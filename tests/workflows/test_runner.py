@@ -236,6 +236,7 @@ def test_a_step_whose_plugin_is_not_loaded_is_left_out(tmp_path):
         "plugin": "houdini_only",
         "kind": "validator",
         "state": "unavailable",
+        "message": "Not available in maya.",
     }
 
 
@@ -257,6 +258,39 @@ def test_a_step_marked_off_is_left_out_as_skipped(tmp_path):
     recorded = result.provenance()["steps"][1]
     assert (recorded["kind"], recorded["state"]) == ("extractor", "skipped")
     assert recorded["version"] == "1" and "sha256" in recorded
+
+
+def test_the_record_says_why_each_step_did_not_run(tmp_path):
+    """Its condition, the skip of the step it needs, the artist's switch, or the DCC; a step
+    that ran keeps no message."""
+
+    class NeedsAlembic(Alembic):
+        name = "needs_alembic"
+        role = "again"
+        requires = ("alembic",)
+
+    never = Condition("metadata", "stage", "not_equals", "blocking")
+    wf = workflow(
+        Step("source", "source"),
+        Step("abc", "alembic", when=never),
+        Step("again", "needs_alembic", after=("abc",)),
+        Step("off", "alembic", off=True, produces=("other",)),
+        Step("gone", "gone", kind="extractor", produces=("fbx",)),
+        Step("check", "strict", when=never, after=("source",)),
+    )
+    runner = WorkflowRunner(registry(Source, Alembic, NeedsAlembic, Strict), "maya")
+    context = runner.context(metadata={"stage": "blocking"})
+    result = runner.run_workflow(wf, context, output_dir=tmp_path)
+    recorded = {s["id"]: (s["state"], s.get("message")) for s in result.provenance()["steps"]}
+    why = 'Skipped: metadata stage is "blocking".'
+    assert recorded == {
+        "source": ("ok", None),
+        "abc": ("skipped", why),
+        "again": ("skipped", f"Skipped: {result.workflow.step('abc').info.label} did not run."),
+        "off": ("skipped", "Switched off for this publish."),
+        "gone": ("unavailable", "Not available in maya."),
+        "check": ("skipped", why),
+    }
 
 
 def test_left_out_steps_know_what_they_would_have_written():

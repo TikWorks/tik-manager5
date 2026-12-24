@@ -600,6 +600,68 @@ def test_a_check_whose_condition_does_not_hold_reads_as_skipped(qtbot):
     assert row() == ("Skipped", "muted", why, True, False) and window.blocking() == []
 
 
+def _extract_state(window, step):
+    """The State cell of an extract's row: its text, and whether it is muted."""
+    item = window.extracts.item(window._extract_row(step), 2)
+    return item.text(), item.foreground().color() == QColor(theme.current()["muted"])
+
+
+@pytest.mark.parametrize("optional", [True, False])
+def test_an_extract_whose_condition_does_not_hold_reads_as_skipped(qtbot, optional):
+    why = 'Skipped: metadata stage is "blocking".'
+    skipped = dict(
+        STEPS_PLAN["extracts"][2], state="skipped", message=why, optional=optional, step="abc"
+    )
+    plan = dict(STEPS_PLAN, extracts=[*STEPS_PLAN["extracts"][:2], skipped])
+    window, api = _publish_window(qtbot, plan)
+    assert _extract_state(window, "abc") == (why, True)
+    assert _extract_state(window, "alembic") == ("Not run", False)
+    box = _extract_box(window, "abc")
+    assert not box.isEnabled() and not box.isChecked()
+    window.extracts.selectRow(window._extract_row("abc"))
+    assert not window.form.isEnabled()  # a value could make a condition on it hold
+    window.extracts.selectRow(window._extract_row("alembic"))
+    assert window.form.isEnabled()
+    # The publish says why it is skipped: the artist did not switch it off.
+    assert window.options()["skip"] == []
+    window._show_event(
+        {"step": "abc", "plugin": "alembic", "kind": "extractor", "state": "skipped"}
+        | {"message": why}
+    )
+    assert _extract_state(window, "abc") == (why, True)
+    window.show_plan(STEPS_PLAN | {"extracts": [dict(skipped, state="idle", message="")]})
+    assert _extract_box(window, "abc").isChecked()  # its condition holds now
+    assert _extract_state(window, "abc") == ("Not run", False)
+
+
+def test_values_set_for_an_extract_that_is_now_skipped_are_not_sent(qtbot):
+    window, _api = _publish_window(qtbot, STEPS_PLAN)
+    window.extracts.selectRow(window._extract_row("alembic"))
+    window.form.editors[("step",)][0].setText("0.5")
+    source, abc, _second = STEPS_PLAN["extracts"]
+    skipped = dict(abc, state="skipped", message="Skipped: setting step is 1.0.")
+    window.show_plan(dict(STEPS_PLAN, extracts=[source, skipped]))
+    assert window.options()["settings"] == {}
+
+
+@pytest.mark.parametrize(
+    ("message", "shown"),
+    [
+        ('Skipped: metadata stage is "blocking".', 'Skipped: metadata stage is "blocking".'),
+        ("Skipped: USD did not run.", "Skipped: USD did not run."),
+        ("Switched off for this publish.", "Skipped: Switched off for this publish."),
+        ("No camera.", "Skipped: No camera."),
+    ],
+)
+def test_a_skipped_extract_says_skipped_once(qtbot, message, shown):
+    window, _api = _publish_window(qtbot, STEPS_PLAN)
+    window._show_event(
+        {"step": "alembic", "plugin": "alembic", "kind": "extractor"}
+        | {"state": "skipped", "message": message}
+    )
+    assert window.extracts.item(1, 2).text() == shown
+
+
 def test_two_plugins_with_one_label_keep_it(qtbot):
     """Only two steps of one plugin need more than the label."""
     checks = [_check("naming", "naming", "Naming"), _check("names", "names", "Naming")]

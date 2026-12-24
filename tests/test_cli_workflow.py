@@ -165,6 +165,22 @@ def test_a_step_this_dcc_cannot_run_is_a_warning_and_listed_in_the_plan(show, ca
     assert "  2. copy: extractor copy 1 (after ghost)" in out.splitlines()
 
 
+def test_a_run_says_once_that_a_step_was_skipped(show, capsys, tmp_path):
+    root, plugins = show
+    folder = root / ".tik" / "workflows"
+    folder.mkdir()
+    never = {"metadata": "stage", "not_equals": "blocking"}
+    steps = [
+        {"id": "copy", "plugin": "copy", "kind": "extractor"},
+        {"id": "again", "plugin": "copy", "kind": "extractor", "when": never, "produces": ["b"]},
+    ]
+    (folder / "rig.json").write_text(json.dumps({"name": "rig", "steps": steps}))
+    args = ["workflow", "run", root, "rig", "--dcc", "maya", "--output", tmp_path / "out"]
+    code, out, _ = _run(capsys, *args, "--metadata", "stage=blocking", *_p(plugins))
+    assert code == 0, out
+    assert '  again: skipped: metadata stage is "blocking".' in out.splitlines()
+
+
 def test_format_rewrites_canonically(show, capsys):
     root, _plugins = show
     folder = root / ".tik" / "workflows"

@@ -23,13 +23,15 @@ The workflow file format does not change. A project with no workflow file publis
 1. **The window follows the workflow.** The publish window, Validate and the checks after a save use
    the selected workflow file's validator and extract steps, in its order. A validator step whose
    condition does not hold is `skipped` there too, with the condition as the reason: it does not run,
-   never blocks Publish and asks for no reason to ignore it. A condition reads the metadata, the
+   never blocks Publish and asks for no reason to ignore it. An extract step whose condition does not
+   hold reads the same, and the artist cannot switch it on. A condition reads the metadata, the
    step's settings or the category, work name and DCC, which are all known before the publish.
 2. **The artist's choices apply.** An optional extract can be switched off, and settings can be
    changed for one publish. A choice, an ignored check included, names a step by its id, or every
    step of a plugin by the plugin's name. A name that is a step's id means that step only: the graph
    names the first step of a plugin after it. The publish window has a row per step and sends the
-   id. A step switched off is recorded as `skipped`.
+   id. A step switched off is recorded as `skipped`. The publish version keeps the reason
+   (`message`) of every step that was skipped or is not in this DCC.
 3. **A step this DCC cannot run is left out.** When its plugin is not loaded in the running DCC, the
    step does not run and is recorded as `unavailable`. Steps that only run after it still run.
    The artist is told as in a category: a missing validator is a check the window shows as
