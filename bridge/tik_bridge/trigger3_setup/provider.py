@@ -1139,6 +1139,30 @@ def provider_class():
                 )
             return reference(published.parent_id, entry, v=_number(published), **_tag(ref))
 
+        def publish_snapshot(self, place: dict, name: str, path, notes: str = "") -> str:
+            """A file published as it is (Tik Manager's Direct Publish) as ``name`` at
+            ``place`` (:meth:`place_slots`); the reference of the publish, following its
+            LIVE. Tik Manager names the published file, so a reader resolves the
+            reference and never goes by the file's old name. Nothing is asked. Raises
+            LookupError with Tik Manager's sentence when it is refused."""
+            from tik_manager5.core.errors import TikError
+
+            source = str(path)
+            engine = engine_for(str(place.get("root") or ""))
+            if engine is None:
+                raise LookupError("%s is no Tik Manager project" % place.get("root"))
+            if not os.path.isfile(source):
+                raise LookupError("there is no file at %s" % source)
+            said = notes.strip() or "%s from Trigger" % os.path.basename(source)
+            try:
+                work, _version, _published = engine.direct_publish(
+                    str(place.get("category_id") or ""), name.strip(), source, said
+                )
+            except (ValueError, OSError, TikError) as error:
+                raise LookupError(str(error) or type(error).__name__) from error
+            publish = engine.publish_of(work.id)
+            return reference(publish.id, "snapshot", via="live", **self._project_tag(engine))
+
         def publish_document(self, ref, extras=None, notes: str = "") -> str:
             """One publish of a document's work version (:meth:`new_document_work`), with
             ``extras`` (``{element: file}``, each copied in: Shape Author's pack beside

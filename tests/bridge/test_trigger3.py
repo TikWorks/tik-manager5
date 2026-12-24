@@ -1852,3 +1852,48 @@ def test_a_document_alone_is_published_as_it_is(trigger, project):
     found = fake_trigger.parse(published)
     assert found.via == "live" and found.role == "face_scheme"
     assert Path(str(vcs.resolve(found).path)).read_text() == "{}"
+
+
+# -- a file published as it is (tikworks' Auto Face spec §16: the skin's texture) ---------------
+
+
+def test_a_file_is_published_as_a_snapshot_at_a_place(trigger, project, tmp_path):
+    vcs = provider.register()()
+    picture = tmp_path / "anna_skin.png"
+    picture.write_bytes(b"\x89PNG the skin")
+
+    published = vcs.publish_snapshot(_place(project), "anna_skin", str(picture), "From photos")
+
+    found = fake_trigger.parse(published)
+    assert found.via == "live" and found.role == "snapshot" and "project=" in published
+    there = Path(str(vcs.resolve(found).path))
+    assert there.suffix == ".png"  # Tik Manager names the file: go by the reference
+    assert there.read_bytes() == b"\x89PNG the skin"
+    assert picture.exists()  # copied in, never moved
+    version = project["engine"].resolve(found.item, None, via="live")
+    assert version.body["notes"] == "From photos"
+
+
+def test_a_snapshot_asks_nothing_and_says_why_it_was_refused(trigger, project, tmp_path):
+    vcs = provider.register()()
+    picture = tmp_path / "anna_skin.png"
+    picture.write_bytes(b"x")
+
+    with pytest.raises(LookupError, match="no Tik Manager project"):
+        vcs.publish_snapshot({"root": "/nowhere/at/all", "category_id": "c"}, "a", str(picture))
+    with pytest.raises(LookupError):
+        vcs.publish_snapshot(dict(_place(project), category_id="none"), "a", str(picture))
+    with pytest.raises(LookupError, match="no file"):
+        vcs.publish_snapshot(_place(project), "a", str(tmp_path / "gone.png"))
+
+
+def test_a_snapshot_without_notes_gets_the_provider_s_own(trigger, project, tmp_path):
+    vcs = provider.register()()
+    picture = tmp_path / "anna_skin.png"
+    picture.write_bytes(b"x")
+
+    published = vcs.publish_snapshot(_place(project), "anna_skin", str(picture))
+
+    found = fake_trigger.parse(published)
+    version = project["engine"].resolve(found.item, None, via="live")
+    assert version.body["notes"] == "anna_skin.png from Trigger"

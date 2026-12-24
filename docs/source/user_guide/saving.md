@@ -109,3 +109,6 @@ empty row takes it. To send one row somewhere else, select the row, then pick it
 name the works get.
 
 Tik Manager remembers the places for each tool and project, and offers them the next time.
+
+A tool may publish a file beside a row's work without a row of its own. Auto Face does so with the skin's
+texture: it is published as it is (a snapshot publish) in the Model row's category.
