@@ -1424,6 +1424,97 @@ def test_an_ignored_step_keeps_its_reason_on_the_publish_version(file_session):
     assert strict["ignored"] and strict["reason"] == "Known; Fixed on the farm"
 
 
+def _condition_on_strict(project, **when):
+    """The step ``strict_again`` runs only when ``when`` holds."""
+    from tik_manager5.workflows.model import Condition
+
+    condition = Condition(**when)
+    _rewrite_workflow(
+        project,
+        lambda steps: [
+            dataclasses.replace(s, when=condition) if s.id == "strict_again" else s for s in steps
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    "when",
+    [
+        {"source": "metadata", "key": "mode", "op": "equals", "value": "final"},
+        {"source": "context", "key": "dcc", "op": "equals", "value": "houdini"},
+        {"source": "context", "key": "category", "op": "not_equals", "value": "Animation"},
+        {"source": "setting", "key": "nothing", "op": "equals", "value": True},
+    ],
+)
+def test_a_check_whose_condition_does_not_hold_is_skipped_as_the_publish_skips_it(
+    file_session, project, when
+):
+    _condition_on_strict(project, **when)
+    _failing_strict(file_session)
+    planned = {v["step"]: v for v in file_session.publish_plan()["validations"]}
+    assert (planned["strict"]["state"], planned["strict_again"]["state"]) == ("idle", "skipped")
+    assert planned["strict_again"]["message"].startswith("Skipped: ")
+
+    checked = file_session.validate()
+    states = {c["step"]: c["state"] for c in checked.checks}
+    assert states == {"strict": "failed", "mesh": "ok", "strict_again": "skipped"}
+    assert checked.message == "1 of 2 checks failed: Strict (strict). 1 was skipped."
+
+    alone = file_session.validate("strict_again")
+    assert alone.ok and alone.message == "No check ran: 1 was skipped."
+    fixed = file_session.fix("strict_again")  # nothing to fix, and nothing ran
+    assert not fixed.ok and "Skipped: " in fixed.message
+
+    result = file_session.publish(notes="n", ignore={"strict": "Known"})
+    assert result.ok, (result.message, result.details)
+    said = {e["step"]: e for e in file_session.progress if e["kind"] == "validator"}
+    assert said["strict_again"]["state"] == "skipped"
+    assert said["strict_again"]["message"] == planned["strict_again"]["message"]
+
+
+def test_a_check_whose_condition_holds_still_runs(file_session, project):
+    _condition_on_strict(project, source="context", key="dcc", op="equals", value="maya")
+    _failing_strict(file_session)
+    planned = {v["step"]: v["state"] for v in file_session.publish_plan()["validations"]}
+    assert set(planned.values()) == {"idle"}
+    states = {c["step"]: c["state"] for c in file_session.validate().checks}
+    assert states["strict_again"] == "failed"
+
+
+def test_a_condition_on_a_plugins_setting_reads_the_steps_own_value(file_session, project):
+    from tik_manager5 import plugins
+
+    strict = file_session._runner.registry.get("validator", "strict", "maya").plugin
+    strict.settings = {"deep": plugins.Setting(False, type="bool")}
+    _condition_on_strict(project, source="setting", key="deep", op="equals", value=True)
+    states = {c["step"]: c["state"] for c in file_session.validate().checks}
+    assert states["strict_again"] == "skipped"
+    _rewrite_workflow(
+        project,
+        lambda steps: [
+            dataclasses.replace(s, settings={"deep": True}) if s.id == "strict_again" else s
+            for s in steps
+        ],
+    )
+    states = {c["step"]: c["state"] for c in file_session.validate().checks}
+    assert states["strict_again"] == "ok"
+
+
+def test_the_checks_after_a_save_skip_what_the_publish_skips(file_session, project, handler):
+    from tik_manager5.workflows.model import Condition
+
+    when = Condition("context", "dcc", "equals", "houdini")
+    _rewrite_workflow(
+        project,
+        lambda steps: [
+            dataclasses.replace(s, when=when) if s.plugin == "ngons" else s for s in steps
+        ],
+    )
+    handler.modified = True
+    saved = file_session.save()
+    assert saved.ok and [c["state"] for c in saved.checks] == ["skipped"]
+
+
 def test_a_required_extract_of_a_workflow_file_cannot_be_switched_off(file_session):
     result = file_session.publish(notes="n", skip=["source"])
     assert _recorded_steps(result)["source"]["state"] == "ok"

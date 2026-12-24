@@ -1020,8 +1020,8 @@ Options:
 - `--project ROOT`: the project folder (default: found)
 - `--workflow NAME`: run this publish workflow instead
 - `--notes NOTES`: the publish notes
-- `--ignore PLUGIN=REASON`: ignore an ignorable failed check, with the reason recorded (repeatable)
-- `--skip EXTRACT`: skip an optional extract
+- `--ignore PLUGIN=REASON`: ignore an ignorable failed check, with the reason recorded (repeatable); a workflow step's name means that step only, a plugin's name means every step of it when no step has that name
+- `--skip EXTRACT`: skip an optional extract (repeatable); a workflow step's name means that step only, a plugin's name means every step of it when no step has that name
 - `--python PATH`: the batch interpreter to run
 - `--user USER`: principal id to publish as (default: $TIK_USER or login)
 - `--dry-run`: print the command, run nothing

@@ -314,6 +314,65 @@ def test_fix_acts_on_the_step_it_names(two_step_session):
     assert [c["step"] for c in asked.checks] == ["suffix-2"]
 
 
+FIXABLE = """
+from tik_manager5.plugins import Validator, ValidationResult
+
+class Fixable(Validator):
+    name = "fixable"
+    label = "Fixable"
+    dcc = "maya"
+    settings = {"ending": ""}
+    fixable = True
+    selectable = True
+
+    def check(self, context):
+        return ValidationResult.failed("Wrong " + context.settings["ending"])
+
+    def fix(self, context, result):
+        return ValidationResult.ok("Fixed " + context.settings["ending"])
+
+    def select(self, context, result):
+        context.dcc.selected = [context.settings["ending"]]
+"""
+
+
+@pytest.fixture
+def fixable_session(two_step_session, project):
+    """The workflow file runs a validator that can be fixed twice, as two steps."""
+    from tik_manager5.workflows import Step, Workflow, library_for
+
+    _write(project["engine"].project_root / ".tik" / "plugins" / "fixable.py", FIXABLE)
+    library_for(project["engine"]).write(
+        Workflow(
+            name="anim",
+            steps=(
+                Step("fixable", "fixable", kind="validator", settings={"ending": "one"}),
+                Step("fixable-2", "fixable", kind="validator", settings={"ending": "two"}),
+                Step("source", "source", kind="extractor"),
+            ),
+        ),
+        overwrite=True,
+    )
+    return two_step_session
+
+
+def test_fix_and_select_on_a_step_never_act_on_another_step_of_its_plugin(fixable_session, handler):
+    second = fixable_session.fix("fixable-2")  # nothing was checked before
+    first = fixable_session.fix("fixable")
+    assert [c["message"] for c in second.checks + first.checks] == ["Fixed two", "Fixed one"]
+    assert [c["step"] for c in second.checks + first.checks] == ["fixable-2", "fixable"]
+    fixable_session._checked.clear()
+    fixable_session.select("fixable-2")
+    assert handler.selected == ["two"]
+    fixable_session.select("fixable")
+    assert handler.selected == ["one"]
+
+
+def test_validate_tells_two_failed_steps_of_one_plugin_apart(fixable_session):
+    result = fixable_session.validate()
+    assert result.message == "2 of 2 checks failed: Fixable (fixable), Fixable (fixable-2)."
+
+
 def test_the_checks_after_a_save_use_the_workflow_files_settings(workflow_session, handler):
     handler.modified = True
     saved = workflow_session.save()

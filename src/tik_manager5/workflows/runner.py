@@ -216,14 +216,20 @@ class WorkflowRunResult:
         raise KeyError(step_id)
 
     def _report(self, target: str) -> ValidationReport:
-        results = [
-            r.validation
+        checks = [
+            r
             for r in self.steps
             if r.kind == "validator" and r.target == target and r.validation is not None
         ]
-        ignored = set(self.ignore)
-        ignored.update(r.plugin for r in self.steps if r.ignored)
-        return ValidationReport(results=results, ignored=frozenset(ignored))
+        return ValidationReport(
+            results=[r.validation for r in checks if r.validation is not None],
+            ignored=self.ignore,
+            ignored_at=frozenset(
+                i
+                for i, r in enumerate(checks)
+                if _named(r.step, r.plugin, self.ignore, self.workflow)
+            ),
+        )
 
     @property
     def report(self) -> ValidationReport:
@@ -388,6 +394,14 @@ def _left_out_result(left: LeftOut, dcc: str) -> StepResult:
     return StepResult(left.id, left.step.plugin, left.kind, left.target, state, message)
 
 
+def _named(step_id: str, plugin: str, ignore: frozenset[str], bound: BoundWorkflow) -> bool:
+    """Whether ``ignore`` names this check. A name that is a check's step id means that step
+    only, though the first step of a plugin usually has the plugin's own name."""
+    return step_id in ignore or (
+        plugin in ignore and not any(s.id == plugin for s in bound.steps if s.kind == "validator")
+    )
+
+
 def _skipped_writer(
     bound: BoundWorkflow,
     upstream: frozenset[str],
@@ -517,10 +531,8 @@ class WorkflowRunner(PublishRunner):
                 except Exception as exc:
                     will_run, reason = False, f"the plugin could not start: {exc}"
                 else:
-                    actual = self._condition_value(condition, context, settings)
-                    if not condition.holds(actual):
-                        will_run = False
-                        reason = f"{_source(condition)} is {json.dumps(actual, default=str)}"
+                    reason = self.unmet_condition(condition, context, settings)
+                    will_run = not reason
             out.append(
                 PlannedStep(
                     step=step.id,
@@ -720,13 +732,10 @@ class WorkflowRunner(PublishRunner):
 
         condition = step.step.when
         if condition is not None:
-            actual = self._condition_value(condition, context, settings)
-            if not condition.holds(actual):
+            reason = self.unmet_condition(condition, context, settings)
+            if reason:
                 on_purpose.add(step.id)
-                return result(
-                    "skipped",
-                    f"Skipped: {_source(condition)} is {json.dumps(actual, default=str)}.",
-                )
+                return result("skipped", f"Skipped: {reason}.")
 
         available = [e for s in bound.steps if s.id in upstream for e in produced.get(s.id, ())]
         roles = {e.role for e in available}
@@ -774,13 +783,9 @@ class WorkflowRunner(PublishRunner):
         outcome.inputs_hash = inputs_hash
         outcome.settings = resolved.to_dict()
         if outcome.state == "failed" and outcome.validation is not None:
-            # A name that is a check's step id means that step only, though the first step of
-            # a plugin usually has the plugin's own name.
-            named = step.id in ignore or (
-                step.info.name in ignore
-                and not any(s.id == step.info.name for s in bound.steps if s.kind == "validator")
+            outcome.ignored = outcome.validation.ignorable and _named(
+                step.id, step.info.name, ignore, bound
             )
-            outcome.ignored = outcome.validation.ignorable and named
         if outcome.kind == "extractor":
             output.written.extend(Path(e.path) for e in outcome.elements)
         if run is not None:
@@ -819,6 +824,16 @@ class WorkflowRunner(PublishRunner):
             if notes is not None:
                 notes.append(f"{plugin.name}: {problem}")
         return resolved
+
+    def unmet_condition(
+        self, condition: Condition, context: PluginContext, settings: Mapping[str, Any]
+    ) -> str:
+        """Why a step with this ``when`` does not run (``metadata mode is "anim"``), "" when
+        the condition holds. ``settings`` are the step's resolved ones."""
+        actual = self._condition_value(condition, context, settings)
+        if condition.holds(actual):
+            return ""
+        return f"{_source(condition)} is {json.dumps(actual, default=str)}"
 
     def _condition_value(
         self, condition: Condition, context: PluginContext, settings: Mapping[str, Any]

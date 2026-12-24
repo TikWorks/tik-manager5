@@ -372,6 +372,28 @@ def test_ignoring_a_step_by_its_id_ignores_that_step_only(tmp_path):
     assert ignored("ngons") == [True, True]  # no step is named so: the plugin, everywhere
 
 
+def test_the_report_is_not_passed_while_another_step_of_the_ignored_plugin_blocks(tmp_path):
+    STATE["ngons_fail"] = True
+    wf = Workflow(
+        name="two",
+        steps=(
+            Step("ngons", "ngons", kind="validator"),
+            Step("ngons-2", "ngons", kind="validator"),
+            Step("source", "source", kind="extractor"),
+        ),
+    )
+
+    def report(*names):
+        runner = WorkflowRunner(registry(), "maya")
+        return runner.run_workflow(wf, output_dir=tmp_path, ignore=names).report
+
+    for name, ignored in (("ngons", [True, False]), ("ngons-2", [False, True])):
+        found = report(name)
+        assert not found.passed and len(found.blocking) == 1
+        assert [r["ignored"] for r in found.to_dict()["results"]] == ignored
+    assert report("ngons", "ngons-2").passed
+
+
 def test_ignored_and_stop_on_failed_match_publish_runner(tmp_path):
     reg = registry()
     STATE.update(ngons_fail=True, strict_fail=True)

@@ -59,14 +59,22 @@ class ValidationReport:
     results: list[ValidationResult] = field(default_factory=list)
     ignored: frozenset[str] = frozenset()
     stopped_early: bool = False
+    #: The positions in ``results`` the artist ignored, when a plugin has several results and
+    #: not all are ignored (a workflow's steps); None: by the plugin's name in ``ignored``.
+    ignored_at: frozenset[int] | None = None
+
+    def _is_ignored(self, index: int, result: ValidationResult) -> bool:
+        if self.ignored_at is None:
+            return result.ignorable and result.plugin in self.ignored
+        return result.ignorable and index in self.ignored_at
 
     @property
     def blocking(self) -> list[ValidationResult]:
         """Failures that stop the publish: failed and not ignored by the artist."""
         return [
             r
-            for r in self.results
-            if r.state is ValidationState.FAILED and not (r.ignorable and r.plugin in self.ignored)
+            for i, r in enumerate(self.results)
+            if r.state is ValidationState.FAILED and not self._is_ignored(i, r)
         ]
 
     @property
@@ -77,8 +85,8 @@ class ValidationReport:
         return {
             "passed": self.passed,
             "results": [
-                dict(r.to_dict(), ignored=r.plugin in self.ignored and r.ignorable)
-                for r in self.results
+                dict(r.to_dict(), ignored=self._is_ignored(i, r))
+                for i, r in enumerate(self.results)
             ],
         }
 
