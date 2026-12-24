@@ -23,7 +23,7 @@ from tik_manager5_hub.settings import HubSettings
 from tik_manager5_hub.theme import apply_theme_to
 from tik_manager5_hub.views.picker_dialog import PickerDialog
 
-__all__ = ["ask_new_work", "choose_project", "last_project", "main_window", "pick"]
+__all__ = ["ask_new_work", "ask_slots", "choose_project", "last_project", "main_window", "pick"]
 
 #: One in-process engine per project root, kept open.
 _APIS: dict[str, HubApi] = {}
@@ -109,6 +109,27 @@ def ask_new_work(
             projects=HubSettings.load().recent_projects,
             open_project=_api,
         )
+    finally:
+        host.deleteLater()
+
+
+def ask_slots(
+    root: str,
+    tool: str,
+    slots: list[dict[str, Any]],
+    name: str = "",
+    parent: QWidget | None = None,
+) -> dict[str, Any] | None:
+    """The slots window (``data_work.ask_slots``), in this process: where each of
+    ``tool``'s works goes in ``root``, or None when cancelled. No ``root`` asks for a
+    project first."""
+    root = root or last_project() or choose_project(parent)
+    if not root:
+        return None
+    api = _api(root)
+    host = _host(parent)
+    try:
+        return data_work.ask_slots(api, tool, slots, name, parent=host)
     finally:
         host.deleteLater()
 

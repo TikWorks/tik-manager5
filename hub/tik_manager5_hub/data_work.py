@@ -23,7 +23,7 @@ from typing import Any
 from tik_manager5_hub.api import HubApi
 from tik_manager5_hub.views.quick_save import QuickSaveDialog
 
-__all__ = ["ask", "run_new_work"]
+__all__ = ["ask", "ask_slots", "run_new_work"]
 
 
 def ask(
@@ -47,6 +47,20 @@ def ask(
         projects=list(projects),
         open_project=open_project,
     )
+    try:
+        return dialog.ask()
+    finally:
+        dialog.deleteLater()
+
+
+def ask_slots(
+    api: HubApi, tool: str, slots: list[dict[str, Any]], name: str = "", parent=None
+) -> dict[str, Any] | None:
+    """Where each of ``tool``'s ``slots`` goes on ``api``'s project (``views/slots_dialog``:
+    several works set in one window); the answer, or None when cancelled."""
+    from tik_manager5_hub.views.slots_dialog import SlotsDialog
+
+    dialog = SlotsDialog(api, tool, slots, name, parent=parent)
     try:
         return dialog.ask()
     finally:
