@@ -842,6 +842,24 @@ def test_actions_show_in_the_graph_and_not_in_the_lists(qtbot, opened, project):
     assert "gate" in [plugin["name"] for plugin in editor.plugins]
 
 
+def test_actions_add_no_dcc_to_preview_in(qtbot):
+    def plugin(kind, name, *dccs):
+        said = {"label": name, "description": "", "settings": {}}
+        return {"kind": kind, "name": name, "dccs": list(dccs), **said}
+
+    catalog = {
+        "dccs": ["maya", "houdini", "nuke"],
+        "plugins": [
+            plugin("validator", "ngons", "maya"),
+            plugin("extractor", "alembic", "maya", "houdini"),
+            plugin("action", "gate", "maya", "houdini", "nuke"),
+        ],
+    }
+    dialog = CategoryPublishDialog("Model", {}, catalog)
+    qtbot.addWidget(dialog)
+    assert list(dialog.strip.buttons) == ["maya", "houdini"]
+
+
 # -- after the final review ------------------------------------------------------------------
 
 

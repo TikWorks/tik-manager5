@@ -180,8 +180,9 @@ something is wrong with it. When Check shows an error or a warning, click it to 
 
 - **Delete** first names the places that still use it. Where the same place, or one above it, chooses another advanced
   publish for every other category, they publish with that one, and the question names it. Everywhere else they go back
-  to their category's lists, or to the project's `default` advanced publish when there is one. The file is moved to the project's `_deleted` folder. If you may not see some of the places, or a
-  choice could not be removed, Tik Manager says so: somebody has to choose again there before the next publish.
+  to their category's lists, or to the project's `default` advanced publish when there is one. The file is moved to the
+  project's `_deleted` folder. If you may not see some of the places, or a choice could not be removed, Tik Manager says
+  so: somebody has to choose again there before the next publish.
 
 ## What the artist sees
 

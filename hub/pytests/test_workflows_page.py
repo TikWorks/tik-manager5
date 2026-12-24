@@ -624,10 +624,11 @@ def test_used_by_says_what_remove_leaves(page, opened, library, dialogs):
 
 @pytest.mark.parametrize("error", [HubError("No answer from Maya."), OSError(5, "No answer")])
 def test_a_delete_whose_answer_was_lost_goes_on(page, opened, library, dialogs, monkeypatch, error):
+    write(library, document("rig", step("ngons")))  # an empty list would say nothing
     select(opened, place(opened), "model", "Model")
     lose_answer(monkeypatch, opened, "workflows.delete", error)
     assert page.delete("model")
-    assert library.names() == [] and users(opened) == [] and page.rows() == []
+    assert library.names() == ["rig"] and users(opened) == [] and len(page.rows()) == 1
     for said in (page.problem.text(), texts(dialogs.seen[-1])):
         assert "model was deleted" in said and "No answer" in said and "not deleted" not in said
 
@@ -635,6 +636,7 @@ def test_a_delete_whose_answer_was_lost_goes_on(page, opened, library, dialogs, 
 def test_a_file_removed_outside_the_hub_counts_as_deleted(
     page, opened, library, dialogs, monkeypatch
 ):
+    write(library, document("rig", step("ngons")))  # an empty list would say nothing
     select(opened, place(opened), "model", "Model")
     transport = opened.api._transport
 
@@ -666,6 +668,35 @@ def test_a_delete_nobody_can_tell_about_promises_nothing(
     assert page.delete("model") is False
     assert "Whether model was deleted is not known" in dialogs.seen[-1].problem.text()
     assert len(users(opened, "model")) == 1
+
+
+def test_an_empty_list_after_a_failed_delete_does_not_say_the_file_is_gone(
+    page, opened, library, dialogs, monkeypatch
+):
+    """The share is away while the page deletes and looks again, then it is back."""
+    select(opened, place(opened), "model", "Model")
+    away = library.directory.with_name("workflows_away")
+    transport = opened.api._transport
+
+    def unreachable(method, params):
+        if method == "workflows.delete":
+            library.directory.rename(away)
+            raise OSError(53, "The network path was not found")
+        answer = transport(method, params)
+        if method == "workflows.list" and away.exists():
+            assert answer["workflows"] == []
+            away.rename(library.directory)
+        return answer
+
+    monkeypatch.setattr(opened.api, "_transport", unreachable)
+    assert page.delete("model") is False
+    assert library.names() == ["model"]
+    assert users(opened) == [("", "Model", "model")]
+    for said in (page.problem.text(), dialogs.seen[-1].problem.text()):
+        assert "Whether model was deleted is not known" in said and "network path" in said
+        assert "No choice was removed" in said
+        assert "Look again when the project's folder answers" in said
+        assert "model was deleted:" not in said and "its file is gone" not in said
 
 
 def test_the_writes_run_off_the_ui_thread(qtbot, opened, library, dialogs, monkeypatch):

@@ -93,7 +93,7 @@ def _misnamed(name: str) -> str:
 
 
 class _Untold(Exception):
-    """A delete was not answered, and whether the file is still there cannot be read."""
+    """A delete failed, and whether the file is still there cannot be read."""
 
 
 # -- saying who uses a workflow ------------------------------------------------------------
@@ -760,19 +760,26 @@ class WorkflowsPage(_Page):
 
     def _remove_file(self, name: str, used: bool) -> str:
         """Delete the file. "" when that was answered; what to say when it was not, but the
-        file is gone all the same. Raises when it is still there, or nobody can tell."""
+        file is gone all the same. Raises when it is still there, or nobody can tell: a share
+        that is away lists no workflows, so an empty list does not say that the file is gone."""
         try:
             self.api.call("workflows.delete", name=name, force=used)
             return ""
         except FAILURES as error:
             why = _reason(error).rstrip(".")
+            unknown = (
+                f"Whether {name} was deleted is not known ({why}). No choice was removed. "
+                "Look again when the project's folder answers."
+            )
             try:
                 found = self.api.call("workflows.list")["workflows"]
             except FAILURES as unread:
                 raise _Untold(
-                    f"Whether {name} was deleted is not known ({why}). No choice was removed. "
-                    f"The project's workflows could not be read again either: {_reason(unread)}"
+                    f"{unknown} The project's workflows could not be read again either: "
+                    f"{_reason(unread)}"
                 ) from error
+            if not found:
+                raise _Untold(unknown) from error
             if name in [flow["name"] for flow in found]:
                 raise
             return (

@@ -833,7 +833,8 @@ class CategoryPublishDialog(QDialog):
             names.addSpacing(8)
         outer.addLayout(names)
 
-        used = {d for p in self.plugins.values() for d in p["dccs"]}
+        # Actions are not in the lists, so they are no reason to preview a DCC.
+        used = {d for (kind, _), p in self.plugins.items() if kind != "action" for d in p["dccs"]}
         self.strip = _DccStrip([d for d in catalog.get("dccs") or [] if d in used])
         self.strip.picked.connect(self.preview_in)
         self.preview = QLabel("")
