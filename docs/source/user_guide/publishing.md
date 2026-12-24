@@ -25,6 +25,7 @@ Each row is a check. The **State** column tells you how it went:
 | Failed | The publish waits until this is fixed or ignored. |
 | Scene changed | You changed something since this check ran. Run it again. |
 | Not in this DCC | The check exists for another application. |
+| Skipped | This publish does not need the check. The row says why. Nothing to do. |
 
 - **Select** picks the problem objects in your scene.
 - **Fix** repairs it for you, where Tik Manager knows how.
@@ -38,8 +39,12 @@ These are the files the publish writes. Untick one you do not want this time. Se
 extract shows its settings on the right, where you can change them for this one publish. A value that cannot
 be used turns red and says why, and **Publish** waits until it is fixed.
 
+An extract that says **Skipped** is not written this time, and its row says why: for example the task is
+at a stage that does not need it, or the file it is made from is not written either. Its box cannot be ticked.
+
 Which checks and extracts you see depends on the **category**. A model gets different ones from an
-animation. Your lead or TD [decides that](../studio_guide/categories.md).
+animation. Your lead or TD [decides that](../studio_guide/categories.md), and can make a step depend on
+another step or on the task with an [advanced publish](../studio_guide/advanced_publishes.md).
 
 ### Notes
 

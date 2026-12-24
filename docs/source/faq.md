@@ -201,6 +201,11 @@ Look at the line beside it. Usually the notes are empty, or a check has failed.
 Tick **Ignore** and say why. The reason stays with the publish. If the check is always wrong for you, your lead or TD can
 [take it out](studio_guide/categories.md) of the category or change its settings.
 
+#### A check or an extract says "Skipped"
+
+It is not needed for this publish, and the row says why. Nothing is wrong and nothing is waiting for you. Your lead or
+TD set that up in an [advanced publish](studio_guide/advanced_publishes.md).
+
 #### My studio's plugin does not run
 
 **Project > Plugins...** names the reason. Most often it waits for

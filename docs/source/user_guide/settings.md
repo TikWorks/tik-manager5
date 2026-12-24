@@ -123,6 +123,16 @@ What Tik Manager looks at before a save or an open.
 Which categories new tasks are offered, which come ticked, and what each checks and writes. See
 [Categories in new tasks](../studio_guide/categories.md#categories-in-new-tasks).
 
+### Publish Workflows
+
+```{image} /images/hub/advanced-page.webp
+:alt: The Publish Workflows page, with one advanced publish and the categories that use it
+```
+
+The project's advanced publishes: publishes drawn as a graph, for when a step needs another step's file or should
+run only sometimes. Most projects have none, and the categories' lists are enough. See
+[Advanced publishes](../studio_guide/advanced_publishes.md).
+
 ### Metadata
 
 Which keys a project knows, what type each one is and what it starts as. See
