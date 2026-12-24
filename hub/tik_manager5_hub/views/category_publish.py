@@ -17,8 +17,8 @@ imported when a graph is opened, never with this window.
 from __future__ import annotations
 
 import html
-from collections.abc import Collection, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Mapping
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import QEvent, QRect, QSize, Qt, Signal
@@ -56,10 +56,10 @@ from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.dcc_icons import dcc_icon, dcc_logo
 from tik_manager5_hub.views.dialogs import FormDialog, confirm
 from tik_manager5_hub.views.form_fields import DictEditor, is_visible
+from tik_manager5_hub.workers import Background, Closing, wait_for
 
 if TYPE_CHECKING:
     from tik_manager5_hub.views.graph_editor import GraphEditor
-    from tik_manager5_hub.workers import Background
 
 #: The definition's list per plugin kind.
 LISTS = {"validator": "validations", "extractor": "extracts"}
@@ -780,7 +780,8 @@ class _Made:
 class CategoryPublishDialog(QDialog):
     """Design one category's publish: pick from the library on the left, order what runs in
     the middle, set the picked plugin's values on the right. ``value()`` is the category
-    definition to stage. With ``api`` the lists also open as a graph, in its project;
+    definition to stage. ``catalog`` is ``plugins.catalog``'s answer, with the actions for the
+    graph. With ``api`` the lists also open as a graph, in its project;
     ``no_advanced`` says why not, when these are not the lists that project uses."""
 
     #: An advanced publish was saved, or what the category publishes with was changed.
@@ -803,7 +804,8 @@ class CategoryPublishDialog(QDialog):
         #: Saved from here, but the category does not publish with it yet.
         self._waiting: _Made | None = None
         self._choice: _Choice | None = None
-        #: Runs the graph's checks and saves off the UI thread; None: the editor's own.
+        #: Runs the door's calls, and the graph's, off the UI thread. None: here, and the
+        #: graph's on the editor's own.
         self.background = background
         self.setWindowTitle(f"{category} publish")
         self.resize(1080, 680)
@@ -1087,9 +1089,15 @@ class CategoryPublishDialog(QDialog):
             return None
         return ((self.api.project or {}).get("projects") or [{}])[0].get("id")
 
-    def _show_advanced(self, *, opening: bool = False) -> None:
-        """What the person may do here, and the line above the lists. When it cannot be read
-        the reason is shown; if that is while the window is ``opening``, there is no door."""
+    def _wait(self, call: Callable[[], Any]) -> Any:
+        """The answer of ``call``, which reads no widget, made off the UI thread. Raises
+        ``Closing`` when the hub closed meanwhile."""
+        return wait_for(self.background, call)
+
+    def _show_advanced(self, choice: _Choice | None = None, *, opening: bool = False) -> None:
+        """What the person may do here, and the line above the lists, from ``choice`` when it
+        was just read. When it cannot be read the reason is shown; if that is while the window
+        is ``opening``, there is no door."""
         self.advanced_button.setVisible(self.api is not None)
         self.advanced_line.hide()
         self._choice = None
@@ -1098,7 +1106,14 @@ class CategoryPublishDialog(QDialog):
             why_not = "Open a project first: an advanced publish belongs to a project."
         else:
             try:
-                self._choice = self._read_choice()
+                if choice is not None:
+                    self._choice = choice
+                elif opening:  # not shown yet: nothing to keep answering
+                    self._choice = self._read_choice()
+                else:
+                    self._choice = self._wait(self._read_choice)
+            except Closing:
+                return
             except _FAILURES as error:
                 problem = (
                     f"Could not read what {self.category} publishes with in this project: "
@@ -1113,7 +1128,12 @@ class CategoryPublishDialog(QDialog):
         self.open_graph_button.setEnabled(not why_not)
         self.open_graph_button.setToolTip(why_not)
         if self._choice is not None and self._choice.name:
-            self._show_line(self._choice)
+            try:
+                self._show_line(self._choice)
+            except Exception as error:  # noqa: BLE001 - a line never stops the category window
+                self._show_problem(
+                    f"Could not say what {self.category} publishes with in this project: {error}"
+                )
 
     def _missing_rights(self) -> tuple[str, str]:
         """Why the person may not save an advanced publish, and why they may not choose
@@ -1134,9 +1154,10 @@ class CategoryPublishDialog(QDialog):
             f"project's metadata. {metadata['reason']}",
         )
 
-    def _read_choice(self) -> _Choice:
-        """Read what the category publishes with by the project's own metadata. Raises one of
-        ``_FAILURES``."""
+    def _read_choice(self, *, whole: bool = False) -> _Choice:
+        """Read what the category publishes with by the project's own metadata. What the
+        others use and choose is read for a category with an advanced publish, or with
+        ``whole``. Raises one of ``_FAILURES``."""
         may_not_save, may_not_choose = self._missing_rights()
         values = self.api.call("metadata.get", record_id=self._project_id())["values"]
         name, _why = select_name(values, self.category)
@@ -1144,10 +1165,13 @@ class CategoryPublishDialog(QDialog):
         names = tuple(w["name"] for w in found["workflows"])
         rights = (may_not_save, may_not_choose, names)
         shared = "" if found["default_builtin"] else DEFAULT_NAME
-        if name == DEFAULT_NAME and not shared:
-            return _Choice(*rights)  # its lists
+        if name == DEFAULT_NAME and not shared:  # its lists
+            name = ""
+            if not whole:
+                return _Choice(*rights)
         held = values.get(WORKFLOW_KEY)
         everyone = held.get("*") if isinstance(held, Mapping) else held
+        everyone = str(everyone or "")  # written by hand, it may be anything
         return _Choice(
             *rights,
             name=name,
@@ -1240,7 +1264,7 @@ class CategoryPublishDialog(QDialog):
         if self.no_advanced:
             return None
         try:
-            choice = self._read_choice()
+            choice = self._wait(self._read_choice)
             if choice.may_not_save:
                 self._show_problem(choice.may_not_save)
                 return None
@@ -1252,11 +1276,12 @@ class CategoryPublishDialog(QDialog):
             found = None if name else self._from_lists(choice)
             if not name and found is None:
                 return None
-            catalog = self.api.call("plugins.catalog", actions=True)
+        except Closing:
+            return None
         except _FAILURES as error:
             self._show_problem(f"The graph was not opened: {_reason(error)}")
             return None
-        return self._open_editor(name, found, catalog, choice, exec_dialog)
+        return self._open_editor(name, found, choice, exec_dialog)
 
     def _from_lists(self, choice: _Choice) -> Mapping[str, Any] | None:
         """The lists as they stand here as a new workflow. None, with the reason, when the
@@ -1269,8 +1294,11 @@ class CategoryPublishDialog(QDialog):
         if problem:
             self._show_problem(problem)
             return None
-        return self.api.call(
-            "workflows.from_category", category=self.category, definition=self.value()
+        lists = self.value()
+        return self._wait(
+            lambda: self.api.call(
+                "workflows.from_category", category=self.category, definition=lists
+            )
         )
 
     def _agreed_to_share(self, choice: _Choice) -> bool:
@@ -1317,16 +1345,17 @@ class CategoryPublishDialog(QDialog):
         self,
         name: str,
         found: Mapping[str, Any] | None,
-        catalog: Mapping[str, Any],
         choice: _Choice,
         exec_dialog: bool,
     ) -> GraphEditor | None:
         """Open the workflow ``name``, or ``workflows.from_category``'s answer as a new one."""
         from tik_manager5_hub.views.graph_editor import GraphEditor
 
-        editor = GraphEditor(self.api, catalog, parent=self, background=self.background)
+        editor = GraphEditor(self.api, self.catalog, parent=self, background=self.background)
         # Only what is made from the lists here is chosen when it is saved.
         made = None if name else _Made(before=choice.name)
+        if made is not None:
+            editor.show_promise(f"Saving makes {self.category} publish with this in this project.")
         editor.saved.connect(lambda saved: self._saved(saved, made, editor))
         try:
             if name:
@@ -1354,6 +1383,8 @@ class CategoryPublishDialog(QDialog):
         else:
             made.name = name
             self._choose(made, editor)
+            if made.settled:
+                editor.show_promise("")
         self.advanced_changed.emit()
 
     def _choose(self, made: _Made, parent: QWidget) -> None:
@@ -1365,7 +1396,8 @@ class CategoryPublishDialog(QDialog):
         self._waiting = made
         while True:
             try:
-                now = self._read_choice().name
+                choice = self._wait(lambda: self._read_choice(whole=True))
+                now = choice.name
                 if now and now not in (made.name, made.before):
                     text = (
                         f"{self.category} publishes with the advanced publish {now} now. That "
@@ -1379,8 +1411,11 @@ class CategoryPublishDialog(QDialog):
                         break
                     made.before = now
                 if now != made.name:
-                    self._select(made.name)
+                    self._wait(lambda: self._select(made.name))
+                    choice = replace(choice, name=made.name)
                 break
+            except Closing:
+                return
             except _FAILURES as error:
                 text = (
                     f"The advanced publish {made.name} was saved, but {self.category} does not "
@@ -1388,15 +1423,15 @@ class CategoryPublishDialog(QDialog):
                 )
                 if isinstance(error, HubError) and error.type == "PermissionDenied":
                     text += (
-                        "\n\nSomeone who may change the project's metadata can choose it in "
-                        "Settings > Publish Workflows, with Used by…."
+                        "\n\nSomeone who may manage the project's settings and change its "
+                        "metadata can choose it in Settings > Publish Workflows, with Used by…."
                     )
                 title = f"{self.category} does not use {made.name} yet"
                 if graph_editor.ask(parent, title, text, "Try again", "Not now") == "Not now":
                     self._show_advanced()
                     return
         made.settled, self._waiting = made.name, None
-        self._show_advanced()
+        self._show_advanced(choice)
 
     def _select(self, name: str | None) -> None:
         """Choose what the category publishes with in the whole project. The other
@@ -1437,6 +1472,7 @@ class CategoryPublishDialog(QDialog):
             "\n".join(choice.places),
             action="Use the lists",
             apply=apply,
+            background=self.background,
         ):
             self._show_advanced()
             self.advanced_changed.emit()

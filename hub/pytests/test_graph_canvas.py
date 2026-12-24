@@ -11,6 +11,7 @@ import pytest
 from PySide6.QtCore import QMimeData, QPoint, QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QDropEvent, QImage, QPainter, QPen, QWheelEvent
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QToolTip
 
 from tik_manager5_hub import theme
 from tik_manager5_hub.graph import BOX, Graph
@@ -254,6 +255,7 @@ def test_a_cycle_is_refused_with_the_reason(show):
     drag(view, edge, centre(view, "usd"))
 
     assert heard.refused == [reason]
+    assert QToolTip.text() == reason  # what the person sees, at the pointer
     assert not heard.edited
     assert graph.to_document() == before
 

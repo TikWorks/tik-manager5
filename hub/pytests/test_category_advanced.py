@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 
 import pytest
 from PySide6.QtWidgets import QLabel
@@ -79,7 +80,7 @@ def category(qtbot):
     """Opens the category window on a project."""
 
     def show(window, name="Model", definition=LISTS, **more):
-        catalog = window.api.raw("plugins.catalog", handle=window.api.handle)
+        catalog = window.api.raw("plugins.catalog", handle=window.api.handle, actions=True)
         dialog = CategoryPublishDialog(name, definition, catalog, api=window.api, **more)
         qtbot.addWidget(dialog)
         return dialog
@@ -390,7 +391,8 @@ def test_a_choice_that_fails_after_the_save_is_said_with_its_reason(
     assert library.names() == ["model"] and chosen(opened) == {}
     assert len(asked) == 1 and "model was saved" in asked[0] and reason in asked[0]
     assert "Model does not publish with it yet" in asked[0]
-    assert ("Someone who may change the project's metadata" in asked[0]) is is_right
+    who = "Someone who may manage the project's settings and change its metadata"
+    assert (who in asked[0]) is is_right
     assert dialog.advanced_line.isHidden()
 
 
@@ -469,7 +471,7 @@ def test_the_window_opens_when_the_project_cannot_be_read(opened, category, monk
     assert dialog.value() == LISTS
 
 
-@pytest.mark.parametrize("method", ["access.can", "workflows.from_category", "plugins.catalog"])
+@pytest.mark.parametrize("method", ["access.can", "workflows.from_category"])
 def test_a_graph_that_cannot_be_read_from_the_disk_is_said(opened, category, monkeypatch, method):
     dialog = category(opened)
     failing(monkeypatch, opened, method, OSError(5, "The share did not answer"))
@@ -740,7 +742,148 @@ def test_a_save_from_the_door_shows_on_the_publish_workflows_page(qtbot, opened,
     page.ensure_filled()
     assert [row["used_by"] for row in page.rows()] == ["Model in the whole project"]
     dialog.use_lists_button.click()
+    assert page.fill_later is not None  # it is behind this window: read when next shown
+    page.ensure_filled()
     assert [row["used_by"] for row in page.rows()] == ["Nobody yet"]
     editor = dialog.open_advanced(exec_dialog=False)
     assert editor.save()
+    page.ensure_filled()
     assert [row["name"] for row in page.rows()] == ["model", "model_2"]
+
+
+# -- off the UI thread -----------------------------------------------------------------------
+
+
+def on_ui(monkeypatch, window):
+    """``(method, whether it was on the UI thread)`` of each call from now on."""
+    calls = []
+
+    def note(method, _params):
+        calls.append((method, threading.current_thread() is threading.main_thread()))
+
+    transport(monkeypatch, window, note)
+    return calls
+
+
+def test_the_door_calls_the_engine_off_the_ui_thread(opened, category, dialogs, monkeypatch):
+    dialog = category(opened, background=opened.background)
+    calls = on_ui(monkeypatch, opened)
+    editor = dialog.open_advanced(exec_dialog=False)
+    assert editor.save() and chosen(opened) == {"Model": "model"}
+    calls.pop()  # ``chosen`` asked that one
+    editor = dialog.open_advanced(exec_dialog=False)
+    assert editor.graph.name == "model"
+    dialog.use_lists_button.click()
+    methods = [method for method, _ui in calls]
+    assert {"access.can", "workflows.from_category", "workflows.save", "workflows.get"} <= set(
+        methods
+    )
+    assert methods.count("workflows.select") == 2
+    assert [method for method, ui in calls if ui] == []
+
+
+def test_a_save_reads_the_choice_once(opened, category, library, monkeypatch):
+    """The line shows it as it was read before the choice was made."""
+    write(library, "rig", "source")
+    select_on(opened, task_of(opened, "Model"), "rig", "Rig")
+    dialog = category(opened)
+    editor = dialog.open_advanced(exec_dialog=False)
+    calls = on_ui(monkeypatch, opened)
+    assert editor.save()
+    methods = [method for method, _ui in calls]
+    assert methods.count("metadata.get") == methods.count("workflows.list") == 1
+    line = dialog.advanced_text.text()
+    assert "<i>model</i>" in line and OWN_CHOICE in line and dialog.advanced_text.toolTip()
+
+
+def test_a_settings_window_reads_the_catalog_once(qtbot, opened, monkeypatch):
+    calls = []
+    transport(monkeypatch, opened, lambda method, params: calls.append((method, params)))
+    settings = SettingsDialog(
+        opened.api, opened.settings, parent=opened, background=opened.background
+    )
+    qtbot.addWidget(settings)
+    dialog = settings.pages["project/categories"].edit_publish("Model", exec_dialog=False)
+    editor = dialog.open_advanced(exec_dialog=False)
+    assert settings.pages["project/workflows"]._editor() is not None
+    asked = [params for method, params in calls if method == "plugins.catalog"]
+    assert len(asked) == 1 and asked[0]["actions"] is True
+    assert editor.library.plugins
+
+
+HOOK = """
+from tik_manager5.plugins import Hook, Setting
+
+class Gate(Hook):
+    name = "gate"
+    label = "Delivery Gate"
+    records = ("publish_version",)
+    settings = {"strict": Setting(True, type="bool")}
+
+    def pre(self, event):
+        pass
+"""
+
+
+def test_actions_show_in_the_graph_and_not_in_the_lists(qtbot, opened, project):
+    plugins = project[0] / ".tik" / "plugins" / "gate.py"
+    plugins.parent.mkdir(parents=True, exist_ok=True)
+    plugins.write_text(HOOK, encoding="utf-8")
+    settings = SettingsDialog(opened.api, opened.settings, parent=opened)
+    qtbot.addWidget(settings)
+    dialog = settings.pages["project/categories"].edit_publish("Model", exec_dialog=False)
+    rows = [dialog.library.item(i).text() for i in range(dialog.library.count())]
+    assert rows and not [text for text in rows if "Delivery Gate" in text]
+    page = settings.pages["project/plugins"]
+    page.load()
+    names = [page.plugins.item(i).text() for i in range(page.plugins.count())]
+    assert names and not [text for text in names if "Delivery Gate" in text]
+    editor = dialog.open_advanced(exec_dialog=False)
+    assert "gate" in [plugin["name"] for plugin in editor.plugins]
+
+
+# -- after the final review ------------------------------------------------------------------
+
+
+def set_value(window, value):
+    window.api.call(
+        "metadata.set", record_id=project_id(window), key="publish_workflow", value=value
+    )
+
+
+def test_a_value_that_is_no_name_does_not_stop_the_window(opened, category, library):
+    write(library, "model", "usd")
+    set_value(opened, {"Model": "model", "*": 3})
+    dialog = category(opened)
+    assert "<i>model</i>" in dialog.advanced_text.text() and dialog.advanced_button.isEnabled()
+
+
+def test_a_line_that_cannot_be_built_does_not_stop_the_window(
+    opened, category, library, monkeypatch
+):
+    write(library, "model", "usd")
+    select(opened, "model", "Model")
+
+    def broken(_self, _choice):
+        raise TypeError("no such colour")
+
+    monkeypatch.setattr(CategoryPublishDialog, "_show_line", broken)
+    dialog = category(opened)
+    assert dialog.value() == LISTS and dialog.advanced_line.isHidden()
+    assert "no such colour" in dialog.problem.text()
+
+
+def test_the_editor_says_what_saving_chooses_until_it_is_chosen(
+    opened, category, asked, monkeypatch
+):
+    dialog = category(opened)
+    editor = dialog.open_advanced(exec_dialog=False)
+    assert editor.promise.text() == "Saving makes Model publish with this in this project."
+    assert not editor.promise.isHidden()
+    failing(monkeypatch, opened, "workflows.select", BUSY)
+    assert editor.save() and not editor.promise.isHidden()  # Not now: a later save does
+    editor.label.setText("Mine")
+    assert editor.save() and editor.promise.isHidden()
+    assert chosen(opened) == {"Model": "model"}
+    # The one in use is only edited.
+    assert dialog.open_advanced(exec_dialog=False).promise.isHidden()

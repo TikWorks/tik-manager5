@@ -4,9 +4,10 @@ attached to the DCC, and nothing else of the hub."""
 from __future__ import annotations
 
 import pytest
-from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import QApplication, QCheckBox, QDialog, QMessageBox
 
-from tik_manager5_hub import app
+from tik_manager5_hub import app, theme
 from tik_manager5_hub.scene_dialogs import SceneDialogs, run_scene_dialog
 
 
@@ -348,6 +349,37 @@ def test_two_steps_of_one_check_are_run_and_ignored_apart(qtbot):
     window._show_event({"step": "naming-2", "plugin": "naming", "kind": "validator", "state": "ok"})
     states = {step: check["state"] for step, check in window.checks.items()}
     assert states["naming-2"] == "ok" and states["naming"] != "ok"
+
+
+def test_a_check_whose_condition_does_not_hold_reads_as_skipped(qtbot):
+    why = 'Skipped: metadata stage is "layout".'
+    skipped = dict(_check("naming-2", "naming", "Naming"), state="skipped", message=why)
+    checks = [*STEPS_PLAN["validations"][:2], skipped]
+    window, _api = _publish_window(qtbot, STEPS_PLAN)
+    failed = dict(_check("naming-2", "naming", "Naming"), state="failed", message="Bad name")
+    window._checked({"checks": [failed]})
+    window.ask_reason = lambda _label: "The rig needs it"
+    window.set_ignored("naming-2", True)
+    window.show_plan(dict(STEPS_PLAN, validations=checks))  # it is no longer for this publish
+
+    def row():
+        cell = window.table.cellWidget(2, 1)
+        ignore = window.table.cellWidget(2, 4).findChild(QCheckBox)
+        text = window.table.item(2, 2)
+        muted = text.foreground().color() == QColor(theme.current()["muted"])
+        return cell.text(), cell.property("role"), text.text(), muted, ignore.isEnabled()
+
+    assert row() == ("Skipped", "muted", why, True, False)
+    assert window.options()["ignore"] == {}
+    window._checked({"checks": [skipped]})  # Validate answers the same
+    assert row() == ("Skipped", "muted", why, True, False) and window.blocking() == []
+
+
+def test_two_plugins_with_one_label_keep_it(qtbot):
+    """Only two steps of one plugin need more than the label."""
+    checks = [_check("naming", "naming", "Naming"), _check("names", "names", "Naming")]
+    window, _api = _publish_window(qtbot, dict(PLAN, validations=checks))
+    assert [window.table.item(row, 0).text() for row in range(2)] == ["Naming", "Naming"]
 
 
 def test_progress_of_a_category_publish_finds_its_rows_by_plugin(qtbot):

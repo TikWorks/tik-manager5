@@ -488,6 +488,8 @@ class GraphView(QGraphicsView):
     moved = Signal()
     picked = Signal(str)
     refused = Signal(str)
+    #: A plugin was dropped here: the new step's id, before the step is drawn and picked.
+    dropped = Signal(str)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -1110,5 +1112,6 @@ class GraphView(QGraphicsView):
         except ValueError as error:
             self._refuse(str(error), at)
             return
+        self.dropped.emit(new)
         self._redraw([new])
         self.setFocus()

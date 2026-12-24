@@ -49,6 +49,7 @@ from tik_manager5_hub.views.dialogs import FormDialog, confirm
 from tik_manager5_hub.views.node_icons import node_icon
 from tik_manager5_hub.views.picker_dialog import tree_rows
 from tik_manager5_hub.views.settings_dialog import _Page, managed_by
+from tik_manager5_hub.workers import Background, Closing, wait_for
 
 if TYPE_CHECKING:
     from tik_manager5_hub.views.graph_editor import GraphEditor
@@ -59,6 +60,9 @@ HELP = (
     "An advanced publish is a publish built as a graph. A category uses one when it is "
     "chosen here or in the category's window."
 )
+#: The column whose click says what is wrong with a file.
+CHECK = 3
+NOBODY = "Nobody yet"
 #: What the places of ``default`` say after those that name it.
 EVERYWHERE_ELSE = "every category without a choice of its own"
 ID_ROLE = Qt.ItemDataRole.UserRole
@@ -73,14 +77,23 @@ def _reason(error: Exception) -> str:
     return getattr(error, "strerror", None) or str(error)
 
 
+def _said(api: HubApi, method: str, **params: Any) -> Any:
+    """``api.call`` for a form's ``apply``, which shows a :class:`HubError` and no other."""
+    try:
+        return api.call(method, **params)
+    except OSError as error:
+        raise HubError(_reason(error)) from error
+
+
 def _misnamed(name: str) -> str:
     """What to do about a file whose name no workflow may have; "" for a good name."""
     if valid_name(name):
         return ""
-    return (
-        f"Rename {name}.json in the project's .tik/workflows folder first. {NAME_RULE} "
-        "The first one is a letter or a digit."
-    )
+    return f"Rename {name}.json in the project's .tik/workflows folder first. {NAME_RULE}"
+
+
+class _Untold(Exception):
+    """A delete was not answered, and whether the file is still there cannot be read."""
 
 
 # -- saying who uses a workflow ------------------------------------------------------------
@@ -120,6 +133,79 @@ def _places(users: Iterable[Mapping[str, Any]], split: Iterable[str]) -> list[st
 
 def _split(users: Iterable[Mapping[str, Any]]) -> set[str]:
     return {u["record_id"] for u in users if u["category"] != "*"}
+
+
+def _default_places(users: Sequence[Mapping[str, Any]]) -> tuple[list[str], str]:
+    """The places that publish with the project's ``default``, and what is chosen instead of
+    it for every category in the whole project ("" when nothing is)."""
+    split = _split(users)
+    places = _places([u for u in users if u["name"] == DEFAULT_NAME], split)
+    every = [u for u in users if u["category"] == "*"]
+    chosen = [u for u in every if u["kind"] == "project" and u["name"] != DEFAULT_NAME]
+    if not chosen:
+        return [*places, EVERYWHERE_ELSE], ""
+    # A place's own choice counts whole: where it names no other category, those use default.
+    named = {u["record_id"] for u in every}
+    alone = {u["record_id"]: u for u in users if u["record_id"] not in named}
+    places += [f"every other category {_where(u)}" for u in alone.values()]
+    return places, f"{chosen[0]['name']} is chosen for {_places(chosen, split)[0]}"
+
+
+def _then_uses(
+    user: Mapping[str, Any],
+    users: Sequence[Mapping[str, Any]],
+    removed: Iterable[Mapping[str, Any]],
+    hidden: int,
+) -> Mapping[str, Any] | None:
+    """The choice that counts for ``user``'s place and category once the ``removed`` ones are
+    gone, when that is another advanced publish; None for the lists, the project's
+    ``default``, and when it cannot be told in one sentence. ``users`` are all the choices."""
+    gone = {(u["record_id"], u["category"]) for u in removed}
+    left = [u for u in users if (u["record_id"], u["category"]) not in gone]
+    category, path = user["category"].casefold(), user["path"]
+    while True:
+        here = {u["category"].casefold(): u for u in left if u["path"] == path}
+        if here:
+            break  # it counts whole: what is above it does not
+        if not path or hidden:  # a place that may not be seen may choose in between
+            return None
+        path = path.rpartition("/")[0]
+    if len({u["record_id"] for u in here.values()}) > 1:
+        return None  # two places with one path
+    if category == "*" and len(here) > 1:
+        return None  # not one answer for every category
+    found = here.get(category) or here.get("*")
+    return None if found is None or found["name"] == DEFAULT_NAME else found
+
+
+def _then(
+    asked: Sequence[Mapping[str, Any]],
+    users: Sequence[Mapping[str, Any]],
+    hidden: int,
+) -> tuple[list[str], int]:
+    """Once the choices ``asked`` are removed: a sentence for each place that then publishes
+    with another advanced publish, and how many of ``asked`` that leaves unsaid."""
+    split = _split(users)
+    grouped: dict[tuple[str, str, str], list[Mapping[str, Any]]] = {}
+    found = {}
+    for user in asked:
+        then = _then_uses(user, users, asked, hidden)
+        if then is not None:
+            key = (user["record_id"], then["record_id"], then["category"])
+            grouped.setdefault(key, []).append(user)
+            found[key] = then
+    one_place = len({u["record_id"] for u in asked}) == 1
+    out = []
+    for key, here in grouped.items():
+        then = found[key]
+        who = _places(here, split)[0]
+        if one_place:  # it is named beside the sentence
+            who = who[: -len(f" {_where(here[0])}")]
+        there = then["record_id"] == here[0]["record_id"]
+        where = "there for every other category" if there else f"for {_places([then], split)[0]}"
+        verb = "publishes" if len(here) == 1 else "publish"
+        out.append(f"{_capital(who)} then {verb} with {then['name']}, chosen {where}.")
+    return out, len(asked) - sum(map(len, grouped.values()))
 
 
 def _hidden(number: int) -> str:
@@ -167,9 +253,8 @@ class WorkflowsPage(_Page):
         self.api: HubApi = dialog.api
         self.can_edit = (dialog.resolved.get("can_write") or {}).get("project", True)
         self._rows: list[dict[str, Any]] = []
-        #: What reading each file found, for those with problems.
+        #: What reading a file found, for those the person asked about.
         self._problems: dict[str, str] = {}
-        self._catalog: dict[str, Any] | None = None
 
         self.managed = QLabel("" if self.can_edit else managed_by(dialog.resolved, "project"))
         set_role(self.managed, "mono")
@@ -195,6 +280,7 @@ class WorkflowsPage(_Page):
         self.table.setStyleSheet("QTableView::item { padding: 0 5px; }")  # under the headers
         self.table.setItemDelegate(_KeepColour(self.table))
         self.table.itemSelectionChanged.connect(self._picked)
+        self.table.cellClicked.connect(self._cell_clicked)
         self.table.cellDoubleClicked.connect(lambda _row, _column: self._run(self.open_graph))
         self.add(self.table, 1)
 
@@ -257,10 +343,11 @@ class WorkflowsPage(_Page):
         self.fill_later = None
         keep = name or self.current()
         self.show_problem("")
+        self._problems = {}
         try:
-            self._rows, self._problems = self._read()
+            self._rows = self._read()
         except FAILURES as error:
-            self._rows, self._problems = [], {}
+            self._rows = []
             self.show_problem(f"Could not read the project's workflows: {_reason(error)}")
         self._show_rows()
         self.empty.setVisible(not self._rows and self.problem.isHidden())
@@ -269,20 +356,21 @@ class WorkflowsPage(_Page):
             self.table.selectRow(names.index(keep) if keep in names else 0)
         self._picked()
 
-    def _read(self) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    def _read(self) -> list[dict[str, Any]]:
         found = self.api.call("workflows.list")["workflows"]
         if not found:
-            return [], {}
+            return []
         everyone = self.api.call("workflows.users")
         users, split = everyone["users"], _split(everyone["users"])
-        rows, problems = [], {}
+        rows = []
         for flow in found:
             name = flow["name"]
             # The count over all workflows does not say whose they are.
             hidden = everyone["hidden"] and self.api.call("workflows.users", name=name)["hidden"]
             places = _places([u for u in users if u["name"] == name], split)
+            instead = ""
             if name == DEFAULT_NAME:
-                places.append(EVERYWHERE_ELSE)
+                places, instead = _default_places(users)
             used = " and ".join(x for x in ("; ".join(places), _hidden(hidden)) if x)
             check = "OK"
             if flow["errors"] or flow["warnings"]:
@@ -291,16 +379,30 @@ class WorkflowsPage(_Page):
                     if flow["errors"]
                     else _count(flow["warnings"], "warning")
                 )
-                problems[name] = self._why(name)
             rows.append(
                 {
                     "name": name,
                     "steps": flow["steps"],
-                    "used_by": _capital(used) or "Nobody yet",
+                    "used_by": _capital(used) or (f"Nobody: {instead}" if instead else NOBODY),
                     "check": check,
                 }
             )
-        return rows, problems
+        return rows
+
+    def _cell_clicked(self, at: int, column: int) -> None:
+        """A click on Check says what reading that file found. No file is read before."""
+        row = self._rows[at]
+        name = row["name"]
+        if column != CHECK or row["check"] == "OK":
+            return
+        if name not in self._problems:
+            try:
+                why = wait_for(self.dialog.background, partial(self._why, name))
+            except Closing:
+                return
+            self._problems[name] = why
+            self.table.item(at, CHECK).setToolTip(why)
+        self._picked()
 
     def _why(self, name: str) -> str:
         """The problems reading a file found, a line each."""
@@ -324,8 +426,8 @@ class WorkflowsPage(_Page):
                 (
                     (name, name, ""),
                     (steps, "", ""),
-                    (used, used, "muted" if used == "Nobody yet" else ""),
-                    (check, self._problems.get(name, ""), colour),
+                    (used, used, "muted" if used.startswith("Nobody") else ""),
+                    (check, "" if check == "OK" else "Click to see why", colour),
                 )
             ):
                 item = QTableWidgetItem(text)
@@ -358,9 +460,14 @@ class WorkflowsPage(_Page):
             if rename:
                 button.setEnabled(False)
         self.new_button.setEnabled(self.can_edit)
-        why = self._problems.get(name, "")
-        self.detail.setText(f"{name}:\n{why}" if why else "")
-        self.detail.setVisible(bool(why))
+        check = next((row["check"] for row in self._rows if row["name"] == name), "OK")
+        text = f"Click {check} to see what is wrong with {name}." if check != "OK" else ""
+        if name in self._problems:
+            text = f"{name}:\n{self._problems[name]}"
+        elif rename:
+            text = f"{rename}\n{text}"
+        self.detail.setText(text)
+        self.detail.setVisible(bool(text))
 
     def _run(self, act) -> None:
         if self.current():
@@ -390,13 +497,14 @@ class WorkflowsPage(_Page):
 
         self.show_problem("")
         try:
-            if self._catalog is None:
-                self._catalog = self.api.call("plugins.catalog", actions=True)
-        except HubError as error:
-            self.show_problem(f"Could not list the publish plugins: {error.message}")
+            catalog = wait_for(self.dialog.background, self.dialog.read_catalog)
+        except Closing:
+            return None
+        except FAILURES as error:
+            self.show_problem(f"Could not list the publish plugins: {_reason(error)}")
             return None
         editor = GraphEditor(
-            self.api, self._catalog, parent=self.dialog, background=self.dialog.background
+            self.api, catalog, parent=self.dialog, background=self.dialog.background
         )
         editor.saved.connect(self.refresh)
         return editor
@@ -453,14 +561,16 @@ class WorkflowsPage(_Page):
                 return ""
             return self._name_problem(field.text())
 
-        def document(_form: FormDialog) -> dict[str, Any]:
-            name = field.text().strip()
-            if start.currentData() == "empty":
+        def document(values: FormDialog) -> dict[str, Any]:
+            name = values.value("name").strip()
+            if values.value("start") == "empty":
                 return {"name": name, "version": 1, "steps": []}
-            found = self.api.call("workflows.from_category", category=picker.currentData())
+            category = values.value("category")
+            found = _said(self.api, "workflows.from_category", category=category)
             return {**found["workflow"], "name": name or found["name"]}
 
         form.validate, form.apply = problem, document
+        form.background = self.dialog.background
         accepted = form.exec() == QDialog.DialogCode.Accepted
         form.deleteLater()
         editor = self._editor() if accepted else None
@@ -487,8 +597,8 @@ class WorkflowsPage(_Page):
         self.show_problem("")
         try:
             found = self.api.call("workflows.get", name=name)
-        except HubError as error:
-            self._refresh_and_say(f"{name} cannot be copied: {error.message}")
+        except FAILURES as error:
+            self._refresh_and_say(f"{name} cannot be copied: {_reason(error)}")
             return False
         if found["hash"] is None:  # a copy would drop the steps that could not be read
             errors = [p for p in found["problems"] if p["severity"] == "error"]
@@ -509,11 +619,13 @@ class WorkflowsPage(_Page):
         form.add_hint("rule", NAME_RULE)
         field.selectAll()
         form.validate = lambda _form: self._name_problem(field.text())
-        form.apply = lambda _form: self.api.call(
+        form.apply = lambda values: _said(
+            self.api,
             "workflows.save",
-            workflow={**found["workflow"], "name": field.text().strip(), "version": 1},
+            workflow={**found["workflow"], "name": values.value("name").strip(), "version": 1},
             layout=found["layout"],
         )
+        form.background = self.dialog.background
         refused: list[str] = []
         form.problem_shown.connect(refused.append)
         accepted = form.exec() == QDialog.DialogCode.Accepted
@@ -547,6 +659,7 @@ class WorkflowsPage(_Page):
                 action="Delete",
                 danger=True,
                 apply=partial(self._delete, name, asked, outcome),
+                background=self.dialog.background,
             )
             if not outcome.get("changed"):
                 break
@@ -560,11 +673,17 @@ class WorkflowsPage(_Page):
     def _delete_question(self, name: str) -> _DeleteQuestion:
         """What to ask before ``name`` is deleted, from who uses it now."""
         kept = "The file is kept in the project's _deleted folder."
+        answer = self.api.call("workflows.users")
+        everyone = answer["users"]
         if name == DEFAULT_NAME:  # the places that name it go on with the built-in one
-            return _DeleteQuestion(
-                f"{_capital(EVERYWHERE_ELSE)} goes back to its own lists. {kept}"
-            )
-        everyone = self.api.call("workflows.users")["users"]
+            places, instead = _default_places(everyone)
+            text = f"{_capital(EVERYWHERE_ELSE)} goes back to its own lists."
+            if instead and not places:
+                text = f"Nobody publishes with it: {instead}."
+            elif instead:
+                text = "The places below go back to their category's lists."
+            lines = tuple(map(_capital, places)) if instead else ()
+            return _DeleteQuestion(f"{text} {kept}", lines)
         found = self.api.call("workflows.users", name=name)
         users, hidden = found["users"], found["hidden"]
         if users:
@@ -574,10 +693,11 @@ class WorkflowsPage(_Page):
                 if builtin
                 else "then publish with the project's default advanced publish, or with"
             )
-            text = (
-                f"It is still used. The places below {then} what is chosen for the place "
-                f"above them. {kept}"
-            )
+            said, unsaid = _then(users, everyone, answer["hidden"])
+            if unsaid:
+                which = "The other places below" if said else "The places below"
+                said.append(f"{which} {then} what is chosen for the place above them.")
+            text = " ".join(["It is still used.", *said, kept])
         elif hidden:
             text = f"It is still used. {kept}"
         else:
@@ -597,18 +717,23 @@ class WorkflowsPage(_Page):
     ) -> None:
         """Delete ``name`` after the yes to ``asked``. ``outcome`` gets ``changed`` when the
         places are not the ones asked about (nothing is done then), and the ``problem`` to
-        show. The choices are removed last, so a delete that fails loses none."""
+        show. The choices are removed last, so a delete that fails loses none. It runs off the
+        UI thread and reads no widget."""
         outcome.clear()
+        lost = ""
         try:
             if self._delete_question(name) != asked:
                 outcome["changed"] = True
                 return
             self._check_rights(asked.users)
             used = bool(asked.users or asked.hidden)
-            self.api.call("workflows.delete", name=name, force=used)
+            lost = self._remove_file(name, used)
         except FAILURES as error:
             still = " The places that use it still do." if asked.users else ""
             outcome["problem"] = f"{name} was not deleted: {_reason(error)}{still}"
+            raise HubError(outcome["problem"]) from error
+        except _Untold as error:
+            outcome["problem"] = str(error)
             raise HubError(outcome["problem"]) from error
         left = []
         for user, place in zip_equal(asked.users, asked.names):
@@ -621,13 +746,38 @@ class WorkflowsPage(_Page):
                 )
             except FAILURES as error:
                 left.append(f"{place}: {_reason(error)}")
+        if lost:
+            outcome["problem"] = lost
         if left:
             outcome["problem"] = "\n".join(
                 [
+                    *([lost] if lost else []),
                     f"{name} was deleted, but its choice could not be removed everywhere. "
                     "A publish from a DCC there is refused until someone chooses again:",
                     *left,
                 ]
+            )
+
+    def _remove_file(self, name: str, used: bool) -> str:
+        """Delete the file. "" when that was answered; what to say when it was not, but the
+        file is gone all the same. Raises when it is still there, or nobody can tell."""
+        try:
+            self.api.call("workflows.delete", name=name, force=used)
+            return ""
+        except FAILURES as error:
+            why = _reason(error).rstrip(".")
+            try:
+                found = self.api.call("workflows.list")["workflows"]
+            except FAILURES as unread:
+                raise _Untold(
+                    f"Whether {name} was deleted is not known ({why}). No choice was removed. "
+                    f"The project's workflows could not be read again either: {_reason(unread)}"
+                ) from error
+            if name in [flow["name"] for flow in found]:
+                raise
+            return (
+                f"{name} was deleted: its file is gone. Whether this delete did it is not "
+                f"known ({why})."
             )
 
     def _check_rights(self, users: Sequence[Mapping[str, Any]]) -> None:
@@ -657,9 +807,15 @@ class WorkflowsPage(_Page):
             return None
         self.show_problem("")
         try:
-            window = UsedByDialog(self.api, name, self.categories(), parent=self.dialog)
-        except HubError as error:
-            self.show_problem(error.message)
+            window = UsedByDialog(
+                self.api,
+                name,
+                self.categories(),
+                parent=self.dialog,
+                background=self.dialog.background,
+            )
+        except FAILURES as error:
+            self.show_problem(_reason(error))
             return None
         window.changed.connect(self.refresh)
         return self._show(window, exec_dialog)
@@ -679,14 +835,23 @@ def _framed(*widgets: QWidget) -> QFrame:
 
 
 class UsedByDialog(QDialog):
-    """The places that publish with the workflow ``name``. Each change is written at once.
-    Raises :class:`HubError` when the project cannot be read."""
+    """The places that publish with the workflow ``name``. Each change is written at once,
+    off the UI thread with a ``background``. Raises one of ``FAILURES`` when the project cannot
+    be read."""
 
     changed = Signal()
 
-    def __init__(self, api: HubApi, name: str, categories: Sequence[str], *, parent=None):
+    def __init__(
+        self,
+        api: HubApi,
+        name: str,
+        categories: Sequence[str],
+        *,
+        parent=None,
+        background: Background | None = None,
+    ):
         super().__init__(parent)
-        self.api, self.name = api, name
+        self.api, self.name, self.background = api, name, background
         self.setWindowTitle(f"Used by - {name}")
         self.resize(720, 640)
         outer = QVBoxLayout(self)
@@ -715,7 +880,14 @@ class UsedByDialog(QDialog):
         self.remove_button = QPushButton("Remove")
         self.remove_button.setToolTip("This place no longer chooses it")
         self.remove_button.clicked.connect(self.remove)
-        outer.addWidget(self.remove_button, 0, Qt.AlignmentFlag.AlignLeft)
+        #: What the picked place publishes with after Remove, when it is not its lists.
+        self.then = label("", "muted")
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        row.addWidget(self.remove_button)
+        row.addWidget(self.then, 99)
+        row.addStretch(1)  # the button keeps its size when there is nothing to say
+        outer.addLayout(row)
 
         outer.addSpacing(10)
         outer.addWidget(label("Use it in another place", "title"))
@@ -759,6 +931,8 @@ class UsedByDialog(QDialog):
         outer.addLayout(footer)
 
         self._items: dict[str, QTreeWidgetItem] = {}
+        self._everyone: Sequence[Mapping[str, Any]] = ()
+        self._hidden_choices = 0
         self._show_tree()
         self._read()
 
@@ -783,23 +957,34 @@ class UsedByDialog(QDialog):
         self.tree.setCurrentItem(self.tree.topLevelItem(0))
 
     def _read(self) -> None:
-        self._everyone = self.api.call("workflows.users")["users"]
-        found = self.api.call("workflows.users", name=self.name)
-        split = _split(self._everyone)
+        everyone = self.api.call("workflows.users")
+        self._hidden_choices = everyone["hidden"]
+        hidden = self.api.call("workflows.users", name=self.name)["hidden"]
+        self.hidden.setText(f"{_hidden(hidden)}.")
+        self.hidden.setVisible(bool(hidden))
+        self._show_users(everyone["users"])
+
+    def _show_users(self, everyone: Sequence[Mapping[str, Any]]) -> None:
+        """List the places among ``everyone`` that use this workflow."""
+        self._everyone = everyone
+        users = [user for user in everyone if user["name"] == self.name]
+        split = _split(everyone)
         self.listing.clear()
-        for user in found["users"]:
+        for user in users:
             item = QListWidgetItem(_capital(_places([user], split)[0]), self.listing)
             item.setData(ID_ROLE, user)
         self.listing.setCurrentRow(0)
-        self.listing.setVisible(bool(found["users"]))
-        self.nobody.setVisible(not found["users"] and not found["hidden"])
-        self.hidden.setText(f"{_hidden(found['hidden'])}.")
-        self.hidden.setVisible(bool(found["hidden"]))
+        self.listing.setVisible(bool(users))
+        self.nobody.setVisible(not users and self.hidden.isHidden())
         self._show_buttons()
 
     def _show_buttons(self) -> None:
         self.remove_button.setVisible(self.listing.count() > 0)
-        self.remove_button.setEnabled(bool(self.listing.selectedItems()))
+        picked = [item.data(ID_ROLE) for item in self.listing.selectedItems()]
+        self.remove_button.setEnabled(bool(picked))
+        said, _unsaid = _then(picked, self._everyone, self._hidden_choices)
+        self.then.setText(" ".join(said))
+        self.then.setVisible(bool(said))
         ready = bool(self.tree.selectedItems()) and (self.every.isChecked() or self.ticked())
         self.add_button.setEnabled(bool(ready))
         self.add_button.setToolTip("" if ready else "Pick a place and tick its categories.")
@@ -857,10 +1042,17 @@ class UsedByDialog(QDialog):
     def _select(self, record_id: str, name: str | None, categories: list[str] | None) -> bool:
         problem = ""
         try:
-            self.api.call("workflows.select", record_id=record_id, name=name, categories=categories)
-            self._read()
-        except HubError as error:
-            problem = error.message
+            answer = wait_for(
+                self.background,
+                lambda: self.api.call(
+                    "workflows.select", record_id=record_id, name=name, categories=categories
+                ),
+            )
+            self._show_users(answer["users"])
+        except Closing:
+            return False
+        except FAILURES as error:
+            problem = _reason(error)
         self.problem.setText(problem)
         self.problem.setVisible(bool(problem))
         if not problem:

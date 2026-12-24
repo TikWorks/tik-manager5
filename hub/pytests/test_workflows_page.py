@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 
 import pytest
 from PySide6.QtCore import QEvent
@@ -99,8 +100,39 @@ def texts(dialog):
     return " ".join(label.text() for label in dialog.findChildren(QLabel))
 
 
-def open_page(qtbot, window):
-    dialog = SettingsDialog(window.api, window.settings, parent=window, page="project/workflows")
+def lose_answer(monkeypatch, window, method, error):
+    """The sidecar does ``method``, but its answer never comes: ``error`` does."""
+    transport = window.api._transport
+
+    def losing(called, params):
+        answer = transport(called, params)
+        if called == method:
+            raise error
+        return answer
+
+    monkeypatch.setattr(window.api, "_transport", losing)
+
+
+def threads(monkeypatch, window):
+    """``(method, whether it was on the UI thread)`` of each call from now on."""
+    calls, transport = [], window.api._transport
+
+    def noting(method, params):
+        calls.append((method, threading.current_thread() is threading.main_thread()))
+        return transport(method, params)
+
+    monkeypatch.setattr(window.api, "_transport", noting)
+    return calls
+
+
+def open_page(qtbot, window, background=None):
+    dialog = SettingsDialog(
+        window.api,
+        window.settings,
+        parent=window,
+        page="project/workflows",
+        background=background,
+    )
     qtbot.addWidget(dialog)
     return dialog.pages["project/workflows"]
 
@@ -166,7 +198,9 @@ def test_a_broken_workflow_is_listed_refused_and_can_be_deleted(
     write_broken(library)
     page = open_page(qtbot, opened)
     assert [(row["name"], row["check"]) for row in page.rows()] == [("fx_cache", "1 error")]
-    assert "simulate" in page.detail.text()  # the picked row's problems
+    assert "Click 1 error" in page.detail.text()  # nothing is read before that
+    page.table.cellClicked.emit(0, 3)
+    assert "simulate" in page.detail.text()
     assert "simulate" in page.table.item(0, 3).toolTip()
 
     assert page.open_graph("fx_cache", exec_dialog=False) is None
@@ -230,6 +264,7 @@ def test_new_empty_needs_a_free_name(page, dialogs):
     editor = page.new(exec_dialog=False)
     assert "taken" in form["taken"] and "name" in form["empty"]
     assert "every category" in form["default"] and "Lowercase" in form["spaces"]
+    assert "starts with a letter or a digit" in form["spaces"]
     assert form["category"] is False  # only a start from a category asks for one
     assert editor.graph.name == "rig" and not editor.graph.to_document()["steps"]
     editor.reject()
@@ -488,6 +523,7 @@ def test_a_misnamed_file_says_it_has_to_be_renamed(qtbot, opened, library, said,
     ]
     refused = (page.open_button, page.duplicate_button, page.delete_button)
     page.table.selectRow(0)
+    page.table.cellClicked.emit(0, 3)
     for text in (*(b.toolTip() for b in refused), page.detail.text()):
         assert "Rename My Flow.json" in text and ".tik/workflows" in text
         assert "Lowercase letters, digits" in text
@@ -530,6 +566,189 @@ def test_deleting_the_default_keeps_the_places_that_name_it(page, opened, librar
     )
     assert page.delete("default")
     assert users(opened) == [("", "Model", "default")]  # now the built-in one
+
+
+def every_other(opened, library):
+    """The project publishes Model with ``model`` and every other category with ``studio``."""
+    write(library, document("studio", step("usd")))
+    select(opened, place(opened), "studio")
+    select(opened, place(opened), "model", "Model")
+
+
+def test_delete_says_what_is_chosen_there_for_every_other_category(page, opened, library, dialogs):
+    every_other(opened, library)
+    assert page.delete("model")
+    asked = texts(dialogs.seen[0])
+    assert "Model then publishes with studio, chosen there for every other category." in asked
+    assert "lists" not in asked and "Model in the whole project" in asked
+    assert users(opened) == [("", "*", "studio")]  # and no other write
+
+
+def test_delete_says_what_is_chosen_above_the_place(page, opened, library, dialogs):
+    write(library, document("studio", step("usd")))
+    select(opened, place(opened), "studio")
+    # Lantern keeps a choice of its own, so nothing above it reaches it.
+    own = {"Hero": {"Model": "model"}, "Lantern": {"Model": "model", "Rig": "studio"}}
+    for label, value in own.items():
+        opened.api.call(
+            "metadata.set",
+            record_id=place(opened, "Assets", label),
+            key="publish_workflow",
+            value=value,
+        )
+    dialogs.answers = [None]
+    page.delete("model")
+    asked = texts(dialogs.seen[0])
+    assert (
+        "Model in Assets/Hero then publishes with studio, chosen for every category in the "
+        "whole project."
+    ) in asked
+    assert "The other places below go back to their category's lists" in asked
+    assert "Model in Assets/Lantern then" not in asked
+
+
+def test_used_by_says_what_remove_leaves(page, opened, library, dialogs):
+    every_other(opened, library)
+    used = page.used_by("model", exec_dialog=False)
+    assert used.then.text() == (
+        "Model then publishes with studio, chosen there for every other category."
+    )
+    assert not used.then.isHidden()
+    used.remove_button.click()
+    assert users(opened) == [("", "*", "studio")] and used.then.isHidden()
+    select(opened, place(opened), None)
+    select(opened, place(opened), "model", "Model")
+    used = page.used_by("model", exec_dialog=False)
+    assert used.then.isHidden()  # its lists, as the top of the window says
+
+
+@pytest.mark.parametrize("error", [HubError("No answer from Maya."), OSError(5, "No answer")])
+def test_a_delete_whose_answer_was_lost_goes_on(page, opened, library, dialogs, monkeypatch, error):
+    select(opened, place(opened), "model", "Model")
+    lose_answer(monkeypatch, opened, "workflows.delete", error)
+    assert page.delete("model")
+    assert library.names() == [] and users(opened) == [] and page.rows() == []
+    for said in (page.problem.text(), texts(dialogs.seen[-1])):
+        assert "model was deleted" in said and "No answer" in said and "not deleted" not in said
+
+
+def test_a_file_removed_outside_the_hub_counts_as_deleted(
+    page, opened, library, dialogs, monkeypatch
+):
+    select(opened, place(opened), "model", "Model")
+    transport = opened.api._transport
+
+    def gone_first(method, params):
+        if method == "workflows.delete":
+            library.remove("model")
+        return transport(method, params)
+
+    monkeypatch.setattr(opened.api, "_transport", gone_first)
+    assert page.delete("model")
+    assert users(opened) == [] and "model was deleted" in page.problem.text()
+
+
+def test_a_delete_nobody_can_tell_about_promises_nothing(
+    page, opened, library, dialogs, monkeypatch
+):
+    select(opened, place(opened), "model", "Model")
+    failed = []
+    transport = opened.api._transport
+
+    def broken(method, params):
+        if method == "workflows.delete":
+            failed.append(method)
+        if failed and method in ("workflows.delete", "workflows.list"):
+            raise OSError(5, "The share did not answer")
+        return transport(method, params)
+
+    monkeypatch.setattr(opened.api, "_transport", broken)
+    assert page.delete("model") is False
+    assert "Whether model was deleted is not known" in dialogs.seen[-1].problem.text()
+    assert len(users(opened, "model")) == 1
+
+
+def test_the_writes_run_off_the_ui_thread(qtbot, opened, library, dialogs, monkeypatch):
+    write(library, document("model", step("ngons"), step("usd")))
+    select(opened, place(opened), "model", "Model")
+    page = open_page(qtbot, opened, opened.background)
+    calls = threads(monkeypatch, opened)
+    assert page.duplicate("model") and page.current() == "model_2"
+    editor = page.new("Model", exec_dialog=False)
+    editor.reject()
+    used = page.used_by("model", exec_dialog=False)
+    used.remove_button.click()
+    assert users(opened, "model") == []
+    assert page.delete("model") and library.names() == ["model_2"]
+    written = {
+        "workflows.save",
+        "workflows.from_category",
+        "workflows.select",
+        "workflows.delete",
+        "plugins.catalog",
+    }
+    assert {method for method, _ui in calls} >= written
+    assert [method for method, ui in calls if ui and method in written] == []
+
+
+def test_the_problems_of_a_file_are_read_when_they_are_asked_for(
+    qtbot, opened, library, monkeypatch
+):
+    write_broken(library)
+    write_broken(library, "other")
+    calls = threads(monkeypatch, opened)
+    page = open_page(qtbot, opened)
+    assert "workflows.get" not in [method for method, _ui in calls]
+    page.table.cellClicked.emit(1, 0)
+    assert "workflows.get" not in [method for method, _ui in calls]
+    for _ in range(2):
+        page.table.cellClicked.emit(1, 3)
+    assert [method for method, _ui in calls].count("workflows.get") == 1
+
+
+def test_a_share_that_does_not_answer_is_said_everywhere(page, opened, monkeypatch, dialogs):
+    used = page.used_by("model", exec_dialog=False)
+    used.every.setChecked(True)
+    error = OSError(5, "The share did not answer")
+    methods = ("workflows.select", "workflows.users", "workflows.get", "plugins.catalog")
+    for method in methods:
+        fail(monkeypatch, opened, method, error)
+    used.add_button.click()
+    assert "The share did not answer" in used.problem.text() and not used.problem.isHidden()
+    for act in (page.used_by, page.duplicate, page.open_graph):
+        page.show_problem("")
+        assert not act("model")
+        assert "The share did not answer" in page.problem.text()
+
+
+def test_the_default_says_when_nobody_uses_it(page, opened, library, dialogs):
+    write(library, document("default", step("usd")))
+    select(opened, place(opened), "model")
+    page.refresh()
+    assert page.rows()[0]["used_by"] == (
+        "Nobody: model is chosen for every category in the whole project"
+    )
+    dialogs.answers = [None, None]
+    page.delete("default")
+    asked = texts(dialogs.seen[-1])
+    assert "Nobody publishes with it: model is chosen for every category in the whole" in asked
+    assert "goes back to its own lists" not in asked
+
+    select(opened, place(opened), "default", "Rig")
+    opened.api.call(  # its own choice, which says nothing of the other categories
+        "metadata.set",
+        record_id=place(opened, "Assets", "Hero"),
+        key="publish_workflow",
+        value={"Model": "model"},
+    )
+    page.refresh()
+    assert page.rows()[0]["used_by"] == (
+        "Rig in the whole project; every other category in Assets/Hero"
+    )
+    page.delete("default")
+    asked = texts(dialogs.seen[-1])
+    assert "Rig in the whole project" in asked and "Every other category in Assets/Hero" in asked
+    assert "The places below go back to their category's lists." in asked
 
 
 def test_a_project_without_workflows_says_so(qtbot, opened):

@@ -399,7 +399,9 @@ class _PluginsPage(_Page):
             return
         self.loaded = True
         catalog = self.dialog.catalog() or {}
-        self.catalog_plugins = [p for p in catalog.get("plugins") or [] if p.get("settings")]
+        self.catalog_plugins = [
+            p for p in catalog.get("plugins") or [] if p.get("settings") and p["kind"] != "action"
+        ]
         for plugin in self.catalog_plugins:
             set_here = self.scope in (self.items.get(plugin["name"], {}).get("scopes") or {})
             text = f"{plugin['label']}  ·  {plugin['kind']}" + ("  ·  set" if set_here else "")
@@ -1328,13 +1330,18 @@ class SettingsDialog(QDialog):
         self._build(page or self.current_page())
 
     def catalog(self) -> dict[str, Any] | None:
-        """``plugins.catalog``: what a category's publish can list, read once."""
+        """:meth:`read_catalog`; None, with the reason, when it cannot be read."""
+        try:
+            return self.read_catalog()
+        except HubError as exc:
+            self.show_problem(f"Could not list the publish plugins: {exc.message}")
+            return None
+
+    def read_catalog(self) -> dict[str, Any]:
+        """``plugins.catalog``: what a category's publish can list and, as kind ``action``,
+        what only a graph can run too. Read once for every page and window opened from here."""
         if self._catalog is None:
-            try:
-                self._catalog = self.api.raw("plugins.catalog", handle=self.api.handle)
-            except HubError as exc:
-                self.show_problem(f"Could not list the publish plugins: {exc.message}")
-                return None
+            self._catalog = self.api.raw("plugins.catalog", handle=self.api.handle, actions=True)
         return self._catalog
 
     def pending_value(self, scope: str, section: str, key: str) -> Any:
@@ -1370,10 +1377,12 @@ class SettingsDialog(QDialog):
 
     def workflows_changed(self) -> None:
         """An advanced publish was saved or chosen in another window: a Publish Workflows
-        page that was filled reads them again."""
+        page that was filled reads them again when it is shown next."""
         page = self.pages.get("project/workflows")
         if page is not None and page.fill_later is None:
-            page.refresh()
+            page.fill_later = page.refresh
+            if page.isVisible():
+                page.ensure_filled()
 
     def dccs_changed(self) -> None:
         self.hub_changed()

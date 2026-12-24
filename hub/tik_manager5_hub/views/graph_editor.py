@@ -348,6 +348,10 @@ class _StepPanel(QWidget):
         self._session += 1
         self._unfinished = {}
 
+    def start_clean(self, node_id: str) -> None:
+        """A step was added under an id that a removed one may have had."""
+        self._unfinished.pop(node_id, None)
+
     def show_step(self, node_id: str) -> None:
         """Fill every field from the graph."""
         self.node_id = node_id
@@ -607,6 +611,7 @@ class GraphEditor(QDialog):
         self._failed = ""  # why the last check gave no answer
         self._previews: Mapping[str, Mapping] = {}
         self._shown_info = ("", "")
+        self._saving = False  # the file is being written
 
         self.view = GraphView()
         self.panel = _StepPanel(self._edit_from_panel)
@@ -637,6 +642,7 @@ class GraphEditor(QDialog):
         self.view.edited.connect(self._edited)
         self.view.moved.connect(self._show_state)
         self.view.picked.connect(self._show_side)
+        self.view.dropped.connect(self.panel.start_clean)
         self._show_problems()
         self._show_preview()
         self._show_state()
@@ -668,6 +674,9 @@ class GraphEditor(QDialog):
         self.label.setToolTip("The name people see")
         self.label.editingFinished.connect(self._keep_info)
         self.file_name = set_role(QLabel(""), "muted")
+        self.promise = _wrapped()
+        self.promise.setFixedWidth(210)
+        self.promise.hide()
         self.strip = DccStrip(dccs)
         for dcc, button in self.strip.buttons.items():
             button.setToolTip(f"What runs in {display_name(dcc)}")
@@ -710,6 +719,7 @@ class GraphEditor(QDialog):
         strip.addStretch(1)
         names.addWidget(self.label)
         names.addWidget(self.file_name)
+        names.addWidget(self.promise)
         preview.addLayout(strip)
         preview.addWidget(self.note)
         for column in (names, preview):
@@ -734,7 +744,9 @@ class GraphEditor(QDialog):
         opened; what is open then stays."""
         title = f"{name} cannot be opened"
         try:
-            found = self.api.call("workflows.get", name=name)
+            found = self._wait(lambda: self.api.call("workflows.get", name=name))
+        except _Closing:
+            return False
         except HubError as error:
             tell(self, title, error.message)
             return False
@@ -770,11 +782,17 @@ class GraphEditor(QDialog):
         self._show_state()
         self._start_check()
 
+    def show_promise(self, text: str) -> None:
+        """Say under the file's name what else saving does; "" for nothing."""
+        self.promise.setText(text)
+        self.promise.setVisible(bool(text))
+
     # -- editing ---------------------------------------------------------------------------
 
     def _add(self, kind: str, name: str) -> None:
         self.commit()
         new = self.graph.add(name, kind=kind)
+        self.panel.start_clean(new)
         self.view.refresh()
         self.view.select([new])
 
@@ -856,7 +874,8 @@ class GraphEditor(QDialog):
         self.file_name.setText(f"{graph.name}, {'not saved yet' if new else f'v{graph.version}'}")
         self.undo_button.setEnabled(graph.can_undo)
         self.redo_button.setEnabled(graph.can_redo)
-        self.save_button.setEnabled(not self._errors())
+        self.save_button.setText("Saving…" if self._saving else "Save")
+        self.save_button.setEnabled(not self._saving and not self._errors())
 
     # -- checking --------------------------------------------------------------------------
 
@@ -1030,6 +1049,7 @@ class GraphEditor(QDialog):
         graph, name = self.graph, name or self.graph.name
         document = {**graph.to_document(), "name": name}
         layout = graph.to_layout() if graph.layout_dirty or expected_hash is None else None
+        self._show_saving(True)
         try:
             answer = self._wait(
                 lambda: self.api.call(
@@ -1041,6 +1061,7 @@ class GraphEditor(QDialog):
                 )
             )
         except HubError as error:
+            self._show_saving(False)  # before a question is asked
             reason = error.data.get("reason")
             if reason == "conflict":
                 return self._conflict()
@@ -1054,6 +1075,8 @@ class GraphEditor(QDialog):
                 return bool(other) and self._write(None, name=other)
             tell(self, "Not saved", error.message)
             return False
+        finally:
+            self._show_saving(False)
         self._hash = answer["hash"]
         graph.name = name  # no edit: undo does not take a file's name back
         graph.mark_saved(answer["version"], document, layout)
@@ -1061,6 +1084,12 @@ class GraphEditor(QDialog):
         if answer["saved"] or layout is not None:
             self.saved.emit(name)
         return True
+
+    def _show_saving(self, saving: bool) -> None:
+        if saving != self._saving:
+            self._saving = saving
+            if not self._closed:
+                self._show_state()
 
     def _conflict(self) -> bool:
         name = self.graph.name
@@ -1082,8 +1111,11 @@ class GraphEditor(QDialog):
     def reject(self) -> None:
         """Escape and the window's close button come here."""
         self.commit()
-        if self.graph.dirty:
-            text = f"{self.graph.label or self.graph.name} has changes that are not saved."
+        graph = self.graph
+        if graph.dirty or graph.layout_dirty:
+            text = f"{graph.label or graph.name} has changes that are not saved."
+            if not graph.dirty and self._hash is not None:
+                text = "You moved steps. Save where they are?"
             choice = ask(self, "Save your changes?", text, "Save", "Discard", "Cancel")
             if choice == "Cancel" or (choice == "Save" and not self.save()):
                 return

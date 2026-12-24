@@ -9,7 +9,8 @@ import sys
 import threading
 
 import pytest
-from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtCore import QEvent, QMimeData, QPointF, Qt, QTimer
+from PySide6.QtGui import QDropEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -615,7 +616,63 @@ def test_the_new_name_is_none_that_no_workflow_may_have(taken, monkeypatch):
     assert "Windows" in seen["con"] and "Windows" in seen["lpt9"]
 
 
+def test_a_step_added_again_starts_without_the_old_condition(model, library, boxes):
+    model.view.select(["turntable"])
+    model.panel.condition.pick("metadata")  # and no key: not finished
+    model.graph.remove(["turntable"])
+    model.view.refresh()
+    model.library.chosen.emit("extractor", "turntable")
+    assert model.view.selected() == ["turntable"]  # the same id
+    assert model.panel.condition.source.currentText() == "Always"
+    assert model.save() and not boxes.said
+
+
+def test_a_step_dropped_again_starts_without_the_old_condition(model, library, boxes):
+    model.view.select(["turntable"])
+    model.panel.condition.pick("metadata")
+    model.graph.remove(["turntable"])
+    model.view.refresh()
+    data = QMimeData()
+    data.setData(PLUGIN_MIME, json.dumps({"kind": "extractor", "name": "turntable"}).encode())
+    left = Qt.MouseButton.LeftButton
+    where = QPointF(model.view.viewport().width() - 20, 20)
+    model.view.dropEvent(
+        QDropEvent(where, Qt.DropAction.CopyAction, data, left, Qt.KeyboardModifier.NoModifier)
+    )
+    assert model.view.selected() == ["turntable"]
+    assert model.panel.condition.source.currentText() == "Always"
+    assert model.save() and not boxes.said
+
+
 # -- closing ---------------------------------------------------------------------------
+
+
+def test_closing_after_only_moving_steps_asks(model, library, boxes):
+    model.graph.move("turntable", (900, 40))
+    model.view.refresh()
+    boxes.answers = ["Cancel", "Save"]
+    model.close()
+    assert model.isVisible()
+    assert "You moved steps. Save where they are?" in boxes.asked[0][0]
+    assert boxes.asked[0][1] == ("Save", "Discard", "Cancel")
+    model.close()
+    assert not model.isVisible()
+    assert library.read_layout("model")["positions"]["turntable"] == [900, 40]
+    assert on_disk(library)["version"] == 1
+
+
+def test_a_new_graph_nobody_touched_closes_without_a_question(editor, boxes):
+    editor.open_document(SAMPLE, name="model")
+    editor.close()
+    assert not editor.isVisible() and not boxes.asked
+
+
+def test_a_new_graph_whose_steps_moved_asks_as_for_any_change(editor, boxes):
+    editor.open_document(SAMPLE, name="model")
+    editor.graph.move("turntable", (900, 40))
+    editor.view.refresh()
+    editor.close()
+    assert len(boxes.asked) == 1 and "not saved" in boxes.asked[0][0]
 
 
 def test_closing_with_changes_asks(model, library, boxes):
@@ -723,6 +780,30 @@ def test_saving_calls_the_engine_off_the_ui_thread(model, library, monkeypatch):
     assert calls == [("workflows.preview", False), ("workflows.save", False)]
     assert chips == ["Checking\u2026", "No problems"]
     assert on_disk(library)["label"] == "Hero model"
+
+
+def test_save_says_so_while_it_waits(qtbot, model, library, monkeypatch):
+    release, real, seen = threading.Event(), model.api.call, []
+
+    def slow(method, **params):
+        if method == "workflows.save":
+            model.background.on_ui(look)
+            assert release.wait(10)
+            if not seen[1:]:
+                raise HubError("The project is locked.")
+        return real(method, **params)
+
+    def look():
+        seen.append((model.save_button.text(), model.save_button.isEnabled()))
+        release.set()
+
+    monkeypatch.setattr(model.api, "call", slow)
+    rename(model)
+    for saved in (False, True):
+        release.clear()
+        assert model.save() is saved
+        assert (model.save_button.text(), model.save_button.isEnabled()) == ("Save", True)
+    assert seen == [("Saving\u2026", False)] * 2
 
 
 def test_the_window_goes_on_while_save_waits_for_a_slow_check(model, monkeypatch):
@@ -888,3 +969,33 @@ def test_ask_returns_the_button_and_escape_is_the_last_one(qtbot):
     assert graph_editor.ask(None, "Save?", "Text", "Save", "Discard", "Cancel") == "Discard"
     press(None)
     assert graph_editor.ask(None, "Save?", "Text", "Save", "Discard", "Cancel") == "Cancel"
+
+
+# -- through a DCC -----------------------------------------------------------------------
+
+
+def test_edits_a_workflow_through_a_dcc_and_meets_a_conflict(
+    qtbot, fake_maya, project, library, boxes
+):
+    """The hub opened from a DCC: every call goes to the sidecar inside it."""
+    from tik_manager5_hub.api import connect_dcc
+
+    write(library, document(step("usd")))
+    api = connect_dcc(str(fake_maya))
+    api.open_project(str(project[0]))
+    try:
+        editor = GraphEditor(api, api.call("plugins.catalog", actions=True))
+        qtbot.addWidget(editor)
+        assert editor.open_workflow("model")
+        rename(editor)
+        assert editor.save() and on_disk(library)["version"] == 2
+        edit_file(library, "model", label="Theirs")
+        rename(editor, "Mine")
+        assert editor.save() is False
+        assert "changed by someone else" in boxes.asked[-1][0]
+        assert on_disk(library)["label"] == "Theirs"
+        boxes.answers = ["Save over it"]
+        assert editor.save() and on_disk(library)["label"] == "Mine"
+        editor.close()
+    finally:
+        api.close_project()

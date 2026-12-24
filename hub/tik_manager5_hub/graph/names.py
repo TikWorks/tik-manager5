@@ -9,7 +9,9 @@ from tik_manager5.workflows.model import DEFAULT_NAME, valid_name
 
 __all__ = ["NAME_RULE", "workflow_name_problem"]
 
-NAME_RULE = "Lowercase letters, digits, - and _, up to 64 of them."
+NAME_RULE = (
+    "Lowercase letters, digits, - and _, up to 64 of them. It starts with a letter or a digit."
+)
 
 
 def workflow_name_problem(name: str, taken: Collection[str] = ()) -> str:

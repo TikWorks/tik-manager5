@@ -31,6 +31,7 @@ from collections.abc import Callable
 from typing import Any
 
 from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -50,6 +51,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from tik_manager5_hub import theme
 from tik_manager5_hub.api import HubApi, HubError
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.category_publish import _SettingsForm
@@ -90,10 +92,10 @@ def _key(entry: dict[str, Any]) -> str:
 
 def _names(entries: list[dict[str, Any]]) -> dict[str, str]:
     """The name to show for each check or extract, by its key: its label, with the step's
-    id when several share the label."""
-    shared = Counter(entry["label"] for entry in entries)
+    id when several steps of its plugin share the label."""
+    shared = Counter((entry["plugin"], entry["label"]) for entry in entries)
     return {
-        _key(e): f"{e['label']} ({_key(e)})" if shared[e["label"]] > 1 else e["label"]
+        _key(e): f"{e['label']} ({_key(e)})" if shared[e["plugin"], e["label"]] > 1 else e["label"]
         for e in entries
     }
 
@@ -291,6 +293,9 @@ class PublishWindow(QDialog):
         validations = plan.get("validations") or []
         self.checks = {_key(c): dict(c) for c in validations}
         self.check_names = _names(validations)
+        for key, check in self.checks.items():
+            if check["state"] == "skipped":  # its condition does not hold: nothing to ignore
+                self.reasons.pop(key, None)
         self._fill_checks()
         self._fill_trackers(plan.get("trackers") or [])
         # Read again after a failed publish: the extracts turned off and the values set for
@@ -606,7 +611,10 @@ class PublishWindow(QDialog):
             message = check.get("message") or ""
             if name in self.reasons:
                 message += f"  (ignored: {self.reasons[name]})"
-            self.table.setItem(row, 2, QTableWidgetItem(message))
+            found = QTableWidgetItem(message)
+            if state == "skipped":
+                found.setForeground(QColor(theme.current()["muted"]))
+            self.table.setItem(row, 2, found)
             actions = QWidget()
             layout = QHBoxLayout(actions)
             layout.setContentsMargins(2, 0, 2, 0)
