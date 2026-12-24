@@ -14,10 +14,14 @@ from typing import Any
 
 from PySide6.QtCore import QEventLoop, QObject, Signal, Slot
 
-__all__ = ["POLL_MS", "Background", "Poller"]
+__all__ = ["POLL_MS", "Background", "Closing", "Poller", "wait_for"]
 
 #: How long one ``events.poll`` / ``dcc.wait`` long poll is held open, in milliseconds.
 POLL_MS = 20000
+
+
+class Closing(RuntimeError):
+    """The hub closed while an answer was waited for: there is nobody left to tell."""
 
 
 class _Bridge(QObject):
@@ -98,23 +102,29 @@ class Background:
         """``fn()`` on a worker thread, its result here: for the few answers the UI thread
         cannot go on without. Meanwhile the window keeps answering the system (not the
         artist's clicks), so a DCC that owns the window and waits on it is never hung by
-        the hub waiting on that DCC. Raises what ``fn`` raised; RuntimeError once closed."""
+        the hub waiting on that DCC. Raises what ``fn`` raised; ``Closing`` once closed."""
         with self._lock:
             if self._closed:
-                raise RuntimeError("the window is closing")
+                raise Closing("the window is closing")
             future = self._pool.submit(fn)
         loop = QEventLoop()
         # Also called when a shutdown cancels it, so the loop always ends.
         future.add_done_callback(lambda _f: self.on_ui(loop.quit))
         loop.exec(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
         if future.cancelled() or not future.done():
-            raise RuntimeError("the window is closing")
+            raise Closing("the window is closing")
         return future.result()
 
     def shutdown(self) -> None:
         with self._lock:
             self._closed = True
         self._pool.shutdown(wait=False, cancel_futures=True)
+
+
+def wait_for(background: Background | None, fn: Callable[[], Any]) -> Any:
+    """``background.wait(fn)``; without a ``background`` (a window opened on its own) ``fn()``
+    right here. ``fn`` must not read widgets: they belong to the UI thread."""
+    return fn() if background is None else background.wait(fn)
 
 
 class Poller:

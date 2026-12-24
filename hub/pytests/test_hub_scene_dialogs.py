@@ -4,9 +4,17 @@ only the hub's dialog, attached to the DCC, and nothing else of the hub."""
 from __future__ import annotations
 
 import pytest
-from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox, QPushButton
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QDialog,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+)
 
-from tik_manager5_hub import app
+from tik_manager5_hub import app, theme
 from tik_manager5_hub.api import HubError
 from tik_manager5_hub.scene_dialogs import SceneDialogs, run_scene_dialog
 
@@ -482,3 +490,239 @@ def test_a_bad_progress_answer_stops_the_polling(qtbot, monkeypatch):
     monkeypatch.setattr(QMessageBox, "question", lambda *a: pytest.fail("asked"))
     window.reject()  # nothing runs any more: closes without asking
     assert not window.isVisible()
+
+
+def _check(step, plugin, label):
+    return {
+        "step": step,
+        "plugin": plugin,
+        "label": label,
+        "state": "idle",
+        "message": "",
+        "fixable": True,
+        "selectable": False,
+        "ignorable": True,
+    }
+
+
+#: A workflow file with two steps of one plugin, twice. As the graph names them, the first has
+#: the plugin's own name.
+STEPS_PLAN = dict(
+    PLAN,
+    validations=[
+        _check("naming", "naming", "Naming"),
+        _check("ngons", "ngons", "N-gons"),
+        _check("naming-2", "naming", "Naming"),
+    ],
+    extracts=[
+        dict(PLAN["extracts"][0], step="source"),
+        dict(PLAN["extracts"][1], step="alembic"),
+        dict(PLAN["extracts"][1], step="alembic-2"),
+    ],
+)
+
+
+def test_two_steps_of_one_extract_are_two_rows(qtbot):
+    window, api = _publish_window(qtbot, STEPS_PLAN)
+    boxes = [_extract_box(window, step) for step in ("source", "alembic", "alembic-2")]
+    assert [b.text() for b in boxes] == ["Source", "Alembic (alembic)", "Alembic (alembic-2)"]
+    window.extracts.selectRow(window._extract_row("alembic"))
+    window.form.editors[("step",)][0].setText("0.5")
+    window.extracts.selectRow(window._extract_row("alembic-2"))
+    assert window.form.editors[("step",)][0].text() == ""  # the other step's value is not here
+    window.form.editors[("step",)][0].setText("0.25")
+    boxes[1].setChecked(False)
+    window._finished({"ok": False, "message": "boom"})  # reads the plan again
+    assert _extract_box(window, "alembic-2").isChecked()
+    window.notes.setPlainText("Final")
+    window.publish()
+    sent = next(params for method, params in api.calls if method == "dcc.publish_start")
+    assert sent["skip"] == ["alembic"]
+    assert sent["settings"] == {"alembic": {"step": 0.5}, "alembic-2": {"step": 0.25}}
+    window._show_event(
+        {"step": "alembic-2", "plugin": "alembic", "kind": "extractor", "state": "ok"}
+    )
+    states = [window.extracts.item(row, 2).text() for row in range(3)]
+    assert states == ["Not run", "Not run", "Passed"]
+    window._timer.stop()
+
+
+def test_two_steps_of_one_check_are_run_and_ignored_apart(qtbot):
+    window, api = _publish_window(qtbot, STEPS_PLAN)
+    assert [window.table.item(row, 0).text() for row in range(3)] == [
+        "Naming (naming)",
+        "N-gons",
+        "Naming (naming-2)",
+    ]
+    failed = dict(_check("naming-2", "naming", "Naming"), state="failed", message="Bad name")
+    window._checked({"checks": [failed, dict(failed, step="naming")]})
+    assert window.blocking() == ["Naming (naming)", "Naming (naming-2)"]
+    asked = []
+    window.ask_reason = lambda label: asked.append(label) or "The rig needs it"
+    window.set_ignored("naming-2", True)
+    assert asked == ["Naming (naming-2)"]
+    assert window.blocking() == ["Naming (naming)"]
+    assert window.options()["ignore"] == {"naming-2": "The rig needs it"}
+    window.show_plan(STEPS_PLAN)  # read again: the reason stays
+    assert window.options()["ignore"] == {"naming-2": "The rig needs it"}
+    window.validate("naming-2")
+    window.fix("naming")
+    assert api.calls[-2:] == [
+        ("dcc.validate", {"plugin": "naming-2"}),
+        ("dcc.fix", {"plugin": "naming"}),
+    ]
+    window._show_event({"step": "naming-2", "plugin": "naming", "kind": "validator", "state": "ok"})
+    states = {step: check["state"] for step, check in window.checks.items()}
+    assert states["naming-2"] == "ok" and states["naming"] != "ok"
+
+
+def test_a_check_whose_condition_does_not_hold_reads_as_skipped(qtbot):
+    why = 'Skipped: metadata stage is "layout".'
+    skipped = dict(_check("naming-2", "naming", "Naming"), state="skipped", message=why)
+    checks = [*STEPS_PLAN["validations"][:2], skipped]
+    window, _api = _publish_window(qtbot, STEPS_PLAN)
+    failed = dict(_check("naming-2", "naming", "Naming"), state="failed", message="Bad name")
+    window._checked({"checks": [failed]})
+    window.ask_reason = lambda _label: "The rig needs it"
+    window.set_ignored("naming-2", True)
+    window.show_plan(dict(STEPS_PLAN, validations=checks))  # it is no longer for this publish
+
+    def row():
+        cell = window.table.cellWidget(2, 1)
+        ignore = window.table.cellWidget(2, 4).findChild(QCheckBox)
+        text = window.table.item(2, 2)
+        muted = text.foreground().color() == QColor(theme.current()["muted"])
+        return cell.text(), cell.property("role"), text.text(), muted, ignore.isEnabled()
+
+    assert row() == ("Skipped", "muted", why, True, False)
+    assert window.options()["ignore"] == {}
+    window._checked({"checks": [skipped]})  # Validate answers the same
+    assert row() == ("Skipped", "muted", why, True, False) and window.blocking() == []
+
+
+def _extract_state(window, step):
+    """The State cell of an extract's row: its text, and whether it is muted."""
+    item = window.extracts.item(window._extract_row(step), 2)
+    return item.text(), item.foreground().color() == QColor(theme.current()["muted"])
+
+
+@pytest.mark.parametrize("optional", [True, False])
+def test_an_extract_whose_condition_does_not_hold_reads_as_skipped(qtbot, optional):
+    why = 'Skipped: metadata stage is "blocking".'
+    skipped = dict(
+        STEPS_PLAN["extracts"][2], state="skipped", message=why, optional=optional, step="abc"
+    )
+    plan = dict(STEPS_PLAN, extracts=[*STEPS_PLAN["extracts"][:2], skipped])
+    window, api = _publish_window(qtbot, plan)
+    assert _extract_state(window, "abc") == (why, True)
+    assert _extract_state(window, "alembic") == ("Not run", False)
+    box = _extract_box(window, "abc")
+    assert not box.isEnabled() and not box.isChecked()
+    window.extracts.selectRow(window._extract_row("abc"))
+    assert not window.form.isEnabled()  # a value could make a condition on it hold
+    window.extracts.selectRow(window._extract_row("alembic"))
+    assert window.form.isEnabled()
+    # The publish says why it is skipped: the artist did not switch it off.
+    assert window.options()["skip"] == []
+    window._show_event(
+        {"step": "abc", "plugin": "alembic", "kind": "extractor", "state": "skipped"}
+        | {"message": why}
+    )
+    assert _extract_state(window, "abc") == (why, True)
+    window.show_plan(STEPS_PLAN | {"extracts": [dict(skipped, state="idle", message="")]})
+    assert _extract_box(window, "abc").isChecked()  # its condition holds now
+    assert _extract_state(window, "abc") == ("Not run", False)
+
+
+def test_values_set_for_an_extract_that_is_now_skipped_are_not_sent(qtbot):
+    window, _api = _publish_window(qtbot, STEPS_PLAN)
+    window.extracts.selectRow(window._extract_row("alembic"))
+    window.form.editors[("step",)][0].setText("0.5")
+    source, abc, _second = STEPS_PLAN["extracts"]
+    skipped = dict(abc, state="skipped", message="Skipped: setting step is 1.0.")
+    window.show_plan(dict(STEPS_PLAN, extracts=[source, skipped]))
+    assert window.options()["settings"] == {}
+
+
+def test_a_refused_value_of_a_skipped_extract_does_not_stop_the_publish(qtbot):
+    window, api = _publish_window(qtbot, STEPS_PLAN)
+    window.notes.setPlainText("Final")
+    window.extracts.selectRow(window._extract_row("alembic"))
+    window.form.editors[("step",)][0].setText("fast")
+    window.publish()
+    assert "fast is not a number" in window.problem.text()
+    assert "dcc.publish_start" not in [method for method, _params in api.calls]
+    source, abc, second = STEPS_PLAN["extracts"]
+    skipped = dict(abc, state="skipped", message='Skipped: metadata stage is "blocking".')
+    api.plan = dict(STEPS_PLAN, extracts=[source, skipped, second])
+    window.load()
+    for shown in ("source", "alembic"):  # the refused text is remembered, or in the form
+        window.extracts.selectRow(window._extract_row(shown))
+        window.publish()
+        assert api.calls[-1][0] == "dcc.publish_start" and api.calls[-1][1]["settings"] == {}
+        assert window.problem.text() == ""
+        window._timer.stop()
+        window._set_busy(False)
+
+
+def test_an_extract_switched_off_stays_off_after_its_condition_skipped_it(qtbot):
+    window, api = _publish_window(qtbot, STEPS_PLAN)
+    source, abc, second = STEPS_PLAN["extracts"]
+    why = 'Skipped: metadata stage is "blocking".'
+    skipped = dict(STEPS_PLAN, extracts=[source, dict(abc, state="skipped", message=why), second])
+
+    def failed_publish(plan):
+        api.plan = plan
+        window._finished({"ok": False, "message": "boom"})  # reads the plan again
+
+    _extract_box(window, "alembic").setChecked(False)
+    for _again in range(2):
+        failed_publish(skipped)
+        assert _extract_state(window, "alembic") == (why, True)
+        assert window.options()["skip"] == []  # its condition skips it, not the artist
+    failed_publish(STEPS_PLAN)
+    assert not _extract_box(window, "alembic").isChecked()
+    assert _extract_box(window, "alembic-2").isChecked()
+    assert window.options()["skip"] == ["alembic"]
+    # Switched on again by the artist, it stays on the same way.
+    _extract_box(window, "alembic").setChecked(True)
+    failed_publish(skipped)
+    failed_publish(STEPS_PLAN)
+    assert _extract_box(window, "alembic").isChecked() and window.options()["skip"] == []
+
+
+@pytest.mark.parametrize(
+    ("message", "shown"),
+    [
+        ('Skipped: metadata stage is "blocking".', 'Skipped: metadata stage is "blocking".'),
+        ("Skipped: USD did not run.", "Skipped: USD did not run."),
+        ("Switched off for this publish.", "Skipped: Switched off for this publish."),
+        ("No camera.", "Skipped: No camera."),
+    ],
+)
+def test_a_skipped_extract_says_skipped_once(qtbot, message, shown):
+    window, _api = _publish_window(qtbot, STEPS_PLAN)
+    window._show_event(
+        {"step": "alembic", "plugin": "alembic", "kind": "extractor"}
+        | {"state": "skipped", "message": message}
+    )
+    assert _extract_state(window, "alembic") == (shown, True)  # muted, as if the plan had said it
+
+
+def test_two_plugins_with_one_label_keep_it(qtbot):
+    """Only two steps of one plugin need more than the label."""
+    checks = [_check("naming", "naming", "Naming"), _check("names", "names", "Naming")]
+    window, _api = _publish_window(qtbot, dict(PLAN, validations=checks))
+    assert [window.table.item(row, 0).text() for row in range(2)] == ["Naming", "Naming"]
+
+
+def test_progress_of_a_category_publish_finds_its_rows_by_plugin(qtbot):
+    """A category's checks are named by plugin, while the run names its steps."""
+    plan = dict(PLAN, validations=[_check("AbcCheck", "AbcCheck", "Abc")])
+    window, _api = _publish_window(qtbot, plan)
+    window._show_event(
+        {"step": "abccheck", "plugin": "AbcCheck", "kind": "validator", "state": "ok"}
+    )
+    window._show_event({"step": "source-2", "plugin": "source", "kind": "extractor", "state": "ok"})
+    assert window.checks["AbcCheck"]["state"] == "ok"
+    assert window.extracts.item(0, 2).text() == "Passed"

@@ -47,6 +47,7 @@ __all__ = [
     "CONTEXT_KEYS",
     "Problem",
     "WorkflowError",
+    "WorkflowConflict",
     "Condition",
     "Step",
     "Workflow",
@@ -84,11 +85,11 @@ _STEP_KEYS = ("id", "plugin", "kind", "after", "when", "requires", "produces", "
 
 def valid_name(name: Any) -> bool:
     """Workflow names are file names: lowercase letters, digits, ``_`` and ``-``."""
-    return isinstance(name, str) and bool(_NAME.match(name))
+    return isinstance(name, str) and bool(_NAME.fullmatch(name))
 
 
 def valid_step_id(step_id: Any) -> bool:
-    return isinstance(step_id, str) and bool(_STEP_ID.match(step_id))
+    return isinstance(step_id, str) and bool(_STEP_ID.fullmatch(step_id))
 
 
 def step_id_for(plugin_name: str, taken: Sequence[str] = ()) -> str:
@@ -129,14 +130,36 @@ class Problem:
 
 
 class WorkflowError(TikError):
-    """A workflow cannot be read, or would not run. ``problems`` says why."""
+    """A workflow cannot be read, or would not run. ``problems`` says why.
 
-    def __init__(self, message: str, problems: Sequence[Problem] = ()):
+    ``reason`` is a fixed word for a caller that handles one refusal apart from the
+    others: ``"deleted"``, ``"exists"``, ``"in_use"`` (``users`` lists the places, see
+    :func:`tik_manager5.workflows.selection.workflow_users`) or ``"conflict"``."""
+
+    def __init__(
+        self,
+        message: str,
+        problems: Sequence[Problem] = (),
+        *,
+        reason: str | None = None,
+        users: Sequence[Mapping[str, Any]] | None = None,
+    ):
         self.problems = list(problems)
+        self.reason = reason
+        self.users = None if users is None else [dict(user) for user in users]
         errors = [p for p in self.problems if p.is_error]
         if errors:
             message = "{}: {}".format(message, "; ".join(str(p) for p in errors))
         super().__init__(message)
+
+
+class WorkflowConflict(WorkflowError):
+    """The workflow's file is not the one the caller opened: someone else changed it.
+    ``hash`` is the content hash of the file as it is now, None when it has errors."""
+
+    def __init__(self, message: str, hash: str | None):
+        super().__init__(message, reason="conflict")
+        self.hash = hash
 
 
 @dataclass(frozen=True)
@@ -189,6 +212,9 @@ class Step:
     #: What the artist set for this one publish in the Publish window (TM5-169): applied
     #: last, recorded as ``artist`` in the provenance, never written to the workflow.
     run_settings: Mapping[str, Any] = field(default_factory=dict, compare=False)
+    #: Switched off for this one publish: the step is left out and recorded as skipped.
+    #: Never written to the workflow.
+    off: bool = field(default=False, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         """The step as written to disk: only the fields that differ from their default."""
@@ -260,12 +286,13 @@ class Workflow:
         raise KeyError(step_id)
 
     def edges(self) -> dict[str, tuple[str, ...]]:
-        """Each step id -> the ids it runs after (its ``after``, else the step before it)."""
+        """Each step id -> the ids it runs after, each once (its ``after``, else the step
+        before it)."""
         out: dict[str, tuple[str, ...]] = {}
         previous: str | None = None
         for s in self.steps:
             if s.after is not None:
-                out[s.id] = tuple(s.after)
+                out[s.id] = tuple(dict.fromkeys(s.after))
             else:
                 out[s.id] = (previous,) if previous is not None else ()
             previous = s.id

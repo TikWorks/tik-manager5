@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,7 @@ from tik_manager5.workflows import (
     Condition,
     RunDir,
     Step,
+    StepResult,
     Workflow,
     WorkflowError,
     WorkflowRunner,
@@ -27,6 +29,7 @@ from tik_manager5.workflows import (
     check_workflow,
     default_workflow,
     with_hooks,
+    with_scene_fallback,
 )
 
 CALLS: list[str] = []
@@ -169,13 +172,13 @@ def test_unknown_ambiguous_and_wrong_dcc_plugins():
     reg = registry(Ngons, Alembic, Alembic2)
     wf = workflow(Step("a", "alembic"), Step("b", "nope"), Step("c", "ngons"))
     problems = check_workflow(wf, reg, "houdini")
-    assert [(p.code, p.step) for p in problems if p.is_error] == [
-        ("ambiguous_plugin", "a"),
-        ("unknown_plugin", "b"),
-        ("unknown_plugin", "c"),
+    assert [(p.code, p.step, p.severity) for p in problems[:3]] == [
+        ("ambiguous_plugin", "a", "error"),
+        ("unknown_plugin", "b", "warning"),
+        ("unknown_plugin", "c", "warning"),
     ]
     assert "for houdini" in problems[2].message
-    with pytest.raises(WorkflowError, match="no validator or extractor named 'nope'"):
+    with pytest.raises(WorkflowError, match="both a validator and an extractor"):
         bind_workflow(wf, reg, "maya")
     wrong = workflow(Step("c", "ngons"), dcc="houdini")
     assert [p.code for p in check_workflow(wrong, reg, "maya")] == ["wrong_dcc", "no_extractor"]
@@ -192,6 +195,174 @@ def test_wiring_uses_what_plugins_declare():
     # A step can add a requirement of its own.
     extra = workflow(Step("abc", "alembic"), Step("usd", "needssource", requires=("alembic",)))
     assert [p.step for p in check_workflow(extra, reg, "maya")] == ["usd"]
+
+
+# Left out ----------------------------------------------------------------------------
+
+
+def test_a_step_whose_plugin_is_not_loaded_is_left_out(tmp_path):
+    workflow = Workflow(
+        name="w",
+        steps=(
+            Step(id="ngons", plugin="ngons", kind="validator"),
+            Step(id="houdini_only", plugin="houdini_only", kind="validator"),
+            Step(id="source", plugin="source", kind="extractor"),
+            Step(id="after_missing", plugin="alembic", kind="extractor", after=("houdini_only",)),
+        ),
+    )
+    runner = WorkflowRunner(registry(Ngons, Source, Alembic), dcc="maya")
+    problems = check_workflow(workflow, runner.registry, "maya")
+    assert [(p.code, p.severity, p.step) for p in problems] == [
+        ("unknown_plugin", "warning", "houdini_only")
+    ]
+    bound = runner.bind(workflow)
+    assert [s.id for s in bound.steps] == ["ngons", "source", "after_missing"]
+    assert [(x.step.id, x.reason) for x in bound.left_out] == [("houdini_only", "unavailable")]
+    events = []
+    result = runner.run_workflow(workflow, output_dir=tmp_path, progress=events.append)
+    states = {r.step: (r.state, r.message) for r in result.steps}
+    assert states["houdini_only"] == ("unavailable", "Not available in maya.")
+    assert states["after_missing"][0] == "ok"  # it only runs after the missing step
+    assert CALLS == ["ngons", "source", "alembic"]
+    assert [e["state"] for e in events if e["step"] == "houdini_only"] == ["unavailable"]
+    recorded = result.provenance()["steps"]
+    assert [(s["id"], s["state"]) for s in recorded] == [
+        ("ngons", "ok"),
+        ("houdini_only", "unavailable"),
+        ("source", "ok"),
+        ("after_missing", "ok"),
+    ]
+    assert recorded[1] == {
+        "id": "houdini_only",
+        "plugin": "houdini_only",
+        "kind": "validator",
+        "state": "unavailable",
+        "message": "Not available in maya.",
+    }
+
+
+def test_a_step_marked_off_is_left_out_as_skipped(tmp_path):
+    workflow = Workflow(
+        name="w",
+        steps=(
+            Step(id="source", plugin="source", kind="extractor"),
+            Step(id="alembic", plugin="alembic", off=True),
+        ),
+    )
+    runner = WorkflowRunner(registry(Source, Alembic), dcc="maya")
+    result = runner.run_workflow(workflow, output_dir=tmp_path)
+    states = {r.step: (r.state, r.message) for r in result.steps}
+    assert states["alembic"] == ("skipped", "Switched off for this publish.")
+    assert CALLS == ["source"]
+    assert "off" not in workflow.steps[1].to_dict()
+    # The plugin is loaded here, so the record still says which one was switched off.
+    recorded = result.provenance()["steps"][1]
+    assert (recorded["kind"], recorded["state"]) == ("extractor", "skipped")
+    assert recorded["version"] == "1" and "sha256" in recorded
+
+
+def test_the_record_says_why_each_step_did_not_run(tmp_path):
+    """Its condition, the skip of the step it needs, the artist's switch, or the DCC; a step
+    that ran keeps no message."""
+
+    class NeedsAlembic(Alembic):
+        name = "needs_alembic"
+        role = "again"
+        requires = ("alembic",)
+
+    never = Condition("metadata", "stage", "not_equals", "blocking")
+    wf = workflow(
+        Step("source", "source"),
+        Step("abc", "alembic", when=never),
+        Step("again", "needs_alembic", after=("abc",)),
+        Step("off", "alembic", off=True, produces=("other",)),
+        Step("gone", "gone", kind="extractor", produces=("fbx",)),
+        Step("check", "strict", when=never, after=("source",)),
+    )
+    runner = WorkflowRunner(registry(Source, Alembic, NeedsAlembic, Strict), "maya")
+    context = runner.context(metadata={"stage": "blocking"})
+    result = runner.run_workflow(wf, context, output_dir=tmp_path)
+    recorded = {s["id"]: (s["state"], s.get("message")) for s in result.provenance()["steps"]}
+    why = 'Skipped: metadata stage is "blocking".'
+    assert recorded == {
+        "source": ("ok", None),
+        "abc": ("skipped", why),
+        "again": ("skipped", f"Skipped: {result.workflow.step('abc').info.label} did not run."),
+        "off": ("skipped", "Switched off for this publish."),
+        "gone": ("unavailable", "Not available in maya."),
+        "check": ("skipped", why),
+    }
+
+
+@pytest.mark.parametrize("state", ["ok", "warning", "failed", "blocked", "unavailable"])
+def test_only_a_skipped_step_drops_skipped_from_its_reason(state):
+    said = "Skipped: 3 objects have no UVs"
+    assert StepResult("uvs", "uvs", "validator", state=state, message=said).reason == said
+    skipped = StepResult("uvs", "uvs", "validator", state="skipped", message=said)
+    assert skipped.reason == "3 objects have no UVs"
+
+
+def test_left_out_steps_know_what_they_would_have_written():
+    wf = workflow(
+        Step("abc", "alembic", off=True),
+        Step("says", "gone", kind="extractor", produces=("usd",)),
+        Step("silent", "gone", kind="extractor"),
+    )
+    left = bind_workflow(wf, registry(Alembic), "maya").left_out
+    assert [(x.step.id, x.reason, x.produces) for x in left] == [
+        ("abc", "off", ("alembic",)),
+        ("says", "unavailable", ("usd",)),
+        ("silent", "unavailable", None),
+    ]
+    assert left[0].info.name == "alembic" and left[1].info is None
+
+
+def test_a_plan_lists_left_out_steps_as_not_running():
+    wf = workflow(
+        Step("gone", "gone", kind="validator"),
+        Step("source", "source"),
+        Step("abc", "alembic", off=True),
+    )
+    plan = WorkflowRunner(registry(Source, Alembic), "maya").plan(wf)
+    assert [(p.step, p.will_run, p.left_out, p.reason) for p in plan] == [
+        ("gone", False, "unavailable", "not available in maya"),
+        ("source", True, "", ""),
+        ("abc", False, "off", "switched off for this publish"),
+    ]
+
+
+@pytest.mark.parametrize("dcc", ["", "*"])
+def test_a_left_out_step_reads_well_when_no_dcc_is_known(tmp_path, dcc):
+    wf = workflow(Step("gone", "gone", kind="validator"), Step("source", "source"))
+    runner = WorkflowRunner(registry(Source), dcc)
+    result = runner.run_workflow(wf, output_dir=tmp_path)
+    assert result.result("gone").message == "Not available in this DCC."
+    assert runner.plan(wf)[0].reason == "not available in this DCC"
+
+
+def test_a_package_validator_after_missing_extracts_sees_the_scene_file(tmp_path):
+    seen = []
+
+    class PackageCheck(Validator):
+        target = "package"
+
+        def check(self, context):
+            CALLS.append("package_check")
+            seen.extend(e.role for e in context.elements)
+            return ValidationResult.ok()
+
+    reg = registry(Ngons, Source, PackageCheck)
+    wf = workflow(
+        Step("ngons", "ngons", kind="validator"),
+        Step("archive", "archive", kind="extractor"),
+        Step("texture_bundle", "texture_bundle", kind="extractor"),
+        Step("package_check", "packagecheck", kind="validator"),
+    )
+    wf, _notes = with_scene_fallback(wf, reg, "maya")
+    result = WorkflowRunner(reg, "maya").run_workflow(wf, output_dir=tmp_path)
+    assert result.ok
+    assert CALLS == ["ngons", "source", "package_check"]
+    assert seen == ["source"]
 
 
 # Parity with PublishRunner ------------------------------------------------------------
@@ -217,6 +388,53 @@ def test_default_workflow_matches_publish_runner(tmp_path, state):
     ]
     assert [(r, p.name) for r, p in new.elements] == [(r, p.name) for r, p in old.elements]
     assert new.ok == old.ok
+
+
+def test_ignoring_a_step_by_its_id_ignores_that_step_only(tmp_path):
+    STATE["ngons_fail"] = True
+    wf = Workflow(
+        name="two",
+        steps=(
+            Step("ngons", "ngons", kind="validator"),
+            Step("ngons-2", "ngons", kind="validator"),
+            Step("source", "source", kind="extractor"),
+        ),
+    )
+
+    def ignored(*names):
+        result = WorkflowRunner(registry(), "maya").run_workflow(
+            wf, output_dir=tmp_path, ignore=names
+        )
+        return [step.ignored for step in result.steps if step.plugin == "ngons"]
+
+    assert ignored("ngons") == [True, False]  # a step's id, though it is the plugin's name too
+    assert ignored("ngons-2") == [False, True]
+    assert ignored("ngons", "ngons-2") == [True, True]
+    renamed = [dataclasses.replace(s, id=s.id.replace("ngons", "mesh")) for s in wf.steps]
+    wf = dataclasses.replace(wf, steps=tuple(renamed))
+    assert ignored("ngons") == [True, True]  # no step is named so: the plugin, everywhere
+
+
+def test_the_report_is_not_passed_while_another_step_of_the_ignored_plugin_blocks(tmp_path):
+    STATE["ngons_fail"] = True
+    wf = Workflow(
+        name="two",
+        steps=(
+            Step("ngons", "ngons", kind="validator"),
+            Step("ngons-2", "ngons", kind="validator"),
+            Step("source", "source", kind="extractor"),
+        ),
+    )
+
+    def report(*names):
+        runner = WorkflowRunner(registry(), "maya")
+        return runner.run_workflow(wf, output_dir=tmp_path, ignore=names).report
+
+    for name, ignored in (("ngons", [True, False]), ("ngons-2", [False, True])):
+        found = report(name)
+        assert not found.passed and len(found.blocking) == 1
+        assert [r["ignored"] for r in found.to_dict()["results"]] == ignored
+    assert report("ngons", "ngons-2").passed
 
 
 def test_ignored_and_stop_on_failed_match_publish_runner(tmp_path):
@@ -402,6 +620,17 @@ def test_inputs_flow_only_where_required(tmp_path):
     assert CALLS == ["source", "alembic", "usd:source", "abc_check:alembic,source,usd", "count:3"]
 
 
+def test_a_step_named_twice_in_after_runs_its_child_once(tmp_path):
+    wf = workflow(
+        Step("ngons", "ngons"),
+        Step("source", "source", after=("ngons", "ngons")),
+        Step("abc", "alembic", after=("source", "source")),
+    )
+    result = WorkflowRunner(registry(), "maya").run_workflow(wf, output_dir=tmp_path)
+    assert result.ok
+    assert CALLS == ["ngons", "source", "alembic"]
+
+
 def test_a_missing_input_at_run_time_fails_the_step(tmp_path):
     STATE.update(alembic_skip=True)
     reg = registry(Source, Alembic, AbcCheck)
@@ -414,6 +643,169 @@ def test_a_missing_input_at_run_time_fails_the_step(tmp_path):
     ]
     assert "needs 'alembic'" in result.result("check").message
     assert not result.package_report.passed and not result.ok
+
+
+# A skip travels down the wire ---------------------------------------------------------
+
+OFF = Condition("metadata", "mode", "equals", "anim")  # the default context has no mode
+
+
+class FromUsd(Extractor):
+    role = "preview"
+    requires = ("usd",)
+
+    def extract(self, output_dir, context):
+        CALLS.append("preview")
+        path = Path(output_dir) / "preview.png"
+        path.write_text("png")
+        return [self.element(path)]
+
+
+class UsdAndAbcCheck(Validator):
+    target = "package"
+    requires = ("usd", "alembic")
+
+    def check(self, context):
+        CALLS.append("both")
+        return ValidationResult.ok()
+
+
+def _chain(alembic_step):
+    return workflow(
+        Step("source", "source", kind="extractor"),
+        alembic_step,
+        Step("abc_check", "abccheck", kind="validator"),
+    )
+
+
+@pytest.mark.parametrize(
+    "alembic_step, plugins, label",
+    [
+        (
+            Step("alembic", "alembic", kind="extractor", when=OFF),
+            (Source, Alembic, AbcCheck),
+            "Alembic",
+        ),
+        (
+            Step("alembic", "alembic", kind="extractor", off=True),
+            (Source, Alembic, AbcCheck),
+            "Alembic",
+        ),
+        (Step("alembic", "alembic", kind="extractor"), (Source, AbcCheck), "alembic"),
+    ],
+    ids=["condition", "switched_off", "not_in_this_dcc"],
+)
+def test_a_step_is_skipped_when_the_file_it_needs_was_skipped(
+    tmp_path, alembic_step, plugins, label
+):
+    runner = WorkflowRunner(registry(*plugins), dcc="maya")
+    result = runner.run_workflow(_chain(alembic_step), output_dir=tmp_path)
+    check = result.result("abc_check")
+    assert (check.state, check.message) == ("skipped", f"Skipped: {label} did not run.")
+    assert check.validation is None
+    assert CALLS == ["source"]
+    assert result.ok
+
+
+def test_a_step_still_fails_when_the_file_it_needs_failed(tmp_path):
+    STATE["alembic_fail"] = True
+    runner = WorkflowRunner(registry(Source, Alembic, AbcCheck), dcc="maya")
+    step = Step("alembic", "alembic", kind="extractor")
+    result = runner.run_workflow(_chain(step), output_dir=tmp_path)
+    check = result.result("abc_check")
+    assert check.state == "failed"
+    assert "which no earlier step wrote in this run" in check.message
+    assert not result.package_report.passed and not result.ok
+
+
+def test_a_skip_travels_through_every_step_down_the_wire(tmp_path):
+    wf = workflow(
+        Step("abc", "alembic"),
+        Step("source", "source", when=OFF),
+        Step("usd", "needssource"),
+        Step("preview", "fromusd"),
+    )
+    reg = registry(Source, Alembic, NeedsSource, FromUsd)
+    result = WorkflowRunner(reg, "maya").run_workflow(wf, output_dir=tmp_path)
+    assert [(r.step, r.state) for r in result.steps] == [
+        ("abc", "ok"),
+        ("source", "skipped"),
+        ("usd", "skipped"),
+        ("preview", "skipped"),
+    ]
+    assert result.result("usd").message == "Skipped: Source did not run."
+    assert result.result("preview").message == "Skipped: NeedsSource did not run."
+    assert CALLS == ["alembic"] and result.ok
+
+
+def test_a_package_validator_that_needs_no_role_runs_after_a_skip(tmp_path):
+    wf = workflow(
+        Step("source", "source"), Step("abc", "alembic", when=OFF), Step("count", "packagecount")
+    )
+    reg = registry(Source, Alembic, PackageCount)
+    result = WorkflowRunner(reg, "maya").run_workflow(wf, output_dir=tmp_path)
+    assert [r.state for r in result.steps] == ["ok", "skipped", "ok"]
+    assert CALLS == ["source", "count:1"]
+
+
+def test_a_failed_file_outweighs_a_skipped_one(tmp_path):
+    STATE["alembic_fail"] = True
+    wf = workflow(
+        Step("source", "source"),
+        Step("usd", "needssource", when=OFF),
+        Step("abc", "alembic"),
+        Step("both", "usdandabccheck"),
+    )
+    reg = registry(Source, Alembic, NeedsSource, UsdAndAbcCheck)
+    result = WorkflowRunner(reg, "maya").run_workflow(wf, output_dir=tmp_path)
+    assert result.result("both").state == "failed"
+
+
+@pytest.mark.parametrize("trouble", ["alembic_fail", "alembic_skip"])
+@pytest.mark.parametrize("off_first", [True, False])
+def test_a_skipped_writer_does_not_excuse_another_that_ran(tmp_path, trouble, off_first):
+    """Two steps write one role: one is skipped on purpose, the other ran and wrote nothing."""
+    STATE[trouble] = True
+    ran = Step("ran", "alembic", when=Condition("metadata", "mode", "not_equals", "anim"))
+    writers = [Step("off", "alembic", when=OFF), ran]
+    wf = workflow(
+        Step("source", "source"),
+        *(writers if off_first else reversed(writers)),
+        Step("check", "abccheck"),
+    )
+    result = WorkflowRunner(registry(Source, Alembic, AbcCheck), "maya").run_workflow(
+        wf, output_dir=tmp_path
+    )
+    assert CALLS == ["source", "alembic"]
+    assert result.result("off").state == "skipped"
+    assert result.result("check").state == "failed"
+    assert not result.ok
+
+
+def test_a_skip_names_the_step_that_declares_the_file(tmp_path):
+    """What the plugin "gone" would have written is not known; "abc" says it writes it."""
+    wf = workflow(
+        Step("source", "source"),
+        Step("gone", "gone", kind="extractor"),
+        Step("abc", "maya_abc", kind="extractor", produces=("alembic",)),
+        Step("check", "abccheck"),
+    )
+    result = WorkflowRunner(registry(Source, AbcCheck), "maya").run_workflow(
+        wf, output_dir=tmp_path
+    )
+    assert result.result("check").message == "Skipped: maya_abc did not run."
+
+
+def test_an_unavailable_validator_is_never_the_missing_writer(tmp_path):
+    wf = workflow(
+        Step("gone", "gone", kind="validator"),
+        Step("source", "source", produces=("source", "alembic")),  # says more than it writes
+        Step("check", "abccheck"),
+    )
+    reg = registry(Source, AbcCheck)
+    result = WorkflowRunner(reg, "maya").run_workflow(wf, output_dir=tmp_path)
+    assert result.result("gone").state == "unavailable"
+    assert result.result("check").state == "failed"
 
 
 def test_writers_need_an_output_folder():

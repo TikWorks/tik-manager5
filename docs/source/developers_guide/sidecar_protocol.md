@@ -169,7 +169,7 @@ name). Switch on `code` for broad handling and on `data.type` for the exact case
 | -32015 | `TrackerError`, `TrackerNotFound`, `TrackerNotLinked` | a production tracker answered something unusable (not a Kitsu server, an unknown tracker project or status), or the project is not linked to that tracker |
 | -32016 | `TrackerAuthError` | the tracker refused the login, or this machine has none: log in again (`tracker.login`) |
 | -32017 | `TrackerUnavailable` | the tracker could not be reached (down, wrong address, timeout, 5xx); `data.retryable = true` |
-| -32018 | `WorkflowError` | a publish workflow cannot be read or would not run (missing file, broken graph, unknown plugin); `data.problems` lists `WorkflowProblem`s |
+| -32018 | `WorkflowError` | a publish workflow cannot be read or would not run (missing file, broken graph, unknown plugin); `data.problems` lists `WorkflowProblem`s. `WorkflowConflict`: someone else changed the file, `data.conflict` is true and `data.hash` is its hash now. `data.reason` tells the refusals of `workflows.save` and `workflows.delete` apart: `"conflict"`, `"deleted"`, `"exists"`, `"in_use"` |
 | -32019 | `SubmissionError` | an inbox submission cannot be validated, accepted or rejected now (its state, changed files, a missing reason) |
 | -32021 | `SeatError` and its kinds (`SeatUnreachable`, `SeatUnauthorized`, ...) | an external seat's gateway could not be reached or refused; `data.code` says why (`revoked`, `expired`, ...) |
 | -32022 | `StudioNotFound` | the folder holds no studio: studios are made only on purpose (`studio.init`); `data.folder`, and `data.damaged` when it has a studio store without its record |
@@ -1055,10 +1055,11 @@ Notes are required (checked before anything is copied). Needs `write_work_versio
 null}`. TM4's Publish Snapshot: the work version's file or folder, as it is, becomes a
 publish version with one `snapshot` element (a folder records its sequences and pieces like
 any bundle), copied and compared with the work version's `scene_sha256` before the commit;
-`body.snapshot` records `{source, delivery?}`. The category's validators run first in the
-hub's process with no DCC (plugins written for `standalone` or any DCC, given the file
-through `get_scene_file()`); one that needs a DCC is recorded `unavailable`, and the
-engine's publish gates decide. Notes are required. Errors: `SceneChanged`
+`body.snapshot` records `{source, delivery?}`. The category's validators, or the selected
+publish workflow's checks when a workflow file is selected, run first in the hub's process
+with no DCC (plugins written for `standalone` or any DCC, given the file through
+`get_scene_file()`); one that needs a DCC is recorded `unavailable`, and the engine's
+publish gates decide. Notes are required. Errors: `SceneChanged`
 (`PUBLISH_ERROR`) when the file changed since its save, `PublishGateError` when a required
 validator failed. Needs `publish`.
 
@@ -1878,18 +1879,26 @@ project plugin the studio has not approved (outside access mode open) is never i
 is in `blocked`, and in `errors` with origin `approval` and the reason.
 
 #### `plugins.catalog`
-`{handle?, dccs?: string[] | null, entry_points?}` → `{dccs, plugins: CatalogPlugin[],
-errors}`. What a category's `validations` and `extracts` can name, for the category
-editor: Tik Manager's own plugins (`tik_bridge/plugins`, scope `builtin`) and the studio,
+`{handle?, dccs?: string[] | null, entry_points?, actions? = false}` → `{dccs,
+plugins: CatalogPlugin[], errors}`. What a category's `validations` and `extracts` can name,
+for the category editor: Tik Manager's own plugins (`tik_bridge/plugins`, scope `builtin`) and the studio,
 project and user folders', loaded for each DCC (default maya, 3dsmax, houdini, blender,
-nuke).
+nuke). With `actions: true` the hook plugins a workflow can run as `action` steps follow the
+validators and extractors, sorted by label (TM5-199).
 
 ```ts
 CatalogPlugin = {
-  kind: "validator" | "extractor", name: string, label: string, description: string,
+  kind: "validator" | "extractor" | "action",      // "action": a hook, with actions only
+  name: string, label: string, description: string,
   scope: string, ignorable: boolean, optional: boolean, extensions: string[],
   dccs: string[],                                  // the DCCs that have it
   dcc_extensions: {[dcc: string]: string[]},       // what it writes in each of them
+  target: "scene" | "package" | "",                // what a validator checks, "" for others
+  enabled_by_default: boolean,                     // true when the plugin does not say
+  requires: string[],                              // element roles it needs from earlier steps
+  produces: string[],                              // element roles it writes
+  stage?: "before_extract" | "after_extract",      // actions: where an automatic one goes
+  automatic?: boolean,                             // actions: every publish runs it, listed or not
   settings: {[key: string]: ({default, type, label, choices: any[], help,
                               from_metadata?: string}   // the metadata key that feeds it
                              & FormRules)               // min, max, visible_if... (TM5-165)
@@ -2195,9 +2204,12 @@ is the retry.
 
 Which validators and extractors a publish runs, in what order, is a publish workflow: one
 JSON file per workflow in `<metadata root>/workflows/` (`docs/decisions/0006-publish-workflows.md`,
-format in `docs/source/developers_guide/schema.md`, Publish workflows). These methods read and check them for the
-hub; they never write and never run a workflow (that needs the DCC's scene and happens in
-the DCC). TDs write workflows with `tik workflow` or an editor.
+format in `docs/source/developers_guide/schema.md`, Publish workflows). These methods read, check, preview,
+save, delete and select them for the hub; they never run a workflow (that needs the DCC's scene and happens in
+the DCC). TDs write workflows with `tik workflow`, by hand or in an editor. `workflows.save` and
+`workflows.delete` need `manage_settings` on the project (-32001 `PermissionDenied`), as a
+project-scope `settings.set` does; it is checked before anything else. `workflows.select` needs
+the right `metadata.set` needs.
 
 ```ts
 WorkflowProblem = {
@@ -2223,6 +2235,36 @@ WorkflowDocument = {
   problems: WorkflowProblem[]
 }
 WorkflowCheck = { ok: boolean, hash: string | null, problems: WorkflowProblem[] }
+WorkflowSaved = WorkflowDocument & {     // the file as it is after the call
+  saved: boolean,                        // false: the workflow was already so, not written
+  version: number                        // the file's version
+}
+WorkflowDeleted = {
+  deleted: true, moved_to: string,       // the workflow's path in _deleted
+  users: (WorkflowUser | HiddenUser)[]   // the places that still select it
+}
+WorkflowUser = {                         // a place whose own publish_workflow names a workflow
+  record_id: Id, kind: "project" | "subproject" | "task",
+  label: string, path: string,           // path: "Assets/Hero", "" for the project
+  category: string, name: string         // category "*": every (other) category
+}
+HiddenUser = {                           // one the caller may not read: not which place it is
+  hidden: true, kind: "project" | "subproject" | "task", category: string, name: string
+}
+WorkflowPreview = {
+  dcc: string,
+  unavailable: string[],                 // ids of steps whose plugin this DCC does not have
+  skipped: string[],                     // ids of steps skipped because of those
+  fallback: string,                      // the scene extractor published instead, or ""
+  added: {plugin, label, stage}[],       // the hooks a publish adds
+  notes: string[]                        // what is said about the fallback
+}
+WorkflowPreviews = {
+  dccs: string[],
+  previews: {[dcc: string]: WorkflowPreview | {error: string}},
+  problems: (WorkflowProblem & {dccs?: string[]})[],   // dccs: where a wiring problem is
+  unknown: string[]                      // ids of steps no DCC has
+}
 WorkflowSelection = {
   name: string, reason: string,          // "publish_workflow names it for Model"
   builtin: boolean, category_id: Id, category: string
@@ -2248,11 +2290,112 @@ roles required but produced by no earlier step. With `dcc` the steps' plugins ar
 looked up among the plugins installed in the sidecar's Python for that DCC, which is usually
 none: use it only where the DCC's plugins are installed as packages.
 
+#### `workflows.preview`
+`{handle, workflow?: object | null, name?: string | null, dccs?: string[] | null}` →
+`WorkflowPreviews`: what the workflow would do in each DCC, without running it. Give exactly one
+of `name` and `workflow`, as for `workflows.check`. The plugins are loaded per DCC as
+`plugins.catalog` loads them, for `dccs` or, when null, for every DCC the catalog lists.
+Conditions are not evaluated: a step with a `when` counts as running.
+
+A DCC the workflow cannot run in has `{error}` in place of its preview, for example every other
+DCC when the file's own `dcc` is `maya`; the call itself does not fail. A
+workflow with errors in the file (a cycle, a missing file) has them in `problems` and an `error`
+for every DCC; its plugins are not looked up then.
+
+`problems` holds each problem once:
+
+- The file's own problems, and those of finding its plugins, have no `dccs`. `unknown_plugin`
+  (and `unknown`) names only the steps none of `dccs` has a plugin for; a step only some of them
+  lack is in their `unavailable`. `ambiguous_plugin` means one DCC has the name as both a
+  validator and an extractor.
+- Everything else (`duplicate_role`, `missing_input`, `no_extractor`) is checked in each DCC with
+  that DCC's own plugins, and `dccs` lists the DCCs it was found in. Two extractors of different
+  DCCs may write the same role: they never run together. A DCC the file is not for, or
+  where a plugin is ambiguous, is not checked. `no_extractor` is left out for a DCC
+  that publishes the scene file instead (`fallback`).
+
+#### `workflows.from_category`
+`{handle, category: string, definition?: object | null}` →
+`{name: string, workflow: object, existing: string | null}`. The workflow that publishes what the
+category's lists publish now, for every DCC at once: where the graph editor starts. Nothing is
+written and no right is needed. `definition` is the category's lists as an editor has them, in
+the shape of the `categories` settings (-32007 when it is not); null reads the stored ones, from
+the project, the studio or the defaults. A category nobody defined becomes every plugin on by
+default, as it publishes.
+
+`name` is made from the category's (`Look Dev` → `look_dev`), with `_2`, `_3` when that file
+exists; it is never `default`. `existing` is the workflow file this project already uses for the
+category, by the project's own metadata or its `default.json`, null when there is none.
+
 #### `workflows.selected`
 `{handle, record_id: Id}` → `WorkflowSelection` for a category, or a work, work version,
 publish or publish version under one (-32007 `WrongKind` for anything else). Reads the
 `publish_workflow` metadata key as the category's task sees it. A selected workflow whose
 file is missing is -32018 `WorkflowError`, which is what a publish there would say.
+
+#### `workflows.select`
+`{handle, record_id: Id, name: string | null, categories?: string[] | null}` →
+`{value: string | object | null, users: WorkflowUser[]}`. Writes the `publish_workflow` metadata
+of a project, subproject or task (-32007 `WrongKind` for anything else), as `tik workflow select`
+does. Without `categories` the workflow is for every category. With them the record's value, or
+else the one it inherits, is kept for the other categories; an empty list is -32602.
+
+`name: null` removes the record's own choice, for `categories` or altogether; a record without one
+is left as it is. Once nothing is left the record inherits again; while it still names other
+categories, its value hides the inherited one and the removed category publishes with the default.
+A plain name (every category) has no entry for one
+category to remove: select `default` for that category instead.
+
+`value` is what the record itself holds afterwards, `users` what `workflows.users` answers. A
+name that is not a valid workflow name is -32602; one with no file, other than `default`, is
+-32018.
+
+#### `workflows.users`
+`{handle, name?: string | null}` → `{users: WorkflowUser[], hidden: number}`. Every project,
+subproject and task that sets `publish_workflow` itself, one entry for each category it names,
+sorted by path then category; with `name`, only those naming that workflow. Deleted places are
+left out. So are places the caller may not read; `hidden` counts their entries, which stop
+`workflows.delete` too.
+
+#### `workflows.save`
+`{handle, workflow: object, layout?: object | null, expected_hash?: string | null,
+overwrite?: boolean}` → `WorkflowSaved`. Writes `<name>.json`, where the name is the one in
+`workflow`. A name that is not a valid workflow name is -32602; a document with errors is
+-32018 with `data.problems`, and nothing is written.
+
+`expected_hash` is the `hash` `workflows.get` gave when the workflow was opened, null for a new
+one. When the file is not the one the caller opened, nothing is written and `data.reason` says
+which case it is:
+
+| file on disk | `expected_hash` | answer |
+|---|---|---|
+| none | null | written with the document's `version` (1 when missing) |
+| none | a hash | -32018 `WorkflowError`, `reason: "deleted"`: it was deleted, also with `overwrite` |
+| exists | null | -32018 `WorkflowError`, `reason: "exists"`: it already exists |
+| exists | its hash | saved |
+| exists | another hash | -32018 `WorkflowConflict`, `reason: "conflict"`: `data.conflict` is true and `data.hash` is the file's hash now, null when the file has errors |
+
+`overwrite: true` saves over an existing file whatever `expected_hash` says. It is the only way
+to replace a file with errors, which has no hash. When the file replaced is not the one
+`expected_hash` is of, a copy of it and its layout goes to `_deleted/` first, named as
+`workflows.delete` names them.
+
+A workflow that differs from the file in anything but `version` is written with the file's
+`version` plus one; the version in the document is not used. One that does not differ is not
+written (`saved: false`), so a hand-formatted file stays as it is. `layout` is written when it
+is given and differs from the stored one, and never changes `version`.
+
+#### `workflows.delete`
+`{handle, name: string, force?: boolean}` → `WorkflowDeleted`. Moves the workflow and its layout
+to `<metadata root>/workflows/_deleted/` as `<name>-<first 8 of its hash>.json`
+(`<name>-broken.json` when the file has errors) and `.layout.json`. To bring one back, move it to
+`workflows/` under its old name. An older copy there under the same name makes room as `-2`,
+`-3`, and so on, unless it is the same. Refused with -32018 `WorkflowError` naming the places
+while publishes still select the workflow, unless `force` is true: `data.reason` is `"in_use"`
+and `data.users` lists them, as `users` in the result does. Places the caller may not read count
+too, as `HiddenUser`s at the end. Deleting `default` brings the built-in default back, so it is
+not refused for places that select `default`. A missing file is -32018, a name that is not a
+valid workflow name is -32602.
 
 ### inbox (external seats' submissions)
 
@@ -2520,8 +2663,10 @@ publish_version_id?, checks: Check[]}`; a refused action is `ok: false`, not an 
 
 ```ts
 Check = {                               // one validator's result (dcc.validate, fix, select)
+  step: string,                         // its step in the selected workflow file, else the plugin
   plugin: string, label: string, version: string,
-  state: "ok" | "warning" | "failed" | "unavailable",
+  state: "ok" | "warning" | "failed" | "unavailable"
+         | "skipped",                   // the step's condition does not hold: it did not run
   message: string, items: string[],     // what it found (node names, say)
   ignorable: boolean, fixable: boolean, selectable: boolean
 }
@@ -2603,14 +2748,16 @@ selected.
 version.
 
 #### `dcc.publish`
-`{handle, notes?, ignore?: {[validator: string]: string} | null, skip?: string[] | null,
-settings?: {[plugin: string]: object} | null, tracker?: {[tracker: string]: string} |
+`{handle, notes?, ignore?: {[step_or_validator: string]: string} | null, skip?: string[] |
+null, settings?: {[step_or_plugin: string]: object} | null, tracker?: {[tracker: string]: string} |
 null}` → `DccResult`. `tracker` is the status each linked production tracker's task moves
 to with this publish (`""` leaves it; left out, the link's `publish_status`); a status the
 studio keeps for supervisors (`publish.tracker_statuses`) is dropped and `details` says so.
 The post carries the publish version's thumbnail and its preview movie. `skip` names optional
 extracts the artist switched off (a required one runs anyway, and says so); `settings` are
-the artist's values per extract for this publish, on top of the category's. Validates,
+the artist's values per extract for this publish, on top of the category's. `ignore`, `skip`
+and `settings` name a step by its id (`step` in the plan), or every step of a plugin by the
+plugin's name; a name that is a step's id means that step only. Validates,
 extracts and publishes the open work version. The publish comes only from a sealed work
 version (TM5-106): unsaved changes, a scene file saved over outside Tik Manager, or a
 scene check's fix are first saved over the open work version, which the engine re-records
@@ -2620,7 +2767,8 @@ the publish's notes; the publish version then points at that one. `ignore` names
 artist chose to ignore, each with the reason; an ignore without a reason refuses the
 publish. Every check's result, ignored ones with their reason, is recorded on the
 publish version (`validations`, decision 0012); the engine refuses the commit when a
-check failed and was not ignored, or a validator the category lists did not run.
+check failed and was not ignored, or a required validator did not run: one the category
+lists, or one the selected publish workflow file lists as a validator step (decision 0019).
 
 #### `dcc.publish_plan`
 `{handle}` → `PublishPlan`. What the publish window shows before anything runs:
@@ -2631,12 +2779,16 @@ PublishPlan = {
   work_name, category, label, work_version: integer,
   expected_number: integer,              // about which publish version (never reserved)
   modified: boolean, scene_hash: string | null,
-  validations: Check[],                  // state "idle" (or "unavailable")
-  extracts: {plugin, label, optional, description, outputs: string[],
+  validations: Check[],                  // state "idle" (or "unavailable", or "skipped" when
+                                         // the step's condition does not hold)
+  extracts: {step, plugin, label, state: "idle" | "skipped", message: string,
+             optional, description, outputs: string[],
              settings: CatalogPlugin["settings"], values: object,
              sources: {[dotted_key: string]: {source: "studio" | "project" | "workflow"
                        | "category" | "metadata" | "artist", key?: string, from?: string}}}[],
-                                         // where each value came from (TM5-169)
+                                         // skipped: the step's condition does not hold, with
+                                         // the reason in message; sources: where each value
+                                         // came from (TM5-169)
   trackers: {tracker, label, task_id, task, status, statuses: string[], default}[],
                                          // the tracker task the publish posts to, its
                                          // status at the last sync, what the artist may
@@ -2662,12 +2814,15 @@ answered while the publish holds the DCC's main thread, so a window can poll it.
 `{handle, plugin?: string | null}` → `DccResult` with `checks` and `scene_hash` (results
 are stale once the saved scene's hash changes). Runs the scene
 validators a publish would (the category's `validations` when it lists them, else
-every validator enabled by default here), or just `plugin`, without publishing.
+every validator enabled by default here), or just `plugin`, without publishing. When a
+workflow file is selected these are its steps, each with its own settings, and `plugin` may
+be a step's id. A step whose condition does not hold is not run: its check is `skipped`, with
+the reason as its message, and does not make `ok` false.
 `ok` is false when a check failed. A validator the category lists that is not
 loaded in this DCC is `unavailable`.
 
 #### `dcc.fix`, `dcc.select`
-`{handle, plugin}` → `DccResult`. Runs the validator's Fix on what it last found
+`{handle, plugin}` → `DccResult`, `plugin` as in `dcc.validate`. Runs the validator's Fix on what it last found
 (`checks` holds the new result) or selects those items in the scene. A validator
 without a Fix or Select says so with `ok: false`.
 

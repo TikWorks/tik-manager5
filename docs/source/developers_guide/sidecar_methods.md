@@ -762,13 +762,14 @@ Result: `{candidates: PickCandidate[]}`
 
 ### `plugins.catalog`
 
-Every validator and extractor a category can list, across DCCs: Tik Manager's own and the studio, project and user folders', each with its label, description, the DCCs that have it and its settings, for the category editor.
+Every validator and extractor a category can list, across DCCs: Tik Manager's own and the studio, project and user folders', each with its label, description, the DCCs that have it, its settings and the element roles it requires and produces, for the category editor. With actions, the hooks a workflow can run too.
 
 Params:
 
 - `handle` (string, optional, default `null`, may be null): A handle returned by project.open; null reads and writes without a project.
 - `dccs` (array, optional, default `null`, may be null)
 - `entry_points` (boolean, optional, default `true`)
+- `actions` (boolean, optional, default `false`): Also list the hook plugins, as kind action, after the others.
 
 Result: `{dccs: string[], plugins: CatalogPlugin[], errors: PluginLoadError[]}`
 
@@ -1186,7 +1187,7 @@ Result: `Record (the live publish version)`
 
 ### `publish_versions.snapshot`
 
-TM4's Publish Snapshot: publish a work version's file or folder as it is, with no DCC, through the category's validators that need no DCC and the publish gates. Notes are required.
+TM4's Publish Snapshot: publish a work version's file or folder as it is, with no DCC, through the category's validators that need no DCC (the selected publish workflow's checks when a workflow file is selected) and the publish gates. Notes are required.
 
 Params:
 
@@ -2439,6 +2440,30 @@ Params:
 
 Result: `WorkflowCheck`
 
+### `workflows.delete`
+
+Delete a workflow: its file and layout move to the workflows folder's _deleted folder, from where they can be put back. Needs manage_settings on the project. Fails with WorkflowError naming the places that still select it (data.reason in_use, data.users), unless force is set; places the caller may not read count, without their name. Deleting 'default' brings the built-in default back, so places that select it do not stop that.
+
+Params:
+
+- `handle` (string, required): A handle returned by project.open.
+- `name` (string, required): Workflow name (the file is <name>.json).
+- `force` (boolean, optional, default `false`): Delete it although publishes still select it.
+
+Result: `WorkflowDeleted`
+
+### `workflows.from_category`
+
+The workflow that publishes what a category's lists publish now, for every DCC at once, to start a graph from. Writes nothing. name is a free one made from the category's; existing is the workflow file the project already uses for the category, or null.
+
+Params:
+
+- `handle` (string, required): A handle returned by project.open.
+- `category` (string, required): The category's name in the settings.
+- `definition` (object, optional, default `null`, may be null): The category's lists as an editor has them; null reads the stored ones.
+
+Result: `{name: string, workflow: object, existing: string | null}`
+
 ### `workflows.get`
 
 One workflow: the file's JSON, its content hash, its layout file (or null) and the problems reading it found. 'default' without a default.json is the built-in default (builtin: true, workflow: null): it is made from the DCC's installed plugins.
@@ -2460,6 +2485,46 @@ Params:
 
 Result: `WorkflowList`
 
+### `workflows.preview`
+
+What a workflow does in each DCC without running it: the steps that DCC does not have, those skipped with them, and the scene file and hooks a publish adds. A saved workflow by name, or an unsaved document (workflow). A DCC the workflow cannot run in has an error instead. A step is unknown only when none of dccs has its plugin. The wiring is checked in each DCC with that DCC's plugins; a problem found there names its dccs.
+
+Params:
+
+- `handle` (string, required): A handle returned by project.open.
+- `workflow` (object, optional, default `null`, may be null)
+- `name` (string, optional, default `null`, may be null)
+- `dccs` (array, optional, default `null`, may be null): Null: every DCC plugins.catalog lists.
+
+Result: `WorkflowPreviews`
+
+### `workflows.save`
+
+Write a workflow (the file's JSON) and its layout. Needs manage_settings on the project. expected_hash is the hash workflows.get gave when the workflow was opened, null for a new one: a file that is not the one opened is refused unless overwrite is set. A change raises the version by one, whatever version the document carries; the same workflow again writes nothing (saved: false). A layout alone never changes the version. A refusal's data.reason is conflict, deleted or exists. A file saved over that is not the one opened is first copied to the _deleted folder.
+
+Params:
+
+- `handle` (string, required): A handle returned by project.open.
+- `workflow` (object, required): The file's JSON; its name is the file's name.
+- `layout` (object, optional, default `null`, may be null): Where the editor draws each step; null leaves the stored one.
+- `expected_hash` (string, optional, default `null`, may be null): The hash of the file the editor opened; null for a new workflow.
+- `overwrite` (boolean, optional, default `false`): Save over the file even when someone else changed or made it.
+
+Result: `WorkflowSaved`
+
+### `workflows.select`
+
+Make a project, subproject or task publish with a workflow, as tik workflow select does: writes its publish_workflow metadata, with the right metadata needs. categories names the categories it is for, null every one; the others keep the workflow they have. name null removes the record's own choice for them. Returns the value the record now holds and every place that selects a workflow.
+
+Params:
+
+- `handle` (string, required): A handle returned by project.open.
+- `record_id` (id, required): A project, subproject or task.
+- `name` (string, required, may be null): A workflow of the project, or default. Null removes the choice.
+- `categories` (array, optional, default `null`, may be null): Category names, at least one; null for every category.
+
+Result: `{value: string | {[category: string]: string} | null, users: WorkflowUser[]}`
+
 ### `workflows.selected`
 
 Which workflow publishes in a category use (a category, or a work, work version, publish or publish version in it): from the publish_workflow metadata key as the category's task sees it. Fails with WorkflowError when the selected file is missing.
@@ -2470,6 +2535,17 @@ Params:
 - `record_id` (id, required)
 
 Result: `WorkflowSelection`
+
+### `workflows.users`
+
+Every project, subproject and task whose own publish_workflow metadata selects a workflow, one entry for each category it names; with name, only those selecting that one. hidden counts the entries of places the caller may not read, which are left out of users.
+
+Params:
+
+- `handle` (string, required): A handle returned by project.open.
+- `name` (string, optional, default `null`, may be null)
+
+Result: `{users: WorkflowUser[], hidden: number}`
 
 ## works
 
@@ -2517,7 +2593,7 @@ Result: `Record (the deleted annotation)`
 
 ### `works.direct_publish`
 
-TM4's Direct Publish: a file or folder becomes a work version (copied in, verified by sha256) and its snapshot publish in one step, through the category's validators that need no DCC and the publish gates. Notes are required.
+TM4's Direct Publish: a file or folder becomes a work version (copied in, verified by sha256) and its snapshot publish in one step, through the category's validators that need no DCC (the selected publish workflow's checks when a workflow file is selected) and the publish gates. Notes are required.
 
 Params:
 

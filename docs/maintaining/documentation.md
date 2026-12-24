@@ -51,6 +51,7 @@ real project. When the hub changes, take them again:
 ```
 python tools/docs/demo_project.py /srv/northlight
 python tools/docs/shoot_hub.py /srv/northlight
+python tools/docs/shoot_advanced.py /srv/northlight
 python tools/docs/shoot_blender.py /srv/northlight /opt/blender-4.2/blender
 python tools/docs/shoot_krita.py /srv/northlight /opt/krita/AppRun
 ```

@@ -56,10 +56,17 @@ def register(subparsers) -> None:
         action="append",
         default=[],
         metavar="PLUGIN=REASON",
-        help="ignore an ignorable failed check, with the reason recorded (repeatable)",
+        help="ignore an ignorable failed check, with the reason recorded (repeatable); a "
+        "workflow step's name means that step only, a plugin's name means every step of it "
+        "when no step has that name",
     )
     parser.add_argument(
-        "--skip", action="append", default=[], metavar="EXTRACT", help="skip an optional extract"
+        "--skip",
+        action="append",
+        default=[],
+        metavar="EXTRACT",
+        help="skip an optional extract (repeatable); a workflow step's name means that step "
+        "only, a plugin's name means every step of it when no step has that name",
     )
     parser.add_argument("--python", metavar="PATH", help="the batch interpreter to run")
     parser.add_argument("--user", help="principal id to publish as (default: $TIK_USER or login)")

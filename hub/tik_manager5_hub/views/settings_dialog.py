@@ -1,12 +1,13 @@
 """Settings, as in Tik Manager 4: User, Project and Studio pages in one window.
 
 The left side lists the pages: User (General, DCC Applications, Viewers), Project (Preview,
-Scene Checks, Publishing, Categories, Metadata, Plugin Settings, Launch Profiles,
-Production Tracker) for the open project, and Studio (the same, without the tracker) for
-the studio folder. Each value shows where it comes from: set on this page, inherited from
-the studio, or the built-in default. Editing a value sets it on this page; Reset drops this page's
-value so the inherited one applies again. Nothing is written until Apply or OK, and Cancel
-throws the changes away, as in TM4 (decision 0011).
+Scene Checks, Publishing, Categories, Publish Workflows, Metadata, Plugin Settings, Launch
+Profiles, Production Tracker) for the open project, and Studio (the same, without the
+workflows and the tracker) for the studio folder. Each value shows where it comes from: set
+on this page, inherited from the studio, or the built-in default. Editing a value sets it on
+this page; Reset drops this page's value so the inherited one applies again. Nothing is
+written until Apply or OK, and Cancel throws the changes away, as in TM4 (decision 0011).
+Publish Workflows is the exception: it works on files, at once.
 
 The search field over the page list (TM5-178) narrows the list to the pages holding a
 match, each with how many it holds, and narrows those pages to their matching rows. A
@@ -149,6 +150,12 @@ def inherited(item: dict[str, Any], scope: str) -> tuple[Any, str]:
         if later in scopes:
             return scopes[later], later
     return item.get("default"), "default"
+
+
+def managed_by(resolved: dict[str, Any], scope: str) -> str:
+    """Who may change a scope's pages, on those this person may not."""
+    who = ", ".join(((resolved.get("managed_by") or {}).get(scope) or [])[:3])
+    return "Managed by {}: read-only for you.".format(who or "the studio's admins")
 
 
 # Editors -----------------------------------------------------------------------------------
@@ -392,7 +399,9 @@ class _PluginsPage(_Page):
             return
         self.loaded = True
         catalog = self.dialog.catalog() or {}
-        self.catalog_plugins = [p for p in catalog.get("plugins") or [] if p.get("settings")]
+        self.catalog_plugins = [
+            p for p in catalog.get("plugins") or [] if p.get("settings") and p["kind"] != "action"
+        ]
         for plugin in self.catalog_plugins:
             set_here = self.scope in (self.items.get(plugin["name"], {}).get("scopes") or {})
             text = f"{plugin['label']}  ·  {plugin['kind']}" + ("  ·  set" if set_here else "")
@@ -794,10 +803,32 @@ class _DefinitionsPage(_Page):
         if row < 0 or catalog is None:
             return None
         current = self._value_of(key) or {}
-        dialog = CategoryPublishDialog(key, current, catalog, parent=self)
+        dialog = CategoryPublishDialog(
+            key,
+            current,
+            catalog,
+            parent=self,
+            api=self.dialog.api,
+            background=self.dialog.background,
+            no_advanced=self._no_advanced(key),
+        )
+        dialog.advanced_changed.connect(self.dialog.workflows_changed)
         if exec_dialog and dialog.exec() == QDialog.DialogCode.Accepted:
             self.publish_edited(key, dialog.value())
         return dialog
+
+    def _no_advanced(self, key: str) -> str:
+        """Why this page's lists are not the ones the open project publishes with."""
+        if self.scope == "project":
+            return ""
+        pending = self.dialog.pending_value("project", self.section, key)
+        own = "project" in (self.items.get(key, {}).get("scopes") or {})
+        if not own and (pending is _NOTHING or pending is None):
+            return ""
+        return (
+            "The project has its own version of this category. Open it from the project's "
+            "Categories page."
+        )
 
     def edit_profile(self, key: str, exec_dialog: bool = True) -> LaunchProfileDialog | None:
         """Open a launch profile's environment editor; OK stages the new profile."""
@@ -1299,13 +1330,18 @@ class SettingsDialog(QDialog):
         self._build(page or self.current_page())
 
     def catalog(self) -> dict[str, Any] | None:
-        """``plugins.catalog``: what a category's publish can list, read once."""
+        """:meth:`read_catalog`; None, with the reason, when it cannot be read."""
+        try:
+            return self.read_catalog()
+        except HubError as exc:
+            self.show_problem(f"Could not list the publish plugins: {exc.message}")
+            return None
+
+    def read_catalog(self) -> dict[str, Any]:
+        """``plugins.catalog``: what a category's publish can list and, as kind ``action``,
+        what only a graph can run too. Read once for every page and window opened from here."""
         if self._catalog is None:
-            try:
-                self._catalog = self.api.raw("plugins.catalog", handle=self.api.handle)
-            except HubError as exc:
-                self.show_problem(f"Could not list the publish plugins: {exc.message}")
-                return None
+            self._catalog = self.api.raw("plugins.catalog", handle=self.api.handle, actions=True)
         return self._catalog
 
     def pending_value(self, scope: str, section: str, key: str) -> Any:
@@ -1338,6 +1374,15 @@ class SettingsDialog(QDialog):
     def hub_changed(self) -> None:
         self._hub_dirty = True
         self._update_buttons()
+
+    def workflows_changed(self) -> None:
+        """An advanced publish was saved or chosen in another window: a Publish Workflows
+        page that was filled reads them again when it is shown next."""
+        page = self.pages.get("project/workflows")
+        if page is not None and page.fill_later is None:
+            page.fill_later = page.refresh
+            if page.isVisible():
+                page.ensure_filled()
 
     def dccs_changed(self) -> None:
         self.hub_changed()
@@ -1488,13 +1533,11 @@ class SettingsDialog(QDialog):
                     "Plugin approval",
                     PluginApprovalPage(self, studio),
                 )
-            managed = (self.resolved.get("managed_by") or {}).get(scope) or []
             if not (self.resolved.get("can_write") or {"project": True, "studio": True}).get(
                 scope, True
             ):
                 # Pages this person may not change are read-only, naming who can (TM5-124).
-                who = ", ".join(managed[:3]) or "the studio's admins"
-                where_text = f"Managed by {who}: read-only for you. {where_text}"
+                where_text = f"{managed_by(self.resolved, scope)} {where_text}"
             for name in (
                 "preview",
                 "review",
@@ -1518,6 +1561,12 @@ class SettingsDialog(QDialog):
                 if where_text.startswith("Managed by"):
                     page_widget.widget().setEnabled(False)
                 self._add_page(group, f"{scope}/{name}", section["label"], page_widget)
+                if scope == "project" and name == "categories":  # TM5-199
+                    from tik_manager5_hub.views.workflows_page import WorkflowsPage
+
+                    self._add_page(
+                        group, "project/workflows", "Publish Workflows", WorkflowsPage(self)
+                    )
             if scope == "project":
                 self._add_tracker_page(group, where_text)
                 from tik_manager5_hub.views.people_page import AccessPage

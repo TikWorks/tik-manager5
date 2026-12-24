@@ -7,7 +7,9 @@ inbox): the caller hands over each validator's result, and the commit is refused
 - a validator failed and was not ignored,
 - a validator that may not be ignored failed (ignored or not),
 - a failed validator was ignored without a reason,
-- a validator the category requires (its ``validations``) has no result, or did not run.
+- a required validator has no result, or did not run. The category requires its
+  ``validations``; when its publishes run a workflow file (the ``publish_workflow``
+  metadata), that file's validator steps are required instead.
 
 A required validator that does not exist in the DCC that published is recorded as
 ``unavailable`` and does not block, as in TM4: the category's contract is the same in every
@@ -24,11 +26,14 @@ from typing import Any
 
 from tik_manager5.engine.errors import PublishError
 
-__all__ = ["STATES", "PublishGateError", "check_validations"]
+__all__ = ["STATES", "PublishGateError", "check_validations", "worst_per_validator"]
 
 #: A validator result's state. ``unavailable``: not loaded in this DCC; ``skipped``: it ran
 #: and said it does not apply; ``not_run``: it never ran (an earlier check stopped the run).
 STATES = ("ok", "warning", "failed", "skipped", "unavailable", "not_run")
+
+#: The states from the one that says most against a publish to the one that says least.
+_WORST_FIRST = ("failed", "not_run", "warning", "ok", "skipped", "unavailable")
 
 
 class PublishGateError(PublishError):
@@ -64,11 +69,29 @@ def _entry(raw: Mapping[str, Any]) -> dict[str, Any]:
     return entry
 
 
+def worst_per_validator(entries: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One result per validator, for a workflow that runs one in several steps: its worst
+    (of two failures, one nobody ignored), in the place of its first."""
+
+    def rank(entry: dict[str, Any]) -> tuple[int, bool]:
+        return _WORST_FIRST.index(entry["state"]), bool(entry.get("ignored"))
+
+    kept: dict[str, dict[str, Any]] = {}
+    for entry in entries:
+        name = entry["plugin"]
+        if name not in kept or rank(entry) < rank(kept[name]):
+            kept[name] = entry
+    return list(kept.values())
+
+
 def check_validations(
-    validations: Iterable[Mapping[str, Any]] | None, required: Iterable[str] = ()
+    validations: Iterable[Mapping[str, Any]] | None,
+    required: Iterable[str] = (),
+    source: str = "category",
 ) -> list[dict[str, Any]]:
     """The results as the publish version records them; raises :class:`PublishGateError`
-    with every problem when they do not allow the publish."""
+    with every problem when they do not allow the publish. ``source`` says what requires
+    the ``required`` validators: ``"category"`` or ``"publish workflow"``."""
     entries = [_entry(v) for v in validations or ()]
     problems: list[str] = []
     seen: dict[str, dict[str, Any]] = {}
@@ -88,9 +111,9 @@ def check_validations(
     for name in dict.fromkeys(required):
         entry = seen.get(name)
         if entry is None:
-            problems.append(f"{name} is required by the category and did not run")
+            problems.append(f"{name} is required by the {source} and did not run")
         elif entry["state"] == "not_run":
-            problems.append(f"{entry['label']} is required by the category and did not run")
+            problems.append(f"{entry['label']} is required by the {source} and did not run")
     if problems:
         raise PublishGateError(problems)
     return entries

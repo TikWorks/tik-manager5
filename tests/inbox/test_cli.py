@@ -7,6 +7,7 @@ import json
 from tests.seat_world import UploadedFile
 from tik_manager5.cli import main
 from tik_manager5.inbox import SubmittedFile, submit
+from tik_manager5.workflows import Condition, Step, Workflow, library_for
 
 
 def _run(capsys, *argv):
@@ -55,6 +56,22 @@ def test_inbox_show_validate_failure_and_reject(studio, tmp_path, capsys, plugin
     assert "empty" in out
     code, _out, err = _run(capsys, "inbox", "show", studio.root, "nope")
     assert code == 1 and "no submission" in err
+
+
+def test_validate_says_once_that_a_step_was_skipped(studio, tmp_path, capsys, plugin_dir):
+    never = Condition("metadata", "stage", "equals", "final")
+    steps = (
+        Step("cache", "cache", "extractor"),
+        Step("words", "no_bad_words", "validator", when=never),
+    )
+    library_for(studio.engine).write(Workflow("anim", steps))
+    studio.engine.set_metadata(studio.project.id, "publish_workflow", "anim")
+    studio.engine.set_metadata(studio.project.id, "stage", "blocking")
+    sub = _submission(studio, tmp_path, "a good cache")
+    args = ["inbox", "validate", studio.root, sub.id, "--plugins", plugin_dir]
+    code, out, _ = _run(capsys, *args, "--no-entry-points")
+    assert code == 0, out
+    assert '  words: skipped: metadata stage is "blocking".' in out.splitlines()
 
 
 def test_seat_commands_need_a_joined_seat(capsys, tmp_path):

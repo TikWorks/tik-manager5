@@ -10,7 +10,7 @@ that imports the DCC's own module fails here and is listed with its traceback.
 from __future__ import annotations
 
 import inspect
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from typing import Any
 
 from tik_manager5.plugins import (
@@ -126,32 +126,86 @@ def _type_of(value: Any) -> str:
     "plugins.catalog",
     "Every validator and extractor a category can list, across DCCs: Tik Manager's own and "
     "the studio, project and user folders', each with its label, description, the DCCs "
-    "that have it and its settings, for the category editor.",
+    "that have it, its settings and the element roles it requires and produces, for the "
+    "category editor. With actions, the hooks a workflow can run too.",
     (
         OPTIONAL_HANDLE,
         Param("dccs", "array", required=False, nullable=True),
         Param("entry_points", "boolean", required=False, default=True),
+        Param(
+            "actions",
+            "boolean",
+            required=False,
+            default=False,
+            description="Also list the hook plugins, as kind action, after the others.",
+        ),
     ),
     result="{dccs: string[], plugins: CatalogPlugin[], errors: PluginLoadError[]}",
 )
 def _plugins_catalog(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
-    root = api.project(p["handle"]).engine.project_root if p.get("handle") else None
+    return catalog_plugins(
+        api,
+        p.get("handle"),
+        dccs=p.get("dccs"),
+        entry_points=p["entry_points"],
+        actions=p.get("actions", False),
+    )
+
+
+def dcc_names(dccs: Iterable[str] | None = None) -> list[str]:
+    """``dccs`` in lower case; without any, every DCC Tik Manager ships plugins for."""
+    return [str(d).lower() for d in (dccs or builtin_dccs(CATALOG_DCCS))]
+
+
+def dcc_registries(
+    api: SidecarApi,
+    handle: str | None,
+    *,
+    dccs: Iterable[str] | None = None,
+    entry_points: bool = True,
+) -> Iterator[tuple[str, PluginRegistry]]:
+    """``(dcc, its plugins)`` for each of ``dccs`` (see :func:`dcc_names`), with Tik Manager's own
+    plugins and the studio, project and user folders'."""
+    root = api.project(handle).engine.project_root if handle else None
     builtin = builtin_folder()
     folders = ([builtin] if builtin else []) + default_plugin_folders(root)
-    dccs = [str(d).lower() for d in (p.get("dccs") or builtin_dccs(CATALOG_DCCS))]
+    for dcc in dcc_names(dccs):
+        registry = PluginRegistry()
+        load_plugins(registry, dcc, folders=folders, entry_points=entry_points)
+        yield dcc, registry
+
+
+def catalog_plugins(
+    api: SidecarApi,
+    handle: str | None,
+    *,
+    dccs: Iterable[str] | None = None,
+    entry_points: bool = True,
+    actions: bool = False,
+) -> dict[str, Any]:
+    """What ``plugins.catalog`` returns, for the other sidecar modules."""
+    from tik_manager5.workflows.bind import (
+        _plugin_target,
+        hook_stage,
+        plugin_produces,
+        runs_in_every_publish,
+        step_kind,
+    )
+
+    kinds = ("validator", "extractor", "hook") if actions else ("validator", "extractor")
+    listed: list[str] = []
     found: dict[tuple[str, str], dict[str, Any]] = {}
     errors: dict[str, dict[str, Any]] = {}
-    for dcc in dccs:
-        registry = PluginRegistry()
-        load_plugins(registry, dcc, folders=folders, entry_points=p["entry_points"])
+    for dcc, registry in dcc_registries(api, handle, dccs=dccs, entry_points=entry_points):
+        listed.append(dcc)
         for info in registry.plugins(dcc=dcc):
-            if info.kind not in ("validator", "extractor"):
+            if info.kind not in kinds:
                 continue
             entry = found.get((info.kind, info.name))
             if entry is None:
                 plugin = info.plugin
                 entry = found[(info.kind, info.name)] = {
-                    "kind": info.kind,
+                    "kind": step_kind(info.kind),  # a hook is an action step
                     "name": info.name,
                     "label": info.label,
                     "description": describe(plugin),
@@ -162,7 +216,14 @@ def _plugins_catalog(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
                     "settings": schema_dict(plugin().settings_schema()),
                     "dccs": [],
                     "dcc_extensions": {},
+                    "target": _plugin_target(info),
+                    "enabled_by_default": bool(getattr(plugin, "enabled_by_default", True)),
+                    "requires": [str(r) for r in getattr(plugin, "requires", ()) or ()],
+                    "produces": list(plugin_produces(info)),
                 }
+                if info.kind == "hook":
+                    entry["stage"] = hook_stage(info)
+                    entry["automatic"] = runs_in_every_publish(info)
             if dcc not in entry["dccs"]:
                 entry["dccs"].append(dcc)
                 # Same name, other files: Houdini's source writes .hip, Maya's .mb.
@@ -177,8 +238,10 @@ def _plugins_catalog(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
                     "traceback": e.traceback,
                 },
             )
-    plugins = sorted(found.values(), key=lambda e: (e["kind"], e["label"].lower()))
-    return {"dccs": dccs, "plugins": plugins, "errors": list(errors.values())}
+    plugins = sorted(
+        found.values(), key=lambda e: (e["kind"] == "action", e["kind"], e["label"].lower())
+    )
+    return {"dccs": listed, "plugins": plugins, "errors": list(errors.values())}
 
 
 @method(

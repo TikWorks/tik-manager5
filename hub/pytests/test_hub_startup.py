@@ -122,3 +122,33 @@ def test_the_start_up_clock_reports_each_step(tmp_path, project):
         assert step in steps, step
     assert steps["python"] <= steps["imports"] <= steps["window"] <= steps["tree"] <= steps["idle"]
     assert entry["project"] == str(root)
+
+
+def test_starting_the_hub_does_not_load_the_graph_editor(tmp_path, project):
+    """The hub as it is started, its window open and idle: what only the advanced publishes
+    need is not loaded. In a process of its own, as other tests import it."""
+    hub = Path(__file__).resolve().parent.parent
+    code = (
+        "import sys\n"
+        "from tik_manager5_hub.app import main\n"
+        "try:\n    code = main()\nexcept SystemExit as end:\n    code = end.code\n"
+        "names = ('main_window', 'views.graph_canvas', 'views.graph_editor', "
+        "'views.workflows_page')\n"
+        "print([n for n in names if 'tik_manager5_hub.' + n in sys.modules], code)\n"
+    )
+    env = dict(
+        os.environ,
+        TIK_HUB_TIMING=str(tmp_path / "timing.jsonl"),
+        TIK_HUB_TIMING_EXIT="1",
+        QT_QPA_PLATFORM="offscreen",
+        PYTHONPATH=os.pathsep.join([str(hub.parent / "src"), str(hub)]),
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code, str(project[0])],
+        env=env,
+        timeout=120,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert out.stdout.splitlines()[-1] == "['main_window'] 0"

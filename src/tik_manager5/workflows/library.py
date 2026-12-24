@@ -5,6 +5,8 @@ Workflows live in the project's metadata folder, one file per workflow::
     <metadata root>/workflows/<name>.json          the workflow (hashed, versioned)
     <metadata root>/workflows/<name>.layout.json   optional: where a graph editor
                                                    draws each step; never hashed
+    <metadata root>/workflows/_deleted/            deleted workflows, moved here, and
+                                                   copies of files saved over unseen
 
 Files are written as :meth:`Workflow.dumps` writes them (sorted keys, two-space
 indent, final newline), so they diff cleanly in git and a sync folder.
@@ -28,6 +30,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -48,6 +51,7 @@ __all__ = [
     "WORKFLOWS_DIR",
     "WORKFLOW_KEY",
     "LAYOUT_SUFFIX",
+    "DELETED_DIR",
     "Selection",
     "WorkflowLibrary",
     "select_name",
@@ -56,6 +60,7 @@ __all__ = [
 WORKFLOWS_DIR = "workflows"
 WORKFLOW_KEY = "publish_workflow"
 LAYOUT_SUFFIX = ".layout.json"
+DELETED_DIR = "_deleted"
 
 
 @dataclass(frozen=True)
@@ -146,6 +151,8 @@ class WorkflowLibrary:
             return None, [Problem("not_found", f"no workflow file {path}")]
         except OSError as exc:
             return None, [Problem("unreadable", f"cannot read {path}: {exc}")]
+        except UnicodeDecodeError as exc:
+            return None, [Problem("unreadable", f"{path} is not UTF-8 text: {exc}")]
         workflow, problems = loads_workflow(text, str(path))
         if workflow is None:
             return None, problems
@@ -201,6 +208,57 @@ class WorkflowLibrary:
         _write_text(path, text)
         return path
 
+    def remove(self, name: str) -> Path:
+        """Move ``<name>.json`` and its layout into ``_deleted/`` as
+        ``<name>-<first 8 of the content hash>`` (``<name>-broken`` for a file with
+        errors) and return the workflow's new path. Nothing is ever deleted: it takes the
+        place of an older copy of that name, and an older copy that is not the same bytes
+        is kept as ``-2``, ``-3``..."""
+        moved, moved_layout = self._aside(name)
+        # The layout first: one left behind would be the next workflow's of that name.
+        if self.layout_path(name).is_file():
+            os.replace(self.layout_path(name), moved_layout)
+        os.replace(self.path(name), moved)
+        return moved
+
+    def keep_copy(self, name: str) -> Path:
+        """Copy ``<name>.json`` and its layout to where :meth:`remove` would move them, and
+        return the copy's path: for a file about to be saved over by someone who has not
+        seen what is in it."""
+        copy, copy_layout = self._aside(name)
+        for source, target in ((self.path(name), copy), (self.layout_path(name), copy_layout)):
+            if source.is_file():
+                shutil.copyfile(source, target)
+        return copy
+
+    def _aside(self, name: str) -> tuple[Path, Path]:
+        """Where in ``_deleted/`` the workflow ``name`` and its layout go, with room made
+        there. Raises :class:`WorkflowError` when there is no such workflow."""
+        path, layout = self.path(name), self.layout_path(name)
+        if not path.is_file():
+            raise WorkflowError(f"no workflow file {path}")
+        workflow, problems = self.read(name)
+        tag = "broken"
+        if workflow is not None and not any(p.is_error for p in problems):
+            tag = workflow.hash.split(":", 1)[1][:8]
+        deleted = WorkflowLibrary(self.directory / DELETED_DIR)
+        deleted.directory.mkdir(parents=True, exist_ok=True)
+        stem = f"{name}-{tag}"
+        moved, moved_layout = deleted.file_path(stem), deleted.layout_path(stem)
+        old = (_bytes(moved), _bytes(moved_layout))
+        if old != (None, None) and old != (_bytes(path), _bytes(layout)):
+            deleted._make_room(stem)
+        return moved, moved_layout
+
+    def _make_room(self, stem: str) -> None:
+        """Rename the copy ``stem`` and its layout to the first free ``stem-<n>``."""
+        n = 2
+        while self.file_path(f"{stem}-{n}").exists() or self.layout_path(f"{stem}-{n}").exists():
+            n += 1
+        for where in (self.file_path, self.layout_path):
+            if where(stem).is_file():
+                os.replace(where(stem), where(f"{stem}-{n}"))
+
     def select(self, metadata: Mapping[str, Any] | None, category: str) -> Selection:
         """Which workflow ``category`` uses under ``metadata``. ``builtin`` means the
         engine's default (no ``default.json`` here)."""
@@ -213,6 +271,13 @@ class WorkflowLibrary:
                 f"workflow {name!r} is selected ({reason}) but {where} does not exist"
             )
         return Selection(name, reason)
+
+
+def _bytes(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
 
 
 def _write_text(path: Path, text: str) -> None:

@@ -786,7 +786,7 @@ class Engine:
             work_version_id,
             notes,
             validations=validations,
-            required=self._required(validations, work_version_id),
+            **self._required(validations, work_version_id),
             role=role.strip(),
         )
         self._after_publish(record)
@@ -804,8 +804,9 @@ class Engine:
     ) -> tuple[Record, Record, Record]:
         """TM4's Direct Publish: a file or folder becomes a work version and its snapshot
         publish in one step. Returns ``(work, work_version, publish_version)``. Notes are
-        checked before anything is copied. A caller that ran the category's validators
-        that need no DCC (``standalone.validate_file``) passes them as ``validations``, and
+        checked before anything is copied. A caller that ran the checks that need no DCC
+        (``standalone.validate_file``: the category's validators, or the selected publish
+        workflow's when a workflow file is selected) passes them as ``validations``, and
         holds the project lock."""
         if not isinstance(notes, str) or not notes.strip():
             raise ValueError("say what this delivery is: a direct publish needs notes")
@@ -1600,8 +1601,8 @@ class Engine:
         else the work version's thumbnail is. ``workflow`` is the publish workflow's provenance
         (``tik_manager5.workflows.WorkflowRunResult.provenance()``), recorded on the publish
         version; ``submission`` the accepted submission it came from (``tik_manager5.inbox``);
-        ``validations`` the validators' results, checked against the category's required
-        validators (``tik_manager5.engine.gates``) and recorded. The post-publish hooks
+        ``validations`` the validators' results, checked against the validators this
+        publish must show (:meth:`required_validations`) and recorded. The post-publish hooks
         that will run are pinned in the workflow provenance (``post_hooks``, TM5-170)."""
         workflow = self._pin_post_hooks(workflow, ticket.work_version_id)
         record = self.publishing.commit_publish(
@@ -1614,7 +1615,7 @@ class Engine:
             workflow=workflow,
             submission=submission,
             validations=validations,
-            required=self._required(validations, ticket.work_version_id),
+            **self._required(validations, ticket.work_version_id),
             thumbnail=thumbnail,
         )
         self._after_publish(record)
@@ -1646,7 +1647,7 @@ class Engine:
             workflow=workflow,
             submission=submission,
             validations=validations,
-            required=self._required(validations, work_version_id),
+            **self._required(validations, work_version_id),
             thumbnail=thumbnail,
         )
         self._after_publish(record)
@@ -1675,14 +1676,54 @@ class Engine:
         (never reserved; the number is claimed when the publish writes files)."""
         return self.publishing.expected_number(work_version_id)
 
-    def _required(self, validations, work_version_id: str) -> list[str]:
+    def _required(self, validations, work_version_id: str) -> dict[str, Any]:
         # A publish that ran no validation (a file published from the hub, the CLI, an
-        # ingest) is not held to the category's validators; one that did must show them.
-        return [] if validations is None else self.required_validations(work_version_id)
+        # ingest) is not held to the required validators; one that did must show them.
+        if validations is None:
+            return {}
+        names, source = self.required_of(self._category_id_of(work_version_id))
+        return {"required": names, "required_source": source}
+
+    def _category_id_of(self, work_version_id: str) -> str:
+        work_version = self.ctx.get(work_version_id, "work_version")
+        return self.ctx.get(work_version.parent_id or "", "work").parent_id or ""
 
     def required_validations(self, work_version_id: str) -> list[str]:
-        """The validators a publish of this work version must show results for."""
-        return list(self.category_definition(work_version_id).get("validations") or [])
+        """The validators a publish of this work version must show results for: the
+        validator steps of the workflow file its category's publishes run, else the
+        category's ``validations``. A workflow named for one run changes nothing here."""
+        return self.required_of(self._category_id_of(work_version_id))[0]
+
+    def required_source(self, work_version_id: str) -> str:
+        """What asks for :meth:`required_validations`: ``"publish workflow"`` or
+        ``"category"``."""
+        return self.required_of(self._category_id_of(work_version_id))[1]
+
+    def required_of(self, category_id: str) -> tuple[list[str], str]:
+        """``(required validators, what asks for them)`` for a category's publishes. A
+        step that does not say it is a validator (no ``kind``) is not required."""
+        workflow = self.publish_workflow_of(category_id)
+        if workflow is None:
+            definition = self.category_definition_of(category_id)
+            return list(definition.get("validations") or []), "category"
+        names = dict.fromkeys(s.plugin for s in workflow.steps if s.kind == "validator")
+        return list(names), "publish workflow"
+
+    def publish_workflow_of(self, category_id: str) -> Any | None:
+        """The workflow file the ``publish_workflow`` metadata selects for a category
+        (``tik_manager5.workflows.Workflow``). None when it selects none, or one that is
+        missing or cannot be used, or when the metadata cannot be read (the DCC bridge
+        publishes with the category then)."""
+        from tik_manager5.workflows import library_for
+
+        try:
+            metadata = self.metadata(category_id).values
+            library = library_for(self)
+            selection = library.select(metadata, self.index.label(category_id))
+            return None if selection.builtin else library.load(selection.name)
+        except Exception as exc:  # noqa: BLE001 - the category's list still holds the gate
+            _log.warning("the category's validations are required instead: %s", exc)
+            return None
 
     def _after_publish(self, record: Record) -> None:
         self.publish_messages = []

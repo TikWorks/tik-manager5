@@ -22,6 +22,7 @@ from tik_manager5.inbox import (
     submit,
     validate,
 )
+from tik_manager5.workflows import Step, Workflow, library_for
 
 
 @pytest.fixture
@@ -230,3 +231,17 @@ def test_a_selected_workflow_that_is_missing_fails_validation(studio, made, plug
     _sub, report = validate(studio.engine, sub.id, plugin_dirs=[plugin_dir], entry_points=False)
     assert not report.ok and any("does not exist" in p for p in report.problems)
     json.dumps(report.to_dict())
+
+
+def test_a_step_the_studio_cannot_run_keeps_it_quarantined(studio, made, plugin_dir):
+    """Its plugin is not installed here: the run leaves the step out, the inbox does not."""
+    steps = (Step("cache", "cache", "extractor"), Step("ghost", "not_installed", "validator"))
+    library_for(studio.engine).write(Workflow("anim", steps))
+    studio.engine.set_metadata(studio.project.id, "publish_workflow", "anim")
+    sub = _submit(studio, made)
+    sub, report = validate(studio.engine, sub.id, plugin_dirs=[plugin_dir], entry_points=False)
+    assert {s["step"]: s["state"] for s in report.steps} == {"cache": "ok", "ghost": "unavailable"}
+    assert not report.ok and sub.state == "quarantined"
+    assert any(p.startswith("ghost (not_installed): ") for p in report.problems)
+    with pytest.raises(SubmissionError, match="validate it before"):
+        accept(studio.engine, sub.id)

@@ -25,7 +25,7 @@ from typing import Any
 
 from tik_manager5.commands._common import CommandError, add_project_arguments, metadata_root
 from tik_manager5.core.errors import TikError
-from tik_manager5.core.metadata import parse_text
+from tik_manager5.core.metadata import METADATA_KINDS, parse_text
 from tik_manager5.plugins import PluginRegistry
 from tik_manager5.workflows import (
     DEFAULT_NAME,
@@ -380,10 +380,13 @@ def run_run(args: argparse.Namespace) -> int:
         print(f"{workflow.name} v{workflow.version} for {args.dcc} (dry run; nothing runs)")
         for number, p in enumerate(plan, 1):
             after = ", ".join(p.after) or "-"
-            line = f"  {number}. {p.step}: {p.kind} {p.plugin} {p.version} (after {after})"
+            what = " ".join(part for part in (p.kind, p.plugin, p.version) if part)
+            line = f"  {number}. {p.step}: {what} (after {after})"
             if p.condition:
                 line += f" when {p.condition}"
-            if not p.will_run:
+            if p.left_out:
+                line += f": {p.reason}"
+            elif not p.will_run:
                 line += f": skipped, {p.reason}"
             print(line)
         return 0
@@ -393,7 +396,7 @@ def run_run(args: argparse.Namespace) -> int:
     print(f"{workflow.name} v{workflow.version} for {args.dcc} into {args.output}")
     for r in result.steps:
         cached = " (reused)" if r.cached else ""
-        message = f": {r.message}" if r.message else ""
+        message = f": {r.reason}" if r.reason else ""
         print(f"  {r.step}: {r.state}{cached}{message}")
     for warning in result.warnings:
         print(f"  warning: {warning}")
@@ -419,25 +422,17 @@ def _record(engine, project, path: str):
 
 
 def run_select(args: argparse.Namespace) -> int:
+    from tik_manager5.workflows.selection import select_workflow
+
     library = _library(args)
     if args.name != DEFAULT_NAME and not library.exists(args.name):
         raise CommandError(f"no workflow {args.name!r} in {library.directory}")
     engine, project = _open_engine(args)
     record = _record(engine, project, args.path)
-    if record.kind not in ("project", "subproject", "task"):
+    if record.kind not in METADATA_KINDS:
         raise CommandError("select on the project, a subproject or a task; use --category")
-    value: Any = args.name
-    if args.category:
-        # Start from the record's own value, or else the one it inherits: the key resolves
-        # nearest-wins as a whole, so the other categories must keep what they had.
-        item = engine.metadata(record.id).item(WORKFLOW_KEY)
-        base = item.value if item is not None else None
-        if isinstance(base, str):
-            base = {"*": base} if base else {}
-        value = dict(base) if isinstance(base, dict) else {}
-        value[args.category] = args.name
     try:
-        engine.set_metadata(record.id, WORKFLOW_KEY, value)
+        select_workflow(engine, record.id, args.name, (args.category,) if args.category else ())
     except (TikError, ValueError) as exc:
         raise CommandError(str(exc)) from None
     where = f"{record.kind} {engine.label(record.id)!r}"

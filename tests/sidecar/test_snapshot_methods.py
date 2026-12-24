@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from tik_manager5.sidecar.api import Dispatcher
+from tik_manager5.workflows import Condition, Step, Workflow, WorkflowLibrary
 
 SIZE_CHECK = '''
 from pathlib import Path
@@ -136,6 +137,67 @@ def test_direct_publish_of_a_file(checked, tmp_path):
     )
     assert made["publish_version"]["body"]["work_version_id"] == made["work_version"]["id"]
     assert Path(made["work_version"]["body"]["scene_path"]).suffix == ".pdf"
+
+
+def _direct(checked, delivery):
+    return {
+        "handle": checked["handle"],
+        "category_id": checked["category"]["id"],
+        "name": "plate",
+        "file_path": str(delivery),
+        "notes": "Plate v1",
+    }
+
+
+@pytest.fixture
+def workflow_checked(checked, tmp_path):
+    """The category's selected workflow file asks for other checks than its lists."""
+    package_check = SIZE_CHECK.replace("SizeCheck", "PackCheck").replace("size_check", "pack_check")
+    package_check = package_check.replace('dcc = "*"', 'dcc = "*"\n    target = "package"')
+    (tmp_path / ".tik" / "plugins" / "pack_check.py").write_text(package_check)
+    cache_check = SIZE_CHECK.replace("SizeCheck", "CacheCheck").replace("size_check", "cache_check")
+    (tmp_path / ".tik" / "plugins" / "cache_check.py").write_text(cache_check)
+    never = Condition("metadata", "no_such_key", "equals", "x")
+    WorkflowLibrary.for_metadata_root(tmp_path / ".tik").write(
+        Workflow(
+            name="plates",
+            dcc="maya",
+            steps=(
+                Step("scene", "source", kind="extractor"),
+                Step("maya_only", "ngons", kind="validator"),
+                Step("size_off", "size_check", kind="validator", when=never),
+                Step("size", "size_check", kind="validator"),
+                Step("pack", "pack_check", kind="validator", after=("scene",)),
+                Step("cache", "cache_check", kind="validator", requires=("alembic",)),
+            ),
+        )
+    )
+    checked["call"](
+        "metadata.set",
+        record_id=checked["category"]["parent_id"],
+        key="publish_workflow",
+        value="plates",
+    )
+    return checked
+
+
+def test_a_direct_publish_runs_the_selected_workflows_checks(workflow_checked, delivery):
+    params = _direct(workflow_checked, delivery)
+    del params["handle"]
+    made = workflow_checked["call"]("works.direct_publish", **params)
+    recorded = made["publish_version"]["body"]["validations"]
+    assert [(v["plugin"], v["state"]) for v in recorded] == [
+        ("ngons", "unavailable"),
+        ("size_check", "ok"),
+        ("pack_check", "skipped"),
+        ("cache_check", "skipped"),
+    ]
+
+
+def test_a_failed_check_of_the_workflow_stops_a_direct_publish(workflow_checked, delivery, rpc):
+    (delivery / "plate.1002.exr").write_bytes(b"")
+    error = _error(rpc, "works.direct_publish", _direct(workflow_checked, delivery))
+    assert "Empty files: plate.1002.exr" in error["message"]
 
 
 GATE = """

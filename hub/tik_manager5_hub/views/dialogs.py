@@ -454,8 +454,10 @@ def confirm(
     cancel: str = "Cancel",
     danger: bool = False,
     apply: Callable[[FormDialog], Any] | None = None,
+    background=None,
 ) -> bool:
-    """Ask a yes/no question; with ``apply`` the action runs inside the dialog."""
+    """Ask a yes/no question; with ``apply`` the action runs inside the dialog, and with a
+    ``background`` too off the UI thread (``FormDialog.background``)."""
     dialog = FormDialog(parent, title, question, action=action, danger=danger)
     dialog.cancel_button.setText(cancel)
     if detail:
@@ -467,4 +469,5 @@ def confirm(
         lay.addWidget(text)
         dialog.add_widget(card)
     dialog.apply = apply
+    dialog.background = background
     return dialog.exec() == QDialog.DialogCode.Accepted

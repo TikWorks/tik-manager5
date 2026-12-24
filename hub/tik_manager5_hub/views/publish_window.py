@@ -9,6 +9,11 @@ values for this publish, writes the notes and publishes. The publish runs as a j
 DCC (``dcc.publish_start``) and the rows follow it live (``dcc.publish_progress``); a
 failure stays in its row with its message and detail, never in a popup.
 
+A workflow file (an advanced publish, decision 0019) may run one plugin in several steps,
+so a row stands for a step: ``checks``, ``reasons`` and the extracts' choices are kept by
+the step's id where the plan gives one, else by the plugin's name, and go back to the DCC
+that way.
+
 Better than TM4: a check's result is tied to the saved scene it ran on, so a result from
 before a save shows as stale; an ignore needs a reason, and every result is recorded on
 the publish version.
@@ -21,10 +26,12 @@ choice: the statuses the studio lets artists set, the link's default first selec
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -44,6 +51,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from tik_manager5_hub import theme
 from tik_manager5_hub.api import HubApi, HubError
 from tik_manager5_hub.theme import set_role
 from tik_manager5_hub.views.category_publish import _SettingsForm
@@ -80,6 +88,30 @@ def _unsaved_text(plan: dict[str, Any]) -> str:
     )
 
 
+def _state_text(state: str, message: str) -> str:
+    """An extract's state with why, in one cell. A message may start with the state itself
+    (``Skipped: USD did not run.``): it is said once."""
+    text = STATES.get(state, (state, ""))[0]
+    if not message or message.startswith(f"{text}: "):
+        return message or text
+    return f"{text}: {message}"
+
+
+def _key(entry: dict[str, Any]) -> str:
+    """What a check or an extract of the plan goes by: its step, else its plugin."""
+    return str(entry.get("step") or entry["plugin"])
+
+
+def _names(entries: list[dict[str, Any]]) -> dict[str, str]:
+    """The name to show for each check or extract, by its key: its label, with the step's
+    id when several steps of its plugin share the label."""
+    shared = Counter((entry["plugin"], entry["label"]) for entry in entries)
+    return {
+        _key(e): f"{e['label']} ({_key(e)})" if shared[e["plugin"], e["label"]] > 1 else e["label"]
+        for e in entries
+    }
+
+
 class PublishWindow(QDialog):
     """``api`` is attached to the DCC's sidecar; ``background`` runs the calls. On success
     ``result`` holds the publish's DccResult and the dialog is accepted."""
@@ -92,6 +124,7 @@ class PublishWindow(QDialog):
         self.background = background
         self.plan: dict[str, Any] = {}
         self.checks: dict[str, dict[str, Any]] = {}
+        self.check_names: dict[str, str] = {}
         self.reasons: dict[str, str] = {}
         self.scene_hash: str | None = None
         self.result: dict[str, Any] | None = None
@@ -104,6 +137,9 @@ class PublishWindow(QDialog):
         #: The work's open review notes to tick (TM5-200); None when it has none.
         self.open_notes: OpenNotes | None = None
         self._extract_values: dict[str, dict] = {}
+        #: The extracts the artist switched off, by key. Kept while a plan skips one by its
+        #: condition, whose box is then off without the artist.
+        self._off: set[str] = set()
         self._shown_extract: str | None = None
 
         outer = QVBoxLayout(self)
@@ -286,25 +322,28 @@ class PublishWindow(QDialog):
         if folder:
             sub += "\n" + folder
         self.subheader.setText(sub)
-        self.checks = {c["plugin"]: dict(c) for c in plan.get("validations") or []}
+        validations = plan.get("validations") or []
+        self.checks = {_key(c): dict(c) for c in validations}
+        self.check_names = _names(validations)
+        for key, check in self.checks.items():
+            if check["state"] == "skipped":  # its condition does not hold: nothing to ignore
+                self.reasons.pop(key, None)
         self._fill_checks()
         self._fill_trackers(plan.get("trackers") or [])
         # Read again after a failed publish: the extracts turned off and the values set for
         # this publish stay, as the notes, the reasons and the tracker choice do.
         self._keep_extract_values()
-        unchecked = {
-            self.extracts.item(row, 1).data(Qt.ItemDataRole.UserRole)
-            for row in range(self.extracts.rowCount())
-            if not self.extracts.cellWidget(row, 0).findChild(QCheckBox).isChecked()
-        }
         kept = self._extract_values
         self._shown_extract = None  # clearing the rows must not save the form again
         self.extracts.setRowCount(0)
         extracts = plan.get("extracts") or []
-        planned = {e["plugin"] for e in extracts}
+        planned = {_key(e) for e in extracts}
+        names = _names(extracts)
         self._extract_values = {k: v for k, v in kept.items() if k in planned}
+        self._off &= planned
         for extract in extracts:
-            self._add_extract(extract, checked=extract["plugin"] not in unchecked)
+            key = _key(extract)
+            self._add_extract(dict(extract, label=names[key]), checked=key not in self._off)
         if self.extracts.rowCount():
             self.extracts.selectRow(0)
         self._update_buttons()
@@ -352,9 +391,10 @@ class PublishWindow(QDialog):
                         check["state"] = "stale"
             self.scene_hash = result["scene_hash"]
         for check in result.get("checks") or []:
-            self.checks[check["plugin"]] = dict(self.checks.get(check["plugin"], {}), **check)
+            key = _key(check)
+            self.checks[key] = dict(self.checks.get(key, {}), **check)
             if check["state"] != "failed":
-                self.reasons.pop(check["plugin"], None)
+                self.reasons.pop(key, None)
         self._fill_checks()
         self.status.setText(result.get("message") or "")
         self._update_buttons()
@@ -394,9 +434,8 @@ class PublishWindow(QDialog):
         return text.strip() if ok else ""
 
     def set_ignored(self, plugin: str, on: bool) -> None:
-        check = self.checks[plugin]
         if on:
-            reason = self.ask_reason(check["label"])
+            reason = self.ask_reason(self._check_name(plugin))
             if not reason:
                 self._fill_checks()  # no reason: the box goes back off
                 return
@@ -411,23 +450,19 @@ class PublishWindow(QDialog):
     def blocking(self) -> list[str]:
         """The checks that stop the publish: failed and not ignored."""
         return [
-            c["label"]
+            self._check_name(n)
             for n, c in self.checks.items()
             if c["state"] == "failed" and n not in self.reasons
         ]
 
     def options(self) -> dict[str, Any]:
         self._keep_extract_values()
-        skip = []
-        for row in range(self.extracts.rowCount()):
-            box = self.extracts.cellWidget(row, 0).findChild(QCheckBox)
-            if not box.isChecked():
-                skip.append(self.extracts.item(row, 1).data(Qt.ItemDataRole.UserRole))
-        settings = {k: v for k, v in self._extract_values.items() if v}
+        skipped = self._skipped_extracts()
+        settings = {k: v for k, v in self._extract_values.items() if v and k not in skipped}
         out = {
             "notes": self.notes.toPlainText().strip(),
             "ignore": dict(self.reasons),
-            "skip": skip,
+            "skip": self._switched_off(),
             "settings": settings,
         }
         if self.tracker_rows:
@@ -483,11 +518,8 @@ class PublishWindow(QDialog):
                 f"{', '.join(blocking)} failed. Fix it, or ignore it with a reason, to publish."
             )
             return
-        planned = {
-            self.extracts.item(row, 1).data(Qt.ItemDataRole.UserRole)
-            for row in range(self.extracts.rowCount())
-        }
-        refused = self.form.problems(planned - set(options["skip"]))
+        planned = {_key(extract) for extract in self._planned_extracts()}
+        refused = self.form.problems(planned - set(options["skip"]) - self._skipped_extracts())
         if refused:
             self.form.show_problems()
             self.show_problem(" ".join(refused))
@@ -527,8 +559,10 @@ class PublishWindow(QDialog):
         the checks table is left for the caller to redraw once."""
         name, state = event.get("plugin", ""), event.get("state", "")
         changed = False
-        if event.get("kind") == "validator" and name in self.checks:
-            check = self.checks[name]
+        checks = {key: check.get("plugin") for key, check in self.checks.items()}
+        key = self._event_key(event, checks) if event.get("kind") == "validator" else None
+        if key is not None:
+            check = self.checks[key]
             check["state"] = "ignored" if event.get("ignored") else state
             if "message" in event:
                 check["message"] = event["message"]
@@ -537,16 +571,36 @@ class PublishWindow(QDialog):
             if refresh:
                 self._fill_checks()
         elif event.get("kind") == "extractor":
-            row = self._extract_row(name)
-            if row >= 0:
-                text = STATES.get(state, (state, ""))[0]
-                if event.get("message") and state not in ("ok", "running"):
-                    text += f": {event['message']}"
-                item = QTableWidgetItem(text)
-                item.setToolTip(event.get("detail") or event.get("message") or "")
+            items = [self.extracts.item(row, 1) for row in range(self.extracts.rowCount())]
+            extracts = {
+                item.data(Qt.ItemDataRole.UserRole): item.data(Qt.ItemDataRole.UserRole + 1)
+                for item in items
+            }
+            key = self._event_key(event, {k: e["plugin"] for k, e in extracts.items()})
+            if key is not None:
+                row = self._extract_row(key)
+                message = event.get("message") or ""
+                item = QTableWidgetItem(
+                    _state_text(state, "" if state in ("ok", "running") else message)
+                )
+                item.setToolTip(event.get("detail") or message)
+                if state == "skipped":
+                    item.setForeground(QColor(theme.current()["muted"]))
                 self.extracts.setItem(row, 2, item)
         self.status.setText(f"{name}: {STATES.get(state, (state, ''))[0]}")
         return changed
+
+    @staticmethod
+    def _event_key(event: dict[str, Any], plugins: dict[str, str]) -> str | None:
+        """Which of the rows ``{key: plugin}`` a step's event is about: the step's own, else
+        the plugin's (a category's checks are named by plugin)."""
+        for key in (event.get("step"), event.get("plugin")):
+            if key in plugins and plugins[key] == event.get("plugin"):
+                return key
+        return None
+
+    def _check_name(self, key: str) -> str:
+        return self.check_names.get(key) or self.checks[key]["label"]
 
     def _finished(self, result: dict[str, Any]) -> None:
         self.result = result
@@ -566,7 +620,7 @@ class PublishWindow(QDialog):
         for name, check in self.checks.items():
             row = self.table.rowCount()
             self.table.insertRow(row)
-            label = QTableWidgetItem(check["label"])
+            label = QTableWidgetItem(self._check_name(name))
             label.setData(Qt.ItemDataRole.UserRole, name)
             label.setToolTip(check.get("description") or check["label"])
             self.table.setItem(row, 0, label)
@@ -580,7 +634,10 @@ class PublishWindow(QDialog):
             message = check.get("message") or ""
             if name in self.reasons:
                 message += f"  (ignored: {self.reasons[name]})"
-            self.table.setItem(row, 2, QTableWidgetItem(message))
+            found = QTableWidgetItem(message)
+            if state == "skipped":
+                found.setForeground(QColor(theme.current()["muted"]))
+            self.table.setItem(row, 2, found)
             actions = QWidget()
             layout = QHBoxLayout(actions)
             layout.setContentsMargins(2, 0, 2, 0)
@@ -647,27 +704,65 @@ class PublishWindow(QDialog):
     def _add_extract(self, extract: dict[str, Any], checked: bool = True) -> None:
         row = self.extracts.rowCount()
         self.extracts.insertRow(row)
+        key = _key(extract)
+        optional = bool(extract.get("optional"))
+        skipped = extract.get("state") == "skipped"  # its condition does not hold
+        message = extract.get("message") or ""
         box = QCheckBox(extract["label"])
-        box.setChecked(checked or not extract.get("optional"))  # a required one is always on
-        box.setEnabled(bool(extract.get("optional")))
-        box.setToolTip(
-            (extract.get("description") or "")
-            + ("" if extract.get("optional") else "\nEvery publish of this category writes it.")
-        )
+        box.setChecked(not skipped and (checked or not optional))  # a required one is always on
+        box.setEnabled(optional and not skipped)
+        box.toggled.connect(lambda on: self._set_switched_off(key, not on))
+        note = "" if optional else "\nEvery publish of this category writes it."
+        if skipped:
+            note = f"\n{message}"
+        box.setToolTip((extract.get("description") or "") + note)
         holder = QWidget()
         hl = QHBoxLayout(holder)
         hl.setContentsMargins(6, 0, 6, 0)
         hl.addWidget(box)
         self.extracts.setCellWidget(row, 0, holder)
         writes = QTableWidgetItem(", ".join(extract.get("outputs") or []) or "-")
-        writes.setData(Qt.ItemDataRole.UserRole, extract["plugin"])
+        writes.setData(Qt.ItemDataRole.UserRole, key)
         writes.setData(Qt.ItemDataRole.UserRole + 1, extract)
         self.extracts.setItem(row, 1, writes)
-        self.extracts.setItem(row, 2, QTableWidgetItem(STATES["idle"][0]))
+        state = QTableWidgetItem(_state_text("skipped", message) if skipped else STATES["idle"][0])
+        if skipped:
+            state.setToolTip(message)
+            state.setForeground(QColor(theme.current()["muted"]))
+        self.extracts.setItem(row, 2, state)
 
-    def _extract_row(self, plugin: str) -> int:
+    def _planned_extracts(self) -> list[dict[str, Any]]:
+        """The rows' extracts, as the plan gave them."""
+        return [
+            self.extracts.item(row, 1).data(Qt.ItemDataRole.UserRole + 1)
+            for row in range(self.extracts.rowCount())
+        ]
+
+    def _skipped_extracts(self) -> set[str]:
+        """The extracts whose condition does not hold: the publish skips them by itself."""
+        return {_key(e) for e in self._planned_extracts() if e.get("state") == "skipped"}
+
+    def _set_switched_off(self, key: str, off: bool) -> None:
+        """The artist's click on an extract's box."""
+        if off:
+            self._off.add(key)
+        else:
+            self._off.discard(key)
+
+    def _switched_off(self) -> list[str]:
+        """The extracts to leave out of this publish because the artist switched them off, by
+        their key. One its condition skips is not among them."""
+        skipped = self._skipped_extracts()
+        return [
+            key
+            for row, key in enumerate(map(_key, self._planned_extracts()))
+            if key not in skipped
+            and not self.extracts.cellWidget(row, 0).findChild(QCheckBox).isChecked()
+        ]
+
+    def _extract_row(self, key: str) -> int:
         for row in range(self.extracts.rowCount()):
-            if self.extracts.item(row, 1).data(Qt.ItemDataRole.UserRole) == plugin:
+            if self.extracts.item(row, 1).data(Qt.ItemDataRole.UserRole) == key:
                 return row
         return -1
 
@@ -680,12 +775,13 @@ class PublishWindow(QDialog):
         rows = self.extracts.selectionModel().selectedRows()
         if not rows:
             self._shown_extract = None
+            self.form.setEnabled(True)
             self.form.show_plugin(None, "", {})
             return
         extract = self.extracts.item(rows[0].row(), 1).data(Qt.ItemDataRole.UserRole + 1)
-        self._shown_extract = extract["plugin"]
+        self._shown_extract = key = _key(extract)
         plugin = {
-            "name": extract["plugin"],
+            "name": key,  # keeps the form's refused values apart
             "label": extract["label"],
             "settings": extract.get("settings") or {},
         }
@@ -694,8 +790,10 @@ class PublishWindow(QDialog):
         _with_defaults(plugin["settings"], extract.get("values") or {})
         _with_sources(plugin["settings"], extract.get("sources") or {})
         self.form.show_plugin(
-            plugin, self.plan.get("category", ""), self._extract_values.get(extract["plugin"], {})
+            plugin, self.plan.get("category", ""), self._extract_values.get(key, {})
         )
+        # A value could make a condition on it hold, and the row says it is skipped.
+        self.form.setEnabled(extract.get("state") != "skipped")
 
     # -- state -----------------------------------------------------------------------------
 

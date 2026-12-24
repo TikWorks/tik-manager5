@@ -37,6 +37,7 @@ studio_guide/migrating_from_tm4
 :maxdepth: 1
 :caption: When you need more
 
+studio_guide/advanced_publishes
 studio_guide/protecting
 studio_guide/security_model
 studio_guide/relay

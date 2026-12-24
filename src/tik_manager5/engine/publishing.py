@@ -489,6 +489,7 @@ class Publishing:
         submission: Mapping[str, Any] | None = None,
         validations: Iterable[Mapping[str, Any]] | None = None,
         required: Iterable[str] = (),
+        required_source: str = "category",
         thumbnail: str | os.PathLike[str] | None = None,
         snapshot: Mapping[str, Any] | None = None,
     ) -> Record:
@@ -517,13 +518,14 @@ class Publishing:
         ``body.submission`` and the publish version's ``author`` is the seat that made it;
         ``created_by`` stays whoever accepted it.
 
-        ``validations`` are the validators' results and ``required`` the validators the
-        work's category requires; :func:`tik_manager5.engine.gates.check_validations` refuses
+        ``validations`` are the validators' results and ``required`` the validators
+        this publish must show (``required_source`` says whether the category or its
+        publish workflow asks); :func:`tik_manager5.engine.gates.check_validations` refuses
         the commit (``PublishGateError``) before anything is written when they do not
         allow it, and the results are recorded as ``body.validations``.
         """
         self.ctx.authorize(principal, "publish", ticket.publish_id)
-        checked = check_validations(validations, required)
+        checked = check_validations(validations, required, required_source)
         check_notes(self.ctx, notes, "publish")
         publish = self.ctx.get(ticket.publish_id, "publish")
         work_version = self.ctx.get(ticket.work_version_id, "work_version")
@@ -639,6 +641,7 @@ class Publishing:
         submission: Mapping[str, Any] | None = None,
         validations: Iterable[Mapping[str, Any]] | None = None,
         required: Iterable[str] = (),
+        required_source: str = "category",
         thumbnail: str | os.PathLike[str] | None = None,
         snapshot: Mapping[str, Any] | None = None,
     ) -> Record:
@@ -662,6 +665,7 @@ class Publishing:
                 submission=submission,
                 validations=validations,
                 required=required,
+                required_source=required_source,
                 thumbnail=thumbnail,
                 snapshot=snapshot,
             )

@@ -10,7 +10,7 @@ import pytest
 
 from tik_manager5.workflows import Step, Workflow, WorkflowError, loads_workflow, parse_workflow
 from tik_manager5.workflows.bind import check_workflow
-from tik_manager5.workflows.model import Condition, step_id_for
+from tik_manager5.workflows.model import Condition, step_id_for, valid_step_id
 
 PACKAGE = Path(__file__).resolve().parents[2] / "src" / "tik_manager5" / "workflows"
 
@@ -115,6 +115,24 @@ def test_steps_run_after_the_one_before_unless_they_say_otherwise():
     assert [s.id for s in workflow.order()] == ["check", "abc", "thumb", "usd", "final"]
     assert workflow.ancestors()["final"] == {"check", "abc", "usd"}
     assert workflow.ancestors()["thumb"] == frozenset()
+
+
+def test_a_step_named_twice_in_after_is_one_parent():
+    text = (
+        '{"name": "test", "steps": [{"id": "a", "plugin": "a"},'
+        ' {"id": "b", "plugin": "b", "after": ["a", "a"]}]}'
+    )
+    workflow, problems = loads_workflow(text)
+    assert problems == []
+    assert workflow.edges() == {"a": (), "b": ("a",)}
+    assert [s.id for s in workflow.order()] == ["a", "b"]
+    # The file and its hash stay as they were written.
+    assert workflow.to_dict()["steps"][1]["after"] == ["a", "a"]
+    assert workflow.hash != wf(Step("a", "a"), Step("b", "b", after=("a",))).hash
+
+
+def test_a_step_id_is_one_line():
+    assert valid_step_id("usd") and not valid_step_id("usd\n")
 
 
 def test_forward_after_moves_a_step_down_only_as_needed():

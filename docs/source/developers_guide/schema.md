@@ -625,13 +625,14 @@ JSON file each, edited by TDs and kept in git or the sync folder with the projec
 ```
 <metadata root>/workflows/<name>.json          the workflow
 <metadata root>/workflows/<name>.layout.json   optional editor layout, never hashed
+<metadata root>/workflows/_deleted/            workflows deleted in the hub, moved here
 ```
 
 | key | meaning |
 |---|---|
 | `schema_version` | `1` |
 | `name` | equals the file name: lowercase letters, digits, `_`, `-` |
-| `version` | an integer the TD bumps (default 1) |
+| `version` | an integer (default 1): raised by one when the hub saves a change, by the TD in a hand-written file |
 | `label`, `description` | for people |
 | `dcc` | the DCC it is written for, or absent for any |
 | `steps` | the ordered list of steps: `{id, plugin, kind?, after?, when?, requires?, produces?, settings?}` |
@@ -667,8 +668,14 @@ version is written, each `{hook, version, sha256, scope, origin, phase}`; what t
 the publish version's `hooks` annotation.
 
 `state` is what the step did (`ok`, `warning`, `failed` but ignored by the artist, `skipped`
-by its condition); `cached` marks a step reused from an earlier, failed attempt (its inputs
-hash matched). Publish versions made before workflows, or without the plugin runner, have no
+by its condition, by the artist's switch, because a step before it did not run or by the
+extract itself while it ran, `unavailable` when its plugin is not loaded in the running DCC;
+decision 0019). A `skipped` or `unavailable` step says why in `message`:
+`Skipped: metadata stage is "blocking".`, `Switched off for this publish.`,
+`Not available in maya.`, or the plugin's own words when the extract skipped itself. The text
+is for people: do not parse it, read `state`. Publish versions made before this have no
+`message`. `cached` marks a step reused from an earlier, failed attempt (its inputs hash
+matched). Publish versions made before workflows, or without the plugin runner, have no
 `workflow` key.
 
 Run directories (what each step did, for resuming) are per machine and outside the project

@@ -3,14 +3,15 @@
 Binding answers, before anything runs: is every plugin installed for this DCC,
 is its kind clear, and does every step get the element roles it requires from a
 step that runs before it? :func:`check_workflow` collects every problem;
-:func:`bind_workflow` raises :class:`WorkflowError` when one is an error.
+:func:`bind_workflow` raises :class:`WorkflowError` when one is an error. A step
+whose plugin this DCC does not have is a warning: it is left out (:class:`LeftOut`).
 
 Python 3.9 syntax: the DCC bridge imports this package.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -30,13 +31,17 @@ from tik_manager5.workflows.model import (
 __all__ = [
     "BoundStep",
     "BoundWorkflow",
+    "LeftOut",
     "default_workflow",
     "category_workflow",
     "CATEGORY_WORKFLOW",
     "check_workflow",
     "bind_workflow",
     "plugin_produces",
+    "runs_in_every_publish",
+    "hook_stage",
     "with_hooks",
+    "with_scene_fallback",
     "registry_kind",
 ]
 
@@ -49,6 +54,27 @@ def registry_kind(step_kind: str) -> str:
 def step_kind(plugin_kind: str) -> str:
     """The step kind a plugin kind runs as: a hook is an ``action`` step."""
     return "action" if plugin_kind == "hook" else plugin_kind
+
+
+def _plugin_target(info: PluginInfo) -> str:
+    """``scene`` or ``package`` for a validator plugin, ``""`` for any other."""
+    if info.kind != "validator":
+        return ""
+    return str(getattr(info.plugin, "target", "scene") or "scene")
+
+
+def _plugin_identity(step: Step, info: PluginInfo) -> dict[str, Any]:
+    return {
+        "id": step.id,
+        "kind": step_kind(info.kind),
+        "plugin": info.name,
+        "dcc": info.dcc,
+        "version": info.version,
+        "api_version": info.api_version,
+        "sha256": info.sha256,
+        "origin": info.origin,
+        "source": info.source,
+    }
 
 
 @dataclass(frozen=True)
@@ -72,9 +98,7 @@ class BoundStep:
     @property
     def target(self) -> str:
         """``scene`` or ``package`` for a validator, ``""`` for an extractor."""
-        if self.info.kind != "validator":
-            return ""
-        return str(getattr(self.info.plugin, "target", "scene") or "scene")
+        return _plugin_target(self.info)
 
     @property
     def reads_scene(self) -> bool:
@@ -88,28 +112,53 @@ class BoundStep:
 
     def identity(self) -> dict[str, Any]:
         """What pins this step's plugin: enough to tell later exactly which code ran."""
-        return {
-            "id": self.step.id,
-            "kind": self.kind,
-            "plugin": self.info.name,
-            "dcc": self.info.dcc,
-            "version": self.info.version,
-            "api_version": self.info.api_version,
-            "sha256": self.info.sha256,
-            "origin": self.info.origin,
-            "source": self.info.source,
-        }
+        return _plugin_identity(self.step, self.info)
+
+
+@dataclass(frozen=True)
+class LeftOut:
+    """A step that does not run in this publish. ``reason`` is ``"unavailable"`` (this DCC
+    does not have its plugin) or ``"off"`` (switched off for this publish). ``info`` is None
+    when the plugin is not loaded; ``produces`` is None when what the step would have
+    written is not known."""
+
+    step: Step
+    reason: str
+    info: PluginInfo | None
+    produces: tuple[str, ...] | None
+
+    @property
+    def id(self) -> str:
+        return self.step.id
+
+    @property
+    def kind(self) -> str:
+        """As :attr:`BoundStep.kind`; ``""`` when neither the plugin nor the step says."""
+        return step_kind(self.info.kind) if self.info is not None else self.step.kind
+
+    @property
+    def target(self) -> str:
+        """As :attr:`BoundStep.target`; ``""`` when the plugin is not loaded."""
+        return _plugin_target(self.info) if self.info is not None else ""
+
+    def identity(self) -> dict[str, Any]:
+        """As :meth:`BoundStep.identity`, as far as it is known."""
+        if self.info is not None:
+            return _plugin_identity(self.step, self.info)
+        return {"id": self.step.id, "kind": self.kind, "plugin": self.step.plugin}
 
 
 @dataclass(frozen=True)
 class BoundWorkflow:
-    """A workflow whose every step has a plugin, in run order, ready to run."""
+    """A workflow ready to run: ``steps`` have a plugin and run, in run order; ``left_out``
+    are the others, in the same order. ``ancestors`` covers both."""
 
     workflow: Workflow
     dcc: str
     steps: tuple[BoundStep, ...]
     ancestors: Mapping[str, frozenset[str]]
     warnings: tuple[Problem, ...] = ()
+    left_out: tuple[LeftOut, ...] = ()
 
     def step(self, step_id: str) -> BoundStep:
         for s in self.steps:
@@ -178,7 +227,8 @@ def default_workflow(registry: PluginRegistry, dcc: str | None) -> Workflow:
 #: The name of a workflow built from a category's definition.
 CATEGORY_WORKFLOW = "category"
 
-#: Extractors a category's publish falls back to when none it lists runs in this DCC.
+#: Extractors a publish falls back to when no extract of its category or workflow file runs
+#: in this DCC.
 SCENE_EXTRACTORS = ("source", "scene")
 
 
@@ -283,7 +333,10 @@ def _resolve(
     what = {"action": "hook"}.get(step.kind, step.kind) or "validator or extractor"
     where = f" for {dcc}" if dcc else ""
     return None, Problem(
-        "unknown_plugin", f"no {what} named {step.plugin!r} is installed{where}", step.id
+        "unknown_plugin",
+        f"no {what} named {step.plugin!r} is installed{where}",
+        step.id,
+        "warning",
     )
 
 
@@ -331,16 +384,23 @@ def check_workflow(
 
 
 def bind_workflow(workflow: Workflow, registry: PluginRegistry, dcc: str | None) -> BoundWorkflow:
-    """The workflow with a plugin per step, in run order. Raises :class:`WorkflowError`
+    """The workflow with a plugin per step, in run order. A step switched off, or whose
+    plugin this DCC does not have, goes in ``left_out``. Raises :class:`WorkflowError`
     listing every error when it would not run."""
     problems = check_workflow(workflow, registry, dcc)
     if any(p.is_error for p in problems):
         raise WorkflowError(f"workflow {workflow.name!r} cannot run", problems)
     run_dcc = dcc or (workflow.dcc if workflow.dcc not in ("", "*") else None)
     bound = []
+    left_out = []
     for step in workflow.order():
         info, _problem = _resolve(step, registry, run_dcc)
-        assert info is not None
+        if step.off or info is None:
+            produces = step.produces
+            if produces is None and info is not None:
+                produces = plugin_produces(info)
+            left_out.append(LeftOut(step, "off" if step.off else "unavailable", info, produces))
+            continue
         needed = tuple(getattr(info.plugin, "requires", ()) or ())
         bound.append(
             BoundStep(
@@ -356,7 +416,98 @@ def bind_workflow(workflow: Workflow, registry: PluginRegistry, dcc: str | None)
         steps=tuple(bound),
         ancestors=workflow.ancestors(),
         warnings=tuple(p for p in problems if not p.is_error),
+        left_out=tuple(left_out),
     )
+
+
+def with_scene_fallback(
+    workflow: Workflow, registry: PluginRegistry, dcc: str | None
+) -> tuple[Workflow, list[str]]:
+    """``workflow`` with a step that publishes the scene (``source``, else ``scene``) when
+    it is a workflow file and no extract step of it runs in this DCC, as a category's
+    publish does (:func:`category_workflow`). Unchanged when no scene extractor is loaded.
+
+    When none of the extracts it lists is loaded, the step waits for what those extracts
+    waited for, and the steps right after one of them wait for it too, so a package
+    validator sees the scene file. A step that the scene step itself waits for (one between
+    two of the extracts, say) stays as it is: it cannot wait for it as well.
+
+    When it lists no extract, every loaded package validator waits for the scene step, which
+    waits for the end of every branch, leaving out the package validators and what runs
+    after one.
+
+    Returns the workflow and what was added, for the artist's details.
+    """
+    if workflow.builtin:
+        return workflow, []
+    extracts = [s for s in workflow.steps if _is_extractor(s, registry, dcc)]
+    if any(_has_extractor(registry, s.plugin, dcc) for s in extracts):
+        return workflow, []
+    scene = next((n for n in SCENE_EXTRACTORS if _has_extractor(registry, n, dcc)), None)
+    if scene is None:
+        return workflow, []
+    edges = workflow.edges()
+    if extracts:
+        missing = {s.id for s in extracts}
+        after = [parent for s in extracts for parent in edges[s.id]]
+        followers = {s.id for s in workflow.steps if missing.intersection(edges[s.id])} - missing
+        note = (
+            f"None of this workflow's extracts is available in {dcc}: the scene file is published."
+        )
+    else:
+        followers = {s.id for s in workflow.steps if _checks_package(s, registry, dcc)}
+        ancestors = workflow.ancestors()
+        others = [
+            s.id
+            for s in workflow.steps
+            if s.id not in followers and not followers.intersection(ancestors[s.id])
+        ]
+        followed = {parent for i in others for parent in edges[i]}
+        after = [i for i in others if i not in followed]
+        note = "This workflow lists no extract: the scene file is published."
+    step = Step(
+        id=step_id_for(scene, [s.id for s in workflow.steps]),
+        plugin=scene,
+        kind="extractor",
+        after=tuple(dict.fromkeys(after)),
+    )
+    followers -= _upstream(edges, after)
+    steps = [
+        replace(s, after=(*edges[s.id], step.id)) if s.id in followers else s
+        for s in workflow.steps
+    ]
+    return replace(workflow, steps=(*steps, step)), [note]
+
+
+def _upstream(edges: Mapping[str, tuple[str, ...]], step_ids: Iterable[str]) -> set[str]:
+    """``step_ids`` and every step they run after, directly or through others."""
+    found: set[str] = set()
+    pending = list(step_ids)
+    while pending:
+        step_id = pending.pop()
+        if step_id not in found:
+            found.add(step_id)
+            pending.extend(edges.get(step_id, ()))
+    return found
+
+
+def _checks_package(step: Step, registry: PluginRegistry, dcc: str | None) -> bool:
+    """Whether ``step`` runs a package validator that is loaded for this DCC."""
+    info, _problem = _resolve(step, registry, dcc)
+    return info is not None and _plugin_target(info) == "package"
+
+
+def runs_in_every_publish(info: PluginInfo) -> bool:
+    """Whether :func:`with_hooks` adds this hook plugin to a workflow that does not list it:
+    it hears publishes and has a ``pre``."""
+    plugin = info.plugin
+    return plugin.subscribes("publish_version", "publish") and plugin.pre is not Hook.pre
+
+
+def hook_stage(info: PluginInfo) -> str:
+    """Where :func:`with_hooks` puts a hook plugin: ``before_extract`` or ``after_extract``."""
+    stage = getattr(info.plugin, "stage", "before_extract")
+    return "after_extract" if stage == "after_extract" else "before_extract"
 
 
 def with_hooks(
@@ -374,10 +525,7 @@ def with_hooks(
     listed = {s.plugin for s in workflow.steps if registry_kind(s.kind) in ("", "hook")}
     missing = []
     for info in registry.plugins("hook", dcc):
-        plugin = info.plugin
-        if info.name in listed or not plugin.subscribes("publish_version", "publish"):
-            continue
-        if plugin.pre is Hook.pre:
+        if info.name in listed or not runs_in_every_publish(info):
             continue
         listed.add(info.name)
         missing.append(info)
@@ -393,7 +541,7 @@ def with_hooks(
         step_id = step_id_for(info.name, taken)
         taken.append(step_id)
         step = Step(id=step_id, plugin=info.name, kind="action")
-        if getattr(info.plugin, "stage", "before_extract") == "after_extract":
+        if hook_stage(info) == "after_extract":
             after.append(step)
         else:
             before.append(step)
@@ -418,8 +566,12 @@ def with_hooks(
 def _is_extractor(step: Step, registry: PluginRegistry, dcc: str | None) -> bool:
     if step.kind:
         return step.kind == "extractor"
+    return _has_extractor(registry, step.plugin, dcc)
+
+
+def _has_extractor(registry: PluginRegistry, name: str, dcc: str | None) -> bool:
     try:
-        registry.get("extractor", step.plugin, dcc)
+        registry.get("extractor", name, dcc)
     except KeyError:
         return False
     return True

@@ -1874,7 +1874,8 @@ def _works_create_from_template(api: SidecarApi, p: dict[str, Any]) -> dict[str,
     "works.direct_publish",
     "TM4's Direct Publish: a file or folder becomes a work version (copied in, verified by "
     "sha256) and its snapshot publish in one step, through the category's validators that "
-    "need no DCC and the publish gates. Notes are required.",
+    "need no DCC (the selected publish workflow's checks when a workflow file is selected) "
+    "and the publish gates. Notes are required.",
     (
         HANDLE,
         Param("category_id", "id"),
@@ -1899,8 +1900,7 @@ def _works_direct_publish(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
     dcc = p["dcc"] or (STANDALONE if source.is_dir() else dcc_for_file(source))
     validations = validate_file(engine, p["category_id"], source, dcc=dcc, name=p["name"])
     if validations is not None:
-        required = engine.category_definition_of(p["category_id"]).get("validations") or []
-        check_validations(validations, required)
+        check_validations(validations, *engine.required_of(p["category_id"]))
     with project.lock:
         work, work_version, record = engine.direct_publish(
             p["category_id"],
@@ -1922,7 +1922,8 @@ def _works_direct_publish(api: SidecarApi, p: dict[str, Any]) -> dict[str, Any]:
 @method(
     "publish_versions.snapshot",
     "TM4's Publish Snapshot: publish a work version's file or folder as it is, with no "
-    "DCC, through the category's validators that need no DCC and the publish gates. "
+    "DCC, through the category's validators that need no DCC (the selected publish "
+    "workflow's checks when a workflow file is selected) and the publish gates. "
     "Notes are required.",
     (HANDLE, Param("work_version_id", "id"), Param("notes", "string")),
     result="{publish_version: Record, validations: object[] | null}",
