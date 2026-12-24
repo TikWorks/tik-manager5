@@ -1643,3 +1643,176 @@ def test_a_tool_s_main_ui_attaches_to_its_document_never_to_the_session(
     # A second document of another kind gets its own hub, never this one.
     vcs.launch_document("shape_author", lambda: "", write)
     assert shown[1] is not attached and shown[1].handler_factory().name == "shape_author"
+
+
+# -- several works set at once (tikworks' Auto Face spec §6) -----------------------------------
+
+
+def _place(project):
+    return {
+        "root": str(project["engine"].project_root),
+        "category_id": project["category"].id,
+        "label": "SEQ01 / SH010 / anim / Animation",
+    }
+
+
+def test_place_slots_asks_once_with_each_kind_s_application(trigger, project, monkeypatch):
+    vcs = provider.register()()
+    monkeypatch.setenv("TIK_PROJECT_ROOT", str(project["engine"].project_root))
+    asked = []
+
+    def ask_slots(root, tool, slots, name=""):
+        asked.append((str(root), tool, [dict(slot) for slot in slots], name))
+        return {
+            "root": str(root),
+            "name": "anna",
+            "places": {s["key"]: {"category_id": "c", "label": "a / b"} for s in slots},
+        }
+
+    monkeypatch.setattr(picker, "ask_slots", ask_slots)
+    slots = [
+        {"key": "model", "label": "Model", "kind": "model"},
+        {"key": "shapes", "label": "Shape Author", "kind": "shape_author"},
+        {"key": "rig", "label": "Rig", "kind": "session"},
+    ]
+    answer = vcs.place_slots("auto_face", slots, "anna")
+    root = str(project["engine"].project_root)
+    assert asked == [
+        (
+            root,
+            "auto_face",
+            [
+                {"key": "model", "label": "Model", "dcc": "maya", "file_format": ".mb"},
+                {
+                    "key": "shapes",
+                    "label": "Shape Author",
+                    "dcc": "shape_author",
+                    "file_format": ".usdc",
+                },
+                {"key": "rig", "label": "Rig", "dcc": "trigger3", "file_format": ".tr"},
+            ],
+            "anna",
+        )
+    ]
+    assert answer["name"] == "anna"
+    assert answer["places"]["rig"] == {"root": root, "category_id": "c", "label": "a / b"}
+    monkeypatch.setattr(picker, "ask_slots", lambda *args, **kwargs: None)
+    assert vcs.place_slots("auto_face", slots, "anna") == {}
+
+
+def test_a_document_work_goes_to_a_place_without_asking(trigger, project):
+    vcs = provider.register()()
+
+    def save(path):
+        Path(path).write_text("#usda 1.0")
+        return True
+
+    made = vcs.new_document_work("shape_author", "anna", save, place=_place(project))
+    assert trigger.new_work_asked == []
+    ref = fake_trigger.parse(made)
+    assert ref.work_version == 1 and "project=" in made
+    engine = project["engine"]
+    engine.refresh()
+    (work,) = [w for w in engine.children(project["category"].id, "work")]
+    assert work.id == ref.item and work.body["dcc"] == "shape_author"
+    assert Path(str(vcs.resolve(ref).path)).read_text() == "#usda 1.0"
+
+
+def test_a_file_goes_to_a_place_without_asking(trigger, project, tmp_path):
+    vcs = provider.register()()
+    data = tmp_path / "anna_weights.trw"
+    data.write_text("{}")
+    made = vcs.new_work_from_file("weights", "anna", data, place=_place(project))
+    assert trigger.new_work_asked == []
+    assert Path(str(vcs.resolve(fake_trigger.parse(made)).path)).name == "anna_weights.trw"
+
+
+def test_a_session_goes_to_a_place_without_asking(trigger, project, tmp_path):
+    vcs = provider.register()()
+    trigger.host.session.guides.modules = ["head"]
+    made = vcs.save_new_work(trigger.host, place=_place(project), name="anna")
+    assert trigger.new_work_asked == []
+    assert made == trigger.host.session_path and made.endswith(".tr")
+    engine = project["engine"]
+    engine.refresh()
+    (work,) = [w for w in engine.children(project["category"].id, "work")]
+    assert work.body["name"] == "anim_Animation_anna" and work.body["dcc"] == "trigger3"
+    assert vcs.manages(made).kind == "work"
+
+
+def test_the_open_scene_is_saved_as_a_work_and_published(trigger, project, monkeypatch):
+    from .conftest import FakeHandler
+
+    scene = FakeHandler("six meshes")
+    monkeypatch.setattr(provider, "scene_handler", lambda: scene)
+    project["engine"].set_setting(
+        "categories", "Animation", {"type": "shot", "validations": [], "extracts": []}
+    )
+    vcs = provider.register()()
+    made = vcs.new_scene_work(_place(project), "anna", "From Auto Face")
+    ref = fake_trigger.parse(made)
+    assert ref.work_version == 1
+    engine = project["engine"]
+    engine.refresh()
+    (work,) = [w for w in engine.children(project["category"].id, "work")]
+    assert work.id == ref.item and work.body["dcc"] == "maya"
+    assert scene.scene and Path(scene.scene).read_text() == "six meshes"
+    published = vcs.publish_scene("First model")
+    found = fake_trigger.parse(published)
+    version = engine.resolve(found.item, None, via="live")
+    assert found.via == "live" and found.role == version.body["entry"]
+    published_file = Path(str(vcs.resolve(found).path))
+    assert published_file.is_file() and "publish" in published_file.parts
+    assert vcs.describe(found).number == 1
+
+
+def test_a_scene_that_is_no_work_is_not_published(trigger, project, monkeypatch):
+    from .conftest import FakeHandler
+
+    monkeypatch.setattr(provider, "scene_handler", lambda: FakeHandler())
+    monkeypatch.setenv("TIK_PROJECT_ROOT", str(project["engine"].project_root))
+    vcs = provider.register()()
+    with pytest.raises(LookupError, match="work version"):
+        vcs.publish_scene("n")
+
+
+def test_a_place_in_no_project_is_refused_in_a_sentence(trigger, tmp_path):
+    vcs = provider.register()()
+    place = {"root": str(tmp_path), "category_id": "c", "label": "x"}
+    with pytest.raises(LookupError, match="no Tik Manager project"):
+        vcs.new_work_from_file("weights", "anna", tmp_path / "missing.trw", place=place)
+
+
+def test_a_check_that_fails_stops_the_publish_with_its_sentence(trigger, project, monkeypatch):
+    from .conftest import FakeHandler
+
+    scene = FakeHandler("six meshes")
+    monkeypatch.setattr(provider, "scene_handler", lambda: scene)
+    vcs = provider.register()()
+    vcs.new_scene_work(_place(project), "anna")
+    # The category lists no checks, so every Maya check loaded runs, and none can here.
+    with pytest.raises(LookupError, match="Validation failed; nothing was published"):
+        vcs.publish_scene("First model")
+    engine = project["engine"]
+    engine.refresh()
+    (work,) = [w for w in engine.children(project["category"].id, "work")]
+    assert engine.publish_of(work.id) is None
+
+
+def test_ask_slots_shows_the_hub_s_window_in_this_process_only(monkeypatch):
+    slots = [{"key": "rig", "label": "Rig", "dcc": "trigger3", "file_format": ".tr"}]
+    monkeypatch.setattr(picker, "in_dcc", lambda: None)
+    assert picker.ask_slots("/proj", "auto_face", slots, "anna") is None
+    seen = []
+
+    def ask_slots(root, tool, asked, name=""):
+        seen.append((root, tool, asked, name))
+        return {"root": root, "name": name, "places": {}}
+
+    monkeypatch.setattr(picker, "in_dcc", lambda: types.SimpleNamespace(ask_slots=ask_slots))
+    assert picker.ask_slots("/proj", "auto_face", slots, "anna") == {
+        "root": "/proj",
+        "name": "anna",
+        "places": {},
+    }
+    assert seen == [("/proj", "auto_face", slots, "anna")]

@@ -43,6 +43,7 @@ from tik_bridge.session import (
 
 __all__ = [
     "ask_new_work",
+    "ask_slots",
     "home_project",
     "in_dcc",
     "new_work_arguments",
@@ -243,3 +244,17 @@ def ask_new_work(
     args = new_work_arguments(project_root, dcc, category_id, name)
     output = _hub(args, hub_command, runner, "save a new work with")
     return None if output is None else read_new_work(output)
+
+
+def ask_slots(
+    project_root: str, tool: str, slots: List[Dict[str, Any]], name: str = ""
+) -> Optional[Dict[str, Any]]:
+    """The hub's slots window on ``project_root``: where each of ``tool``'s ``slots``
+    (``{"key", "label", "dcc", "file_format"}``) goes, with ``name`` suggested for the
+    works. ``{"root", "name", "places": {key: {"category_id", "label"}}}``, or None
+    (cancelled, or this process cannot show the hub's dialogs: a tool that makes several
+    works runs inside a DCC). It writes nothing and never makes a category."""
+    local = in_dcc()
+    if local is None:
+        return None
+    return local.ask_slots(str(project_root or ""), tool, slots, name)
