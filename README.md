@@ -5,7 +5,7 @@ every save as its own work version, turns each publish version into a package
 others can rely on, and never silently overwrites anyone's work. It needs no
 server.
 
-This repository is in early development. It is free software under the GNU LGPL v3 or
+Tik Manager 5 is in alpha. It is free software under the GNU LGPL v3 or
 later (`COPYING.LESSER`, with `COPYING`).
 
 It uses Tik Manager 4's terms and folder layout: a project holds subprojects
@@ -15,8 +15,8 @@ versions and one publish, and a publish has publish versions. See
 
 ## Install
 
-Download the installer for your computer from a release or from the latest run of the
-**Package** workflow (Actions tab > Package > Artifacts), then:
+Download the installer for your computer from the
+[releases page](https://github.com/TikWorks/tik-manager5/releases), then:
 
 - **Windows:** run `TikManager5-<version>-win-x64-setup.exe`, click **Install**, then
   **Finish**. No admin rights; it also installs the Tik Manager menu into the Maya, Houdini,
@@ -214,14 +214,19 @@ Sends and pulls can go through a per-machine transfer queue that survives closin
 
 TM4 lives at https://github.com/masqu3rad3/tik_manager4 and keeps being maintained.
 
-## License, signing and privacy
+## License
 
 Tik Manager 5 is free software: you can redistribute it and/or modify it under the terms
 of the GNU Lesser General Public License, version 3 or later (`COPYING.LESSER`, `COPYING`).
 
-**Code signing policy:** free code signing provided by [SignPath.io](https://about.signpath.io),
-certificate by [SignPath Foundation](https://signpath.org). See
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
+[SignPath Foundation](https://signpath.org). It covers the Windows installer; releases so far
+are not signed yet. Team, roles and what is signed:
 [docs/code-signing-policy.md](docs/code-signing-policy.md).
 
-**Privacy:** Tik Manager 5 sends no telemetry and contacts only the servers you set up
+## Privacy
+
+Tik Manager 5 sends no telemetry and contacts only the servers you set up
 ([docs/privacy.md](docs/privacy.md)). Security reports: [SECURITY.md](SECURITY.md).

@@ -7,7 +7,8 @@
   (a zip holding one file) and passes the numeric version (5.1.2.0) as "version".
 
   SignPath Foundation requires the product name and version to be checked on what it signs:
-  Inno Setup writes them from VersionInfoProductName and VersionInfoProductVersion.
+  Inno Setup writes them from VersionInfoProductName and VersionInfoProductVersion
+  (and VersionInfoProductTextVersion, kept to the same numeric version).
 -->
 <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
   <parameters>

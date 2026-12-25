@@ -70,25 +70,30 @@ authentication for every team member, a "Code signing policy" on the home page
 signing request. So the Tik Manager 5 project can only be added once the repository is
 public and has one (unsigned) release.
 
-1. **Publish one release** built by the Release workflow (the repository is public since
-   2026-12-14).
-2. **Ask SignPath Foundation to add the project** to the existing organization (through the
-   SignPath Foundation contact or support, naming the TM4 organization). What to tell them:
-   - Project: Tik Manager 5, https://github.com/TikWorks/tik-manager5, the successor of
-     Tik Manager 4 (same maintainer, already signed by SignPath Foundation).
-   - License: LGPL-3.0-or-later for all of it; the bundled Python is PSF, PySide6/Qt
+1. **Publish one release** built by the Release workflow (done: v5.0.0a1 and v5.0.0a2). Its
+   page must say what the program does and carry the code signing policy; the Release
+   workflow puts both at the top (`packaging/release-notes-top.md`).
+2. **Apply** at https://signpath.org/apply.html (checked 2026-12-22). The form asks for the
+   repository, home page, download page (it must mention SignPath Foundation), privacy
+   policy, a tagline, category and description, **reputation** (links that show the project
+   is used and trusted), the build system, and the name and e-mail of the SignPath account.
+   Say that Tik Manager 5 succeeds Tik Manager 4, which SignPath Foundation already signs,
+   and ask for the project to be added to that organization. Facts to give:
+   - License: LGPL-3.0-or-later for all of it, with no commercial license beside it (their
+     conditions rule out dual licensing); the bundled Python is PSF and PySide6/Qt
      LGPL-3.0, both unmodified upstream builds.
    - What is signed: the Inno Setup installer `TikManager5-<version>-win-x64-setup.exe`,
      built by GitHub Actions on GitHub-hosted runners (`.github/workflows/release.yml`, which
      runs `.github/workflows/package.yml`).
-   - Team: Arda Kutlu (author, reviewer, approver). MFA on GitHub and SignPath.
-   - Code signing policy: https://github.com/TikWorks/tik-manager5/blob/main/docs/code-signing-policy.md
-   - Privacy: https://github.com/TikWorks/tik-manager5/blob/main/docs/privacy.md (no
-     telemetry; network only to servers the user sets up).
+   - Policy: https://github.com/TikWorks/tik-manager5/blob/main/docs/code-signing-policy.md
+   - Privacy: https://github.com/TikWorks/tik-manager5/blob/main/docs/privacy.md
 3. **In SignPath**, once the project exists: slug `tik_manager5`, linked to the GitHub.com
    trusted build system with the repository `TikWorks/tik-manager5`; signing policy
    `release-signing` (manual approval, as TM4's); artifact configuration `zip-pe-signing`
-   with the content of `packaging/windows/signpath-artifact-configuration.xml`. Let the CI
+   with the content of `packaging/windows/signpath-artifact-configuration.xml`. It compares
+   the installer's product name and version; Inno Setup pads the name with spaces, so if the
+   first request fails on `product-name`, compare with TM4's configuration. Install the
+   [SignPath GitHub App](https://github.com/apps/signpath) on the repository. Let the CI
    user whose API token TM4 uses submit to it (or make a new token).
 4. **In GitHub**: TikWorks/tik-manager5 > Settings > Secrets and variables > Actions, add the
    secret `SIGNPATH_API_TOKEN` (TM4's secret lives in the masqu3rad3/tik_manager4 repository

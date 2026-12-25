@@ -1,8 +1,10 @@
 # Code signing policy
 
-Free code signing for the Windows installer is provided by
-[SignPath.io](https://about.signpath.io), with a certificate from the
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
 [SignPath Foundation](https://signpath.org).
+
+**Status:** the project is applying to SignPath Foundation. Releases up to and including
+5.0.0a2 are not signed, and each release page says when its installer is not.
 
 ## What is signed
 
