@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from PySide6.QtCore import QPointF, Qt, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, QPointF, Qt, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QFrame,
@@ -34,6 +34,7 @@ __all__ = [
     "avatar",
     "icon",
     "icon_button",
+    "lay_out_now",
     "play_badge",
     "split_button",
 ]
@@ -42,6 +43,22 @@ __all__ = [
 FOLDS: dict[str, bool] = {}
 
 _TONES = {"info": "notice", "warning": "notice-warning", "danger": "notice-danger"}
+
+
+def lay_out_now(parent: QWidget) -> None:
+    """Show and place what was just added to ``parent`` before anything is painted.
+
+    Qt shows a widget added to a visible parent, and lays it out, in events of their own. A
+    paint that comes first draws the panel without its new widgets and the rest in their
+    places, which flickers (TM5-200)."""
+    shown = Qt.FindChildOption.FindDirectChildrenOnly
+    for child in parent.findChildren(QWidget, options=shown):
+        # Hidden on purpose stays hidden; not shown yet is what a new widget is.
+        asked = child.testAttribute(Qt.WidgetAttribute.WA_WState_ExplicitShowHide)
+        if child.isHidden() and not asked and not child.isWindow():
+            child.show()
+    # Also the requests these send on, up to the scroll area.
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
 
 
 def _path(name: str) -> QPainterPath:

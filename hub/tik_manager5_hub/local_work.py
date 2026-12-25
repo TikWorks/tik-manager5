@@ -45,6 +45,7 @@ from PySide6.QtWidgets import (
 
 from tik_manager5_hub.status import BADGES, badge, badges_tooltip
 from tik_manager5_hub.theme import set_role
+from tik_manager5_hub.views.details_parts import lay_out_now
 from tik_manager5_hub.views.dialogs import FormDialog
 from tik_manager5_hub.views.display import human_size
 from tik_manager5_hub.views.tree_panel import NODE_ROLE
@@ -493,34 +494,37 @@ class LocalWorkActions:
         # new selection or a new list of versions asks again.
         key = (self._versions_token, version["id"])
         memo = getattr(self, "_located", None)
-        if memo is not None and memo[0] != key:
-            memo = self._located = None
         state = version.get("storage") or {}
+        last = None  # what was found before the versions were read again, until the new answer
+        if memo is not None and memo[0] != key:
+            if memo[0][1] == version["id"] and memo[2] == state:
+                last = memo[1]
+            memo = self._located = None
         if local_badge(state) is None and not version.get("newer_elsewhere"):
             return
         if memo is not None:
-            # None: the first answer is on its way and draws the card itself.
+            # None: the first answer is on its way and draws the card again.
             self._local_card(version if memo[1] is None else {**version, "location": memo[1]})
             return
         api, version_id = self.api, version["id"]
-        self._located = (key, None)
+        self._located = (key, last, state)
 
         def fetch():
             return api.call("local.locate", record_id=version_id)
 
         def show(found):
-            if getattr(self, "_located", None) == (key, None):
-                self._located = (key, found)
+            if (getattr(self, "_located", None) or (None,))[0] == key:
+                self._located = (key, found, state)
             selected = self.works_panel.selected_version()
             if selected is None or selected.get("id") != version_id:
                 return
             self._local_card({**selected, "location": found})
 
         def failed(_exc):
-            if getattr(self, "_located", None) == (key, None):
+            if (getattr(self, "_located", None) or (None,))[0] == key:
                 self._located = None  # the next redraw asks again
 
-        self._local_card(version)
+        self._local_card(version if last is None else {**version, "location": last})
         self._local_run(fetch, show, failed)
 
     def _local_card(self: MainWindow, version: dict[str, Any]) -> None:
@@ -566,6 +570,7 @@ class LocalWorkActions:
         why = unreachable(version)
         if why:
             details.disable_unreachable(why)
+        lay_out_now(details.content)
 
     def _local_choices(self: MainWindow, where, found, state) -> list[tuple[str, str, str]]:
         me = self.me_id()  # a login may hold '@' itself (akutlu@studio.local)

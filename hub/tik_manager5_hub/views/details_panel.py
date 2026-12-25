@@ -39,6 +39,7 @@ from tik_manager5_hub.views.details_parts import (
     avatar,
     icon,
     icon_button,
+    lay_out_now,
     play_badge,
     split_button,
 )
@@ -694,6 +695,7 @@ class DetailsPanel(QFrame):
             line.addStretch(1)
             self.body.addLayout(line)
         self.body.addStretch(1)
+        lay_out_now(self.content)
 
     def disable_unreachable(self, why: str) -> None:
         """The version's file is not on this machine (local work, TM5-169): everything
@@ -855,6 +857,7 @@ class DetailsPanel(QFrame):
         self._validations(version)
         self._dependencies(version)
         self.body.addStretch(1)
+        lay_out_now(self.content)
 
     def _element_card(self, version: dict[str, Any], element: dict[str, Any]) -> None:
         """One element: its role, its name and an ``i`` for the rest; under it the ingest
@@ -1004,6 +1007,7 @@ class DetailsPanel(QFrame):
             line = _label(text, "warning" if node.get("out_of_date") else "")
             line.setToolTip(str(node.get("path") or ""))
             self._used_by_box.addWidget(line)
+        lay_out_now(self._used_by_box.parentWidget())
 
     def gate_promote(self, version_id: str, reason: str) -> None:
         """The person may not promote the shown version: Promote is off, saying why."""
