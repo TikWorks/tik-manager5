@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from tik_manager5_hub.theme import set_role
-from tik_manager5_hub.views.details_parts import NoticeRow
+from tik_manager5_hub.views.details_parts import NoticeRow, lay_out_now
 from tik_manager5_hub.views.display import local_time
 from tik_manager5_hub.views.task_status import review_words
 from tik_manager5_hub.views.thumbs import thumbnails
@@ -46,6 +46,14 @@ def decision_line(review: dict[str, Any]) -> str:
         state = "Withdrawn" if review.get("state") == "withdrawn" else "In review"
         parts = [state, f"sent by {review['by_name']}", review["note"]]
     return " · ".join(part for part in parts if part)
+
+
+def _unticked(result: dict[str, Any]) -> dict[str, Any]:
+    """``reviews.get``'s answer without what a tick changes."""
+    reviews = [
+        {**r, "notes": [{**n, "resolved": None} for n in r["notes"]]} for r in result["reviews"]
+    ]
+    return {**result, "reviews": reviews, "open_notes": None}
 
 
 def _text(text: str, role: str = "") -> QLabel:
@@ -90,6 +98,7 @@ class ReviewBlock(QWidget):
         #: The reply each note's field held when it was sent.
         self._sent: dict[str, str] = {}
         self._columns: dict[str, QVBoxLayout] = {}
+        self._texts: dict[str, QLabel] = {}
         self._pictures: dict[str, tuple[str, QLabel]] = {}
         self._problem: NoticeRow | None = None
         outer = QVBoxLayout(self)
@@ -127,13 +136,17 @@ class ReviewBlock(QWidget):
             return
         if result == self._result:
             return
+        if self._result is not None and _unticked(result) == _unticked(self._result):
+            self._result = result
+            self._show_ticks()
+            return
         # Rebuilt under the artist's hands: keep the replies being typed and the focus.
         typed = {f.objectName(): f.text() for f in self.findChildren(QLineEdit) if f.text()}
         held = self.focusWidget()
         focused = held.objectName() if held is not None and held.hasFocus() else ""
         self._result = result
         rows: list[QWidget] = []
-        self._columns, self._pictures, self._problem = {}, {}, None
+        self._columns, self._texts, self._pictures, self._problem = {}, {}, {}, None
         may_reply = bool(result["may_review"] or result["author_is_me"])
         for index, review in enumerate(result["reviews"]):
             if index:
@@ -150,6 +163,16 @@ class ReviewBlock(QWidget):
             if again is not None:
                 again.setFocus()
 
+    def _show_ticks(self) -> None:
+        """Only ticks changed: the rows stay as they are, under the artist's pointer."""
+        for review in self._result["reviews"]:
+            for note in review["notes"]:
+                if note["id"] not in self._busy:  # else its own answer is on its way
+                    tick = self.findChild(QCheckBox, f"review_tick:{note['id']}")
+                    tick.setChecked(note["resolved"])
+                set_role(self._texts[note["id"]], "muted" if note["resolved"] else "")
+        self._drop_problem()
+
     def _replace_content(self, rows: list[QWidget]) -> None:
         content = QWidget()
         layout = QVBoxLayout(content)
@@ -162,6 +185,7 @@ class ReviewBlock(QWidget):
         old.hide()
         old.setParent(None)  # at once, so a lookup never finds the rows shown before
         old.deleteLater()
+        lay_out_now(self)
 
     def _note_row(self, review_id: str, note: dict[str, Any], may_reply: bool) -> QWidget:
         """One note: its tick, frame and text, its picture, the replies, a reply field."""
@@ -189,6 +213,7 @@ class ReviewBlock(QWidget):
         line.addLayout(column, 1)
         self._columns[note_id] = column
         text = _text(note["text"] or "Drawing", "muted" if note["resolved"] else "")
+        self._texts[note_id] = text
         when = local_time(note.get("at"))
         text.setToolTip(", ".join(part for part in (note["by_name"], when) if part))
         column.addWidget(text)
@@ -244,6 +269,9 @@ class ReviewBlock(QWidget):
 
     def _start(self, note_id: str) -> None:
         self._busy.add(note_id)
+        self._drop_problem()
+
+    def _drop_problem(self) -> None:
         if self._problem is not None:
             self._problem.hide()
             self._problem.deleteLater()

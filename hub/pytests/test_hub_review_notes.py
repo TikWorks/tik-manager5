@@ -3,10 +3,19 @@ in the details panel, where the artist reads the notes, ticks them and answers."
 
 from __future__ import annotations
 
+import time
+
 import pytest
-from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt
 from PySide6.QtGui import QFont, QImage, QPainter
-from PySide6.QtWidgets import QCheckBox, QLabel, QLineEdit, QPushButton, QStyleOptionViewItem
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QStyleOptionViewItem,
+)
 
 from tik_manager5.engine import Engine, Principal
 from tik_manager5_hub import theme
@@ -157,6 +166,85 @@ def test_review_block_lists_notes_and_ticks_write_resolved(shown, jane):
     _tick(shown, first).click()  # and back
     shown.settle()
     assert not _tick(shown, first).isChecked() and _open_notes(shown) == 2
+
+
+class _Film(QObject):
+    """Every picture of the details panel that reaches the screen, repeats left out."""
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.window, self.frames, self._busy = window, [], False
+        self.shoot()
+        QApplication.instance().installEventFilter(self)
+
+    def shoot(self):
+        window, details = self.window, self.window.details
+        at = details.mapTo(window, QPoint(0, 0))
+        size = (details.width(), details.height())
+        image = window.screen().grabWindow(window.winId(), at.x(), at.y(), *size).toImage()
+        if not self.frames or image != self.frames[-1]:
+            self.frames.append(image)
+
+    def eventFilter(self, watched, event):  # noqa: N802 - Qt's name
+        if watched is not self.window or event.type() != QEvent.Type.UpdateRequest or self._busy:
+            return False
+        self._busy = True
+        QApplication.sendEvent(watched, event)
+        self.shoot()
+        self._busy = False
+        return True
+
+    def stop(self):
+        QApplication.instance().removeEventFilter(self)
+        return self.frames
+
+
+@pytest.mark.parametrize("tab", ["works", "publish"])
+def test_a_tick_paints_nothing_but_the_tick(shown, jane, note_png, tab, monkeypatch):
+    """The versions are read again after a tick, and the panel is drawn again more than
+    once: none of it may show (it flickered, with widgets missing or out of place)."""
+    if tab == "publish":
+        shown.works_panel.set_tab(shown.works_panel.PUBLISH)
+        shown.settle()
+    first, _second = _retake(shown, jane, "Foot slides", "Elbow pops", image=note_png)
+    transport = shown.api._transport
+
+    def share(method, params):  # a share answers late: what waits for it is painted
+        time.sleep(0.03)
+        return transport(method, params)
+
+    monkeypatch.setattr(shown.api, "_transport", share)
+    shown.settle()
+    tick, film = _tick(shown, first), _Film(shown)
+    tick.click()
+    shown.settle()
+    frames = film.stop()
+    assert _tick(shown, first) is tick and tick.isChecked()  # the same box, still
+    assert _open_notes(shown) == 1
+    # Before, ticked, and the note's text greyed.
+    assert 2 <= len(frames) <= 3
+    above = QRect(0, 0, shown.details.width(), _block(shown).mapTo(shown.details, QPoint(0, 0)).y())
+    assert all(f.copy(above) == frames[0].copy(above) for f in frames)
+
+
+def test_a_reply_never_empties_the_panel(shown, jane, qtbot):
+    (note,) = _retake(shown, jane, "Foot slides")
+    qtbot.keyClicks(_reply(shown, note), "Fixed")
+    film = _Film(shown)
+    qtbot.keyClick(_reply(shown, note), Qt.Key.Key_Return)
+    shown.settle()
+    frames = film.stop()
+    head = QRect(0, 0, shown.details.width(), _block(shown).mapTo(shown.details, QPoint(0, 0)).y())
+    assert len(frames) > 1 and all(f.copy(head) == frames[0].copy(head) for f in frames)
+
+
+def test_someone_elses_tick_shows_without_a_rebuild(shown, jane):
+    first, second = _retake(shown, jane, "Foot slides", "Elbow pops")
+    tick = _tick(shown, second)
+    jane.resolve_review_notes([second])
+    _reload(shown)
+    assert _tick(shown, second) is tick and tick.isChecked()
+    assert not _tick(shown, first).isChecked()
 
 
 def test_a_refused_tick_flips_back_and_says_why(shown, jane, monkeypatch):

@@ -183,6 +183,12 @@ class MainWindow(
         #: again. A row's data comes back as a fresh copy, so this cannot live on it.
         #: Emptied whenever the versions are read again.
         self._version_extras: dict[str, dict[str, Any]] = {}
+        #: The same answers from before the versions were read again, and by path whether a
+        #: file exists: the details show them until the new answers come, so a reload does
+        #: not take away and give back what it draws. Emptied when another list is shown.
+        self._version_known: dict[str, dict[str, Any]] = {}
+        self._files_known: dict[str, bool] = {}
+        self._known_list: tuple | None = None
         #: (version id, key) of those questions still in flight, so a redraw meanwhile
         #: does not ask twice.
         self._version_asking: set[tuple[str, str]] = set()
@@ -1179,6 +1185,13 @@ class MainWindow(
             select_version = review
         review = review if select_version == review else None
         self._versions_token += 1
+        known_list = (self.api.project_root, (work or {}).get("id"), self.works_panel.tab)
+        if known_list != self._known_list:
+            self._known_list, self._version_known, self._files_known = known_list, {}, {}
+        for vid, extras in self._version_extras.items():
+            # Not the reviews: the Review block keeps what it shows itself.
+            kept = {k: v for k, v in extras.items() if k != "reviews"}
+            self._version_known.setdefault(vid, {}).update(kept)
         self._version_extras, self._version_asking = {}, set()
         token = self._versions_token
         if work is None:
@@ -1396,6 +1409,8 @@ class MainWindow(
             return api.call("files.exist", paths=paths)["exists"]
 
         def show(exists):
+            self._files_known.update({path: bool(exists.get(path)) for path in paths})
+
             def checked(v):
                 if v.get("id") != version_id:
                     return v
@@ -1413,6 +1428,21 @@ class MainWindow(
                 self.on_version_selected(selected)
 
         self.background.run(fetch, show, lambda _exc: None)
+
+    def _as_known(self, version: dict[str, Any]) -> dict[str, Any]:
+        """``version`` for the details to draw: what was not asked again yet since the
+        versions were read is as it was last known."""
+        files = self._files_known
+        drawn = {**self._version_known.get(version["id"], {}), **version}
+        if version["kind"] == "work_version":
+            if version.get("scene_exists") is None:
+                drawn["scene_exists"] = files.get(version.get("abs_path"))
+        elif version.get("elements"):
+            drawn["elements"] = [
+                {**e, "exists": files.get(e.get("abs_path"))} if e.get("exists") is None else e
+                for e in version["elements"]
+            ]
+        return drawn
 
     def on_version_selected(self, version: dict[str, Any] | None) -> None:
         self.update_dcc_buttons()
@@ -1439,11 +1469,11 @@ class MainWindow(
                 )
                 for v in self.works_panel._all_versions
             }
-            self.details.show_work_version(work, version, people)
+            self.details.show_work_version(work, self._as_known(version), people)
         else:
             if "source_text" not in version and version.get("source_id"):
                 self._load_source_text(work, version)
-            self.details.show_publish_version(work, version)
+            self.details.show_publish_version(work, self._as_known(version))
             self.load_ingestors()
             self._gate_promote(version)
             self._load_used_by(version)
@@ -1508,7 +1538,11 @@ class MainWindow(
         def show(result):
             refused = "" if result.get("allowed", True) else str(result.get("reason") or "")
             self._keep_extra(token, vid, "promote_refused", refused)
-            if refused:
+            shown = self.works_panel.selected_version() or {}
+            if not refused and self._version_known.get(vid, {}).get("promote_refused"):
+                if token == self._versions_token and shown.get("id") == vid:
+                    self.on_version_selected(shown)  # allowed since: Promote is on again
+            elif refused:
                 self.details.gate_promote(vid, refused)
 
         def failed(_exc):
@@ -1533,10 +1567,12 @@ class MainWindow(
             text = f"Work version v{number:03d}" if number else ""
             self._keep_extra(token, vid, "source_text", text)
             shown = self.works_panel.selected_version() or {}
-            if text and shown.get("id") == vid:
+            known = self._version_known.get(vid, {}).get("source_text")
+            if text and text != known and shown.get("id") == vid:
                 # The row as it is now (its files checked meanwhile), not the old copy.
                 extras = self._version_extras.get(vid, {})
-                self.details.show_publish_version(work, {**shown, **extras, "source_text": text})
+                drawn = self._as_known({**shown, **extras, "source_text": text})
+                self.details.show_publish_version(work, drawn)
 
         def failed(_exc):
             self._keep_extra(token, vid, "source_text", None, keep=False)
