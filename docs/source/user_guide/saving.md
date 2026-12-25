@@ -97,3 +97,23 @@ page. See [Preview settings](settings.md#preview).
 
 Tick **Send to Review** in the Create Preview dialog to send the version to your lead with the movie
 it makes. See [Review](review.md).
+
+## Save Works
+
+A tool that makes several files at once, such as TikWorks' Auto Face, asks where all of them go in one
+window, **Save Works**, before it makes anything.
+
+Each row is one file the tool will save: what it is, where it goes and what that saves (the first version of
+a new work, or the next version of a work that already has that name). Pick a category in the tree and every
+empty row takes it. To send one row somewhere else, select the row, then pick its category. **Name** is the
+name the works get.
+
+Tik Manager remembers the places for each tool and project, and offers them the next time.
+
+A tool may publish a file beside a row's work without a row of its own. Auto Face does so with the skin's
+texture: it is published as it is (a snapshot publish) in the Model row's category.
+
+A tool may also add a row when an option asks for one. With its Line-up option on, Auto Face adds a
+**Line-up** row: a Maya scene with a camera for each photo, saved and published like any scene, which reads
+the published Model as a reference. The poses it keys on the rig's controls are saved with the Rig row's
+work, as the rig's other data is.

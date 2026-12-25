@@ -78,6 +78,9 @@ _ENGINES: Dict[str, object] = {}
 #: A Tik tool's document kinds and the tool their works are of (``TOOL_SPECS``): each
 #: version is the document's own file, written by the tool (``documents``).
 DOCUMENT_DCCS = {"shape_author": "shape_author", "face_scheme": "face_designer"}
+#: The element a document's own file is in its publish, where it is not the document's
+#: kind (Shape Author's store publishes the working file as ``shapes``).
+_DOCUMENT_ENTRY = {"shape_author": "shapes"}
 
 
 def _tool_extensions(kind: str) -> tuple:
@@ -189,6 +192,25 @@ def context_for(session_path: str):
         return None
     task = ctx.path[-1] if ctx.path else ""
     return "%s / %s" % (task, ctx.work_name), ctx.number, ctx.is_latest, ctx.long_label
+
+
+def scene_handler():
+    """The handler of the application this runs in, for a work that is its scene (the
+    model a tool made in Maya): Maya's."""
+    from tik_bridge.handlers.maya import MayaHandler
+
+    return MayaHandler()
+
+
+def _placed(place: dict, name: str, notes: str = "") -> dict:
+    """What the Save New Work dialog would answer for a ``place`` set beforehand
+    (:meth:`place_slots`): nothing is asked."""
+    return {
+        "root": str(place.get("root") or ""),
+        "category_id": str(place.get("category_id") or ""),
+        "name": name.strip(),
+        "notes": notes,
+    }
 
 
 def _pop_error(host, text: str, detail: str = "") -> None:
@@ -369,22 +391,26 @@ def provider_class():
                 return ""
             return str(host.session_path)
 
-        def save_new_work(self, host) -> str:
+        def save_new_work(self, host, place=None, name: str = "") -> str:
             """The session saved as v001 of a new work (or the next version of a work
             the artist picks), where the quick Save New Work says: it starts on the
-            session's work, else the open scene's."""
-            home, ctx = self._home()
-            # A plain session suggests its file's name; a work's own name would only
-            # make its next version, which is New Version's.
-            stem = os.path.splitext(os.path.basename(host.session_path or ""))[0]
-            suggested = "" if ctx is not None else (_UNVERSIONED.sub("", stem) or "rig")
-            chosen = picker.ask_new_work(
-                home,
-                DATA_DCC,
-                ctx.category_id if ctx is not None else "",
-                suggested,
-                file_format=".tr",
-            )
+            session's work, else the open scene's. With a ``place`` set beforehand
+            (:meth:`place_slots`) nothing is asked: the work is ``name`` there."""
+            if place is not None:
+                home, chosen = str(place.get("root") or ""), _placed(place, name)
+            else:
+                home, ctx = self._home()
+                # A plain session suggests its file's name; a work's own name would only
+                # make its next version, which is New Version's.
+                stem = os.path.splitext(os.path.basename(host.session_path or ""))[0]
+                suggested = "" if ctx is not None else (_UNVERSIONED.sub("", stem) or "rig")
+                chosen = picker.ask_new_work(
+                    home,
+                    DATA_DCC,
+                    ctx.category_id if ctx is not None else "",
+                    suggested,
+                    file_format=".tr",
+                )
             if not chosen:
                 return ""
             root = str(chosen.get("root") or "") or home
@@ -733,21 +759,33 @@ def provider_class():
 
             return self._new_stream(kind, name, fill, "New %s from Trigger" % (kind or "data"))
 
-        def new_work_from_file(self, kind: str, name: str, path, beside=None) -> str:
+        def new_work_from_file(
+            self, kind: str, name: str, path, beside=None, place=None, also=()
+        ) -> str:
             """Save New Work over a plain file: as :meth:`new_work`, but v001 is the file
             at ``path``, keeping its name, with ``beside`` (the folder the action keeps
-            next to it: the weights payloads) as the folder named after it."""
+            next to it: the weights payloads) as the folder named after it, and the
+            files of ``also`` (an animation's clip) next to it under their own names.
+            With a ``place`` set beforehand (:meth:`place_slots`) nothing is asked."""
             source = str(path)
-            if not os.path.isfile(source):
-                raise LookupError("there is no file at %s" % source)
+            others = [str(other) for other in also]
+            if place is not None and engine_for(str(place.get("root") or "")) is None:
+                raise LookupError("%s is no Tik Manager project" % place.get("root"))
+            for needed in [source] + others:
+                if not os.path.isfile(needed):
+                    raise LookupError("there is no file at %s" % needed)
 
             def fill(folder: str) -> None:
                 target = os.path.join(folder, os.path.basename(source))
                 shutil.copyfile(source, target)
                 if beside is not None and os.path.isdir(str(beside)):
                     shutil.copytree(str(beside), os.path.splitext(target)[0])
+                for other in others:
+                    shutil.copyfile(other, os.path.join(folder, os.path.basename(other)))
 
-            return self._new_stream(kind, name, fill, "%s from Trigger" % os.path.basename(source))
+            return self._new_stream(
+                kind, name, fill, "%s from Trigger" % os.path.basename(source), place
+            )
 
         def _home(self):
             """``(root, context or None)`` of where a new stream starts: the Trigger
@@ -833,22 +871,26 @@ def provider_class():
             formats = kinds.EXTENSIONS.get(kind) or _tool_extensions(kind)
             return documents.DocumentHandler(dcc, formats, write), (formats or ("",))[0]
 
-        def new_document_work(self, kind: str, name: str, write) -> str:
+        def new_document_work(self, kind: str, name: str, write, place=None) -> str:
             """Save New Work for a tool's document (Shape Author's working file, a Face
             Designer scheme): an ordinary work of the tool, its version one file of the
             document's format that ``write(path)`` saves while the version is made.
             Where it goes is the quick Save New Work's answer; a name the category has
             for this tool is that work's next version. Its reference, ``""`` when
-            cancelled."""
+            cancelled. With a ``place`` set beforehand (:meth:`place_slots`) nothing is
+            asked."""
             handler, extension = self._document(kind, write)
-            home, ctx = self._home()
-            chosen = picker.ask_new_work(
-                home,
-                handler.name,
-                ctx.category_id if ctx is not None else "",
-                name.strip(),
-                file_format=extension,
-            )
+            if place is not None:
+                home, chosen = str(place.get("root") or ""), _placed(place, name)
+            else:
+                home, ctx = self._home()
+                chosen = picker.ask_new_work(
+                    home,
+                    handler.name,
+                    ctx.category_id if ctx is not None else "",
+                    name.strip(),
+                    file_format=extension,
+                )
             if not chosen:
                 return ""
             root = str(chosen.get("root") or "") or home
@@ -893,18 +935,22 @@ def provider_class():
             )
             return reference(work.id, ref.role, wv=_number(record), **self._project_tag(engine))
 
-        def _new_stream(self, kind: str, name: str, fill, notes: str) -> str:
-            """A work where the Save New Work dialog says, whose v001 is a folder ``fill``
-            writes. The dialog offers the project's categories: none is ever made here."""
+        def _new_stream(self, kind: str, name: str, fill, notes: str, place=None) -> str:
+            """A work where the Save New Work dialog says (or at ``place``, set
+            beforehand), whose v001 is a folder ``fill`` writes. The dialog offers the
+            project's categories: none is ever made here."""
 
-            home, ctx = self._home()
-            chosen = picker.ask_new_work(
-                home,
-                DATA_DCC,
-                ctx.category_id if ctx is not None else "",
-                name.strip(),
-                file_format="",  # a data stream's version is a folder
-            )
+            if place is not None:
+                home, chosen = str(place.get("root") or ""), _placed(place, name)
+            else:
+                home, ctx = self._home()
+                chosen = picker.ask_new_work(
+                    home,
+                    DATA_DCC,
+                    ctx.category_id if ctx is not None else "",
+                    name.strip(),
+                    file_format="",  # a data stream's version is a folder
+                )
             if not chosen:
                 return ""
             root = str(chosen.get("root") or "") or home
@@ -930,6 +976,91 @@ def provider_class():
             finally:
                 shutil.rmtree(scratch, ignore_errors=True)
             return reference(work.id, kind, wv=_number(version), **tag)
+
+        # -- several works set at once -------------------------------------------------
+
+        def _slot_work(self, kind: str) -> Tuple[str, str]:
+            """``(application, format)`` of the work a slot of ``kind`` becomes: a
+            session is Trigger's, a model the scene of the application this runs in, a
+            document its tool's."""
+            if kind == kinds.SESSION:
+                return DATA_DCC, ".tr"
+            if kind in DOCUMENT_DCCS or _tool_extensions(kind):
+                handler, extension = self._document(kind, None)
+                return handler.name, extension
+            handler = scene_handler()
+            return handler.name, handler.formats[0]
+
+        def place_slots(self, tool: str, slots: list, name: str = "") -> dict:
+            """Where each of ``tool``'s ``slots`` (``{"key", "label", "kind"}``) goes,
+            asked once in the hub's slots window before the tool starts:
+            ``{"root", "name", "places": {key: place}}``, a place what the ``place=`` of
+            the saving verbs takes; ``{}`` when cancelled. It writes nothing and never
+            makes or chooses a category."""
+            home, _ctx = self._home()
+            asked = []
+            for slot in slots:
+                dcc, extension = self._slot_work(str(slot.get("kind") or ""))
+                asked.append(
+                    {
+                        "key": slot["key"],
+                        "label": str(slot.get("label") or slot["key"]),
+                        "dcc": dcc,
+                        "file_format": extension,
+                    }
+                )
+            answer = picker.ask_slots(home, tool, asked, name)
+            if not answer:
+                return {}
+            root = str(answer.get("root") or "") or home
+            return {
+                "root": root,
+                "name": str(answer.get("name") or "").strip(),
+                "places": {
+                    key: dict(place, root=root)
+                    for key, place in (answer.get("places") or {}).items()
+                },
+            }
+
+        def _scene_session(self, root: str) -> Session:
+            engine = engine_for(root)
+            if engine is None:
+                raise LookupError("%s is no Tik Manager project" % (root or "This scene"))
+            return Session(engine, scene_handler())
+
+        def new_scene_work(self, place: dict, name: str, notes: str = "") -> str:
+            """The open scene saved as work ``name`` at ``place`` (:meth:`place_slots`), as
+            the application's own Save New Work does; its reference. Raises LookupError
+            with Tik Manager's sentence when it is refused."""
+            session = self._scene_session(str(place.get("root") or ""))
+            result = session.new_work(
+                str(place.get("category_id") or ""), name.strip(), notes=notes
+            )
+            if not result.ok:
+                raise LookupError("\n".join([result.message, *result.details]))
+            record = result.work_version
+            return reference(
+                record.parent_id, wv=_number(record), **self._project_tag(session.engine)
+            )
+
+        def publish_scene(self, notes: str = "") -> str:
+            """The open scene's work version published as its category says (its checks
+            and its elements); the reference of what was published, following its LIVE.
+            Raises LookupError with Tik Manager's sentence when it is refused (a scene
+            that is no work, a check that failed)."""
+            handler = scene_handler()
+            root = project_root(handler.current_scene()) or picker.home_project()
+            session = self._scene_session(root)
+            result = session.publish(notes)
+            if not result.ok:
+                raise LookupError("\n".join([result.message, *result.details]))
+            published = result.publish_version
+            return reference(
+                published.parent_id,
+                str(published.body.get("entry") or ""),
+                via="live",
+                **self._project_tag(session.engine),
+            )
 
         # -- publishing data -----------------------------------------------------------
 
@@ -1014,6 +1145,51 @@ def provider_class():
                     ticket, extract(ticket.directory), entry, notes=said
                 )
             return reference(published.parent_id, entry, v=_number(published), **_tag(ref))
+
+        def publish_snapshot(self, place: dict, name: str, path, notes: str = "") -> str:
+            """A file published as it is (Tik Manager's Direct Publish) as ``name`` at
+            ``place`` (:meth:`place_slots`); the reference of the publish, following its
+            LIVE. Tik Manager names the published file, so a reader resolves the
+            reference and never goes by the file's old name. Nothing is asked. Raises
+            LookupError with Tik Manager's sentence when it is refused."""
+            from tik_manager5.core.errors import TikError
+
+            source = str(path)
+            engine = engine_for(str(place.get("root") or ""))
+            if engine is None:
+                raise LookupError("%s is no Tik Manager project" % place.get("root"))
+            if not os.path.isfile(source):
+                raise LookupError("there is no file at %s" % source)
+            said = notes.strip() or "%s from Trigger" % os.path.basename(source)
+            try:
+                work, _version, _published = engine.direct_publish(
+                    str(place.get("category_id") or ""), name.strip(), source, said
+                )
+            except (ValueError, OSError, TikError) as error:
+                raise LookupError(str(error) or type(error).__name__) from error
+            publish = engine.publish_of(work.id)
+            return reference(publish.id, "snapshot", via="live", **self._project_tag(engine))
+
+        def publish_document(self, ref, extras=None, notes: str = "") -> str:
+            """One publish of a document's work version (:meth:`new_document_work`), with
+            ``extras`` (``{element: file}``, each copied in: Shape Author's pack beside
+            its working file) as elements of the same publish; the reference of the
+            publish, following its LIVE. A reader names the element it wants as the
+            reference's role."""
+            engine = self._engine(ref)
+            work, version = self._work_version(engine, ref)
+            role = _DOCUMENT_ENTRY.get(ref.role, ref.role)
+            if extras:
+                where = engine.locate(version.id)
+                if where.path is None:
+                    raise LookupError(where.reason)
+                elements = [(role, str(where.path))]
+                elements += [(str(key), str(path)) for key, path in extras.items()]
+                self.publish_elements(ref, elements, role, notes)
+            else:
+                self.publish_data(ref, notes, again=True)
+            publish = engine.publish_of(work.id)
+            return reference(publish.id, ref.role, via="live", **self._project_tag(engine))
 
         def reserve_publish(self, ref) -> dict:
             """Take the next publish version number of the work version ``ref`` names

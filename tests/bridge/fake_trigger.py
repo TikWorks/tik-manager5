@@ -438,6 +438,7 @@ def install(monkeypatch, version="3.1.0"):
         SHAPE_AUTHOR="shape_author",
         EXTENSIONS={
             "weights": (".trw",),
+            "animation": (".tra",),
             "face_scheme": (".json",),
             "shape_author": (".usdc", ".usda"),
         },
