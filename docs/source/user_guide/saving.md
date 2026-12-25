@@ -112,3 +112,8 @@ Tik Manager remembers the places for each tool and project, and offers them the 
 
 A tool may publish a file beside a row's work without a row of its own. Auto Face does so with the skin's
 texture: it is published as it is (a snapshot publish) in the Model row's category.
+
+A tool may also add a row when an option asks for one. With its Line-up option on, Auto Face adds a
+**Line-up** row: a Maya scene with a camera for each photo, saved and published like any scene, which reads
+the published Model as a reference. The poses it keys on the rig's controls are saved with the Rig row's
+work, as the rig's other data is.

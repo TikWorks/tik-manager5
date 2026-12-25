@@ -669,6 +669,28 @@ def test_save_new_work_brings_a_local_file_in_with_its_payloads(trigger, project
         vcs.new_work_from_file("weights", "x", local / "missing.trw")
 
 
+def test_a_local_file_comes_in_with_the_files_that_lie_beside_it(trigger, project, tmp_path):
+    """An Animation action keeps its clip as a file beside its data file."""
+    vcs = provider.register()()
+    parse = fake_trigger.parse
+    _started(trigger, project)
+    local = tmp_path / "local"
+    local.mkdir()
+    (local / "anna_poses.tra").write_text("{}")
+    (local / "anna_poses.atom").write_bytes(b"the clip")
+    ref = vcs.new_work_from_file(
+        "animation", "anna", local / "anna_poses.tra", also=[local / "anna_poses.atom"]
+    )
+    data = vcs.resolve(parse(ref)).path
+    assert data.name == "anna_poses.tra"
+    assert data.with_suffix(".atom").read_bytes() == b"the clip"
+    assert vcs.check(parse(ref)) == ""
+    with pytest.raises(LookupError, match="there is no file"):
+        vcs.new_work_from_file(
+            "animation", "ben", local / "anna_poses.tra", also=[local / "missing.atom"]
+        )
+
+
 def test_references_need_a_project(trigger, project, monkeypatch):
     vcs = provider.register()()
     trigger.host.session.file_path = Path(project["root"]).parent / "nowhere_v001.tr"

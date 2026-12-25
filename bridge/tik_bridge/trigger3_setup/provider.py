@@ -759,22 +759,29 @@ def provider_class():
 
             return self._new_stream(kind, name, fill, "New %s from Trigger" % (kind or "data"))
 
-        def new_work_from_file(self, kind: str, name: str, path, beside=None, place=None) -> str:
+        def new_work_from_file(
+            self, kind: str, name: str, path, beside=None, place=None, also=()
+        ) -> str:
             """Save New Work over a plain file: as :meth:`new_work`, but v001 is the file
             at ``path``, keeping its name, with ``beside`` (the folder the action keeps
-            next to it: the weights payloads) as the folder named after it. With a
-            ``place`` set beforehand (:meth:`place_slots`) nothing is asked."""
+            next to it: the weights payloads) as the folder named after it, and the
+            files of ``also`` (an animation's clip) next to it under their own names.
+            With a ``place`` set beforehand (:meth:`place_slots`) nothing is asked."""
             source = str(path)
+            others = [str(other) for other in also]
             if place is not None and engine_for(str(place.get("root") or "")) is None:
                 raise LookupError("%s is no Tik Manager project" % place.get("root"))
-            if not os.path.isfile(source):
-                raise LookupError("there is no file at %s" % source)
+            for needed in [source] + others:
+                if not os.path.isfile(needed):
+                    raise LookupError("there is no file at %s" % needed)
 
             def fill(folder: str) -> None:
                 target = os.path.join(folder, os.path.basename(source))
                 shutil.copyfile(source, target)
                 if beside is not None and os.path.isdir(str(beside)):
                     shutil.copytree(str(beside), os.path.splitext(target)[0])
+                for other in others:
+                    shutil.copyfile(other, os.path.join(folder, os.path.basename(other)))
 
             return self._new_stream(
                 kind, name, fill, "%s from Trigger" % os.path.basename(source), place
