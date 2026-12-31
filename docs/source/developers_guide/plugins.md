@@ -311,7 +311,14 @@ and never makes or chooses a category. The saving verbs then take a place and as
 - `save_new_work(host, place=place, name=name)` for the Trigger session itself;
 - `publish_snapshot(place, name, path, notes)` publishes one file as it is, with no work.
 
-Every one of them returns a reference, and raises `LookupError` with Tik Manager's own
+A name that is there already gets its next version. To ask the artist first,
+`works_there(places, slots)` (each slot with the `name` its work gets) lists the slots whose
+work exists: `{"key", "label", "keeps"}`, `label` its latest work version and `keeps` why that
+one cannot be saved over (someone else saved it), or `""`. `over_latest(places)` returns places
+with which the same verbs save over that latest work version instead, as Save does; a version
+that may not change still gets the next one. A publish is a new publish version either way.
+
+Every one of the saving verbs returns a reference, and raises `LookupError` with Tik Manager's own
 sentence when it is refused, so the tool can say which file was not saved and which were.
 
 ## Approval

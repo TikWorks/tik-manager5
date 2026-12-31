@@ -34,6 +34,10 @@ class DocumentHandler:
             raise RuntimeError("the document was not saved, so no version was made")
         return None
 
+    def save(self, path: str) -> None:
+        """The document written over a work version that is there (``Engine.save``)."""
+        self.save_as(path)
+
     def version(self) -> str:
         return ""
 

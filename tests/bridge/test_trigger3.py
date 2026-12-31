@@ -1988,3 +1988,169 @@ def test_a_snapshot_without_notes_gets_the_provider_s_own(trigger, project, tmp_
     found = fake_trigger.parse(published)
     version = project["engine"].resolve(found.item, None, via="live")
     assert version.body["notes"] == "anna_skin.png from Trigger"
+
+
+# -- a run made again under the same name ------------------------------------------------------
+
+_AGAIN = [
+    {"key": "model", "label": "Model", "kind": "model", "name": "anna"},
+    {"key": "shapes", "label": "Shape Author", "kind": "shape_author", "name": "anna"},
+    {"key": "rig", "label": "Rig", "kind": "session", "name": "anna"},
+]
+
+
+@pytest.fixture
+def filing(trigger, project, tmp_path, monkeypatch):
+    """``run(text, over)`` files a whole character ``anna`` at one place, as Auto Face
+    does, every file holding ``text``; ``versions()`` is what the works then hold."""
+    from .conftest import FakeHandler
+
+    engine = project["engine"]
+    engine.set_setting(
+        "categories", "Animation", {"type": "shot", "validations": [], "extracts": []}
+    )
+    vcs = provider.register()()
+
+    def run(text, over=False):
+        trigger.host.session = fake_trigger.TriggerSession()
+        scene = FakeHandler(text)
+        monkeypatch.setattr(provider, "scene_handler", lambda: scene)
+        monkeypatch.setattr(provider, "scene_path", lambda: scene.scene or "")
+        places = {slot["key"]: _place(project) for slot in _AGAIN}
+        place = (vcs.over_latest(places) if over else places)["rig"]
+        made = {"model": vcs.new_scene_work(place, "anna")}
+        made["model publish"] = vcs.publish_scene("The model")
+
+        def save(path):
+            Path(path).write_text(text)
+            return True
+
+        made["shapes"] = vcs.new_document_work("shape_author", "anna", save, place=place)
+        made["shapes publish"] = vcs.publish_document(
+            fake_trigger.parse(made["shapes"]), None, "The shapes"
+        )
+        folder = tmp_path / text
+        payload = folder / "anna_weights" / f"{text}.twb"
+        payload.parent.mkdir(parents=True)
+        payload.write_text(text)
+        for name in ("anna_weights.trw", "anna_poses.tra", "anna_skin.png"):
+            (folder / name).write_text(text)
+        made["texture publish"] = vcs.publish_snapshot(place, "anna_skin", folder / "anna_skin.png")
+        made["weights"] = vcs.new_work_from_file(
+            "weights", "anna", folder / "anna_weights.trw", folder / "anna_weights", place=place
+        )
+        made["poses"] = vcs.new_work_from_file(
+            "animation", "anna", folder / "anna_poses.tra", place=place
+        )
+        trigger.host.session.guides.modules = [text]
+        made["session"] = vcs.save_new_work(trigger.host, place=place, name="anna")
+        engine.refresh()
+        return made
+
+    def versions():
+        engine.refresh()
+        works = engine.children(project["category"].id, "work")
+        return {
+            (work.body["dcc"], work.body["name"]): (
+                [v.body["number"] for v in engine.index.work_versions(work.id)],
+                len(engine.index.publish_versions(engine.publish_of(work.id).id))
+                if engine.publish_of(work.id)
+                else 0,
+            )
+            for work in works
+        }
+
+    def read(ref):
+        return Path(str(vcs.resolve(fake_trigger.parse(ref)).path))
+
+    return types.SimpleNamespace(vcs=vcs, run=run, versions=versions, read=read)
+
+
+def _there(filing, project):
+    return filing.vcs.works_there({slot["key"]: _place(project) for slot in _AGAIN}, _AGAIN)
+
+
+def test_works_there_says_the_latest_version_of_each_slot(filing, project):
+    assert _there(filing, project) == []
+    filing.run("one")
+    assert _there(filing, project) == [
+        {"key": "model", "label": "anim_Animation_anna v001", "keeps": ""},
+        {"key": "shapes", "label": "anim_Animation_anna v001", "keeps": ""},
+        # the weights and the poses are the first two versions of the rig's work
+        {"key": "rig", "label": "anim_Animation_anna v003", "keeps": ""},
+    ]
+    others = [dict(slot, name="ben") for slot in _AGAIN]
+    places = {slot["key"]: _place(project) for slot in others}
+    assert filing.vcs.works_there(places, others) == []
+
+
+def test_a_run_made_again_makes_next_versions(filing):
+    filing.run("one")
+    before = filing.versions()
+    filing.run("two")
+    after = filing.versions()
+    for work, (numbers, publishes) in before.items():
+        assert len(after[work][0]) == 2 * len(numbers), work
+        assert after[work][1] == 2 * publishes, work
+
+
+def test_over_latest_saves_over_what_the_last_run_made(filing, trigger, project):
+    first = filing.run("one")
+    before = filing.versions()
+    second = filing.run("two", over=True)
+
+    # The same work versions, each stream over its own, and a publish of each again.
+    after = filing.versions()
+    assert {work: numbers for work, (numbers, _) in after.items()} == {
+        work: numbers for work, (numbers, _) in before.items()
+    }
+    assert {work: count for work, (_, count) in after.items()} == {
+        work: 2 * count for work, (_, count) in before.items()
+    }
+    for what in ("model", "shapes", "weights", "poses", "session"):
+        assert second[what] == first[what], what
+    for what in ("model", "shapes", "weights", "poses"):
+        assert filing.read(second[what]).read_text() == "two", what
+    for what in ("shapes publish", "texture publish"):
+        assert filing.read(second[what]).read_text() == "two", what
+    assert "two" in Path(second["session"]).read_text()
+    # Nothing of the old weights stays beside the new ones.
+    weights = filing.read(second["weights"])
+    assert [p.name for p in (weights.parent / "anna_weights").iterdir()] == ["two.twb"]
+    # Tik Manager's record is of what is there now, so nothing reads as changed.
+    engine = project["engine"]
+    for work in engine.children(project["category"].id, "work"):
+        for version in engine.index.work_versions(work.id):
+            assert not engine.scene_changed(version.id), version.body["scene_path"]
+    # What was published first is kept as it was.
+    skin = fake_trigger.parse(second["texture publish"])
+    pinned = fake_trigger.ItemRef(skin.scheme, skin.item, dict(skin.query, v="1"))
+    pinned.query.pop("via")
+    assert Path(str(filing.vcs.resolve(pinned).path)).read_text() == "one"
+
+
+def test_over_latest_with_nothing_there_makes_the_works(filing):
+    filing.run("one", over=True)
+    assert all(numbers[0] == 1 for numbers, _count in filing.versions().values())
+
+
+def test_over_latest_never_saves_over_someone_else_s(filing, project, monkeypatch):
+    filing.run("one")
+    before = filing.versions()
+    engine = project["engine"]
+    monkeypatch.setattr(type(engine.principal), "is_me", lambda self, author: False)
+    there = _there(filing, project)
+    assert len(there) == 3 and all(work["keeps"].startswith("saved by ") for work in there)
+    filing.run("two", over=True)
+    after = filing.versions()
+    assert all(len(after[work][0]) == 2 * len(before[work][0]) for work in before)
+
+
+def test_a_document_goes_over_the_last_version_only(filing):
+    filing.run("one")
+    filing.run("two")
+    third = filing.run("three", over=True)
+    ref = fake_trigger.parse(third["shapes"])
+    assert ref.work_version == 2
+    ref.query["wv"] = "1"
+    assert Path(str(filing.vcs.resolve(ref).path)).read_text() == "one"

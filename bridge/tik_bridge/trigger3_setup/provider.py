@@ -214,6 +214,49 @@ def _placed(place: dict, name: str, notes: str = "") -> dict:
     }
 
 
+def _latest_holding(engine, category_id: str, name: str, dcc: str, extensions):
+    """The latest work version of the work ``name`` that is one of ``extensions`` (a
+    folder: that holds such a file at its top), or None. A rig's session and its data
+    streams of the same name are versions of one work, told apart by what they hold."""
+    work = documents.find_work(engine, category_id, name, dcc)
+    if work is None:
+        return None
+    wanted = {str(extension).lower() for extension in extensions}
+
+    def holds(version) -> bool:
+        if version.body.get("folder"):
+            tops = [rel for rel in version.body.get("scene_files") or () if "/" not in rel]
+            return any(os.path.splitext(rel)[1].lower() in wanted for rel in tops)
+        return str(version.body.get("file_format") or "").lower() in wanted
+
+    found = [v for v in engine.index.work_versions(work.id) if holds(v)]
+    return max(found, key=_number) if found else None
+
+
+def _kept_reason(engine, version) -> str:
+    """Why ``version`` is not saved over, in a few words; ``""`` when it may be."""
+    if not engine.increment_reason(version.id):
+        return ""
+    author = version.body.get("author")
+    if not engine.principal.is_me(author):
+        return "saved by %s" % author
+    if engine.is_frozen(version.id):
+        return "its publish holds no copy of it"
+    return "it is on another machine"
+
+
+def _to_overwrite(engine, place: Optional[dict], name: str, dcc: str, extensions):
+    """The work version a ``place`` of ``over_latest`` has its verb save over, or None: the
+    place asks for a next version, there is none yet, or the latest may not change."""
+    if not (place or {}).get("over"):
+        return None
+    engine.refresh()  # someone else may have saved a later one
+    version = _latest_holding(engine, str(place["category_id"]), name.strip(), dcc, extensions)
+    if version is None or _kept_reason(engine, version):
+        return None
+    return version
+
+
 def _pop_error(host, text: str, detail: str = "") -> None:
     host.feedback.pop_error("Tik Manager", text, detail)
 
@@ -420,12 +463,16 @@ def provider_class():
                 _pop_error(host, f"{root} is no Tik Manager project")
                 return ""
             session = Session(engine, Trigger3Handler(host))
-            result = session.new_work(
-                str(chosen["category_id"]),
-                str(chosen.get("name") or "").strip(),
-                notes=str(chosen.get("notes") or "").strip(),
-                file_format=".tr",
-            )
+            over = _to_overwrite(engine, place, name, DATA_DCC, (".tr",))
+            if over is not None:
+                result = session.save_over(over.id)
+            else:
+                result = session.new_work(
+                    str(chosen["category_id"]),
+                    str(chosen.get("name") or "").strip(),
+                    notes=str(chosen.get("notes") or "").strip(),
+                    file_format=".tr",
+                )
             if not result.ok:
                 _pop_error(host, result.message, "\n".join(result.details))
                 return ""
@@ -899,6 +946,12 @@ def provider_class():
             engine = engine_for(root)
             if engine is None:
                 raise LookupError("%s is no Tik Manager project" % root)
+            over = _to_overwrite(engine, place, name, handler.name, handler.formats)
+            if over is not None:
+                record = engine.save(over.id, handler)
+                return reference(
+                    record.parent_id, kind, wv=_number(record), **self._project_tag(engine)
+                )
             category_id = str(chosen["category_id"])
             work_name = str(chosen.get("name") or "").strip()
             work = documents.find_work(engine, category_id, work_name, handler.name)
@@ -968,6 +1021,11 @@ def provider_class():
                 folder = os.path.join(scratch, work_name or kind or "data")
                 os.makedirs(folder)
                 fill(folder)
+                extensions = kinds.EXTENSIONS.get(kind) or _tool_extensions(kind)
+                over = _to_overwrite(engine, place, name, DATA_DCC, extensions)
+                if over is not None:
+                    engine.save(over.id, _CopiedFrom(folder))
+                    return reference(over.parent_id, kind, wv=_number(over), **tag)
                 work, version, _created = engine.create_work_from_file(
                     str(chosen["category_id"]),
                     work_name,
@@ -981,17 +1039,17 @@ def provider_class():
 
         # -- several works set at once -------------------------------------------------
 
-        def _slot_work(self, kind: str) -> Tuple[str, str]:
-            """``(application, format)`` of the work a slot of ``kind`` becomes: a
-            session is Trigger's, a model the scene of the application this runs in, a
-            document its tool's."""
+        def _slot_work(self, kind: str) -> Tuple[str, tuple]:
+            """``(application, formats)`` of the work a slot of ``kind`` becomes, what is
+            written first: a session is Trigger's, a model the scene of the application
+            this runs in, a document its tool's."""
             if kind == kinds.SESSION:
-                return DATA_DCC, ".tr"
+                return DATA_DCC, (".tr",)
             if kind in DOCUMENT_DCCS or _tool_extensions(kind):
                 handler, extension = self._document(kind, None)
-                return handler.name, extension
+                return handler.name, handler.formats or (extension,)
             handler = scene_handler()
-            return handler.name, handler.formats[0]
+            return handler.name, tuple(handler.formats)
 
         def place_slots(self, tool: str, slots: list, name: str = "") -> dict:
             """Where each of ``tool``'s ``slots`` (``{"key", "label", "kind"}``) goes,
@@ -1002,13 +1060,13 @@ def provider_class():
             home, _ctx = self._home()
             asked = []
             for slot in slots:
-                dcc, extension = self._slot_work(str(slot.get("kind") or ""))
+                dcc, formats = self._slot_work(str(slot.get("kind") or ""))
                 asked.append(
                     {
                         "key": slot["key"],
                         "label": str(slot.get("label") or slot["key"]),
                         "dcc": dcc,
-                        "file_format": extension,
+                        "file_format": formats[0],
                     }
                 )
             answer = picker.ask_slots(home, tool, asked, name)
@@ -1024,6 +1082,37 @@ def provider_class():
                 },
             }
 
+        def works_there(self, places: dict, slots: list) -> list:
+            """The slots (``{"key", "kind", "name"}``) whose work is at its place already:
+            ``{"key", "label", "keeps"}``, the label its latest work version
+            (``anna_Rig_anna v002``) and ``keeps`` why that one is not saved over."""
+            out = []
+            for slot in slots:
+                place = places.get(slot["key"])
+                if not place:
+                    continue
+                engine = engine_for(str(place.get("root") or ""))
+                if engine is None:
+                    raise LookupError("%s is no Tik Manager project" % place.get("root"))
+                engine.refresh()
+                dcc, formats = self._slot_work(str(slot.get("kind") or ""))
+                version = _latest_holding(
+                    engine, str(place["category_id"]), str(slot["name"]), dcc, formats
+                )
+                if version is None:
+                    continue
+                label = "%s v%03d" % (engine.label(version.parent_id), _number(version))
+                out.append(
+                    {"key": slot["key"], "label": label, "keeps": _kept_reason(engine, version)}
+                )
+            return out
+
+        def over_latest(self, places: dict) -> dict:
+            """``places`` whose verbs save over the latest work version of what is there,
+            as Save does (decision 0018), where they make the next one otherwise. What is
+            published from it is a new publish version all the same."""
+            return {key: dict(place, over=True) for key, place in places.items()}
+
         def _scene_session(self, root: str) -> Session:
             engine = engine_for(root)
             if engine is None:
@@ -1035,9 +1124,14 @@ def provider_class():
             the application's own Save New Work does; its reference. Raises LookupError
             with Tik Manager's sentence when it is refused."""
             session = self._scene_session(str(place.get("root") or ""))
-            result = session.new_work(
-                str(place.get("category_id") or ""), name.strip(), notes=notes
-            )
+            handler = session.handler
+            over = _to_overwrite(session.engine, place, name, handler.name, handler.formats)
+            if over is not None:
+                result = session.save_over(over.id)
+            else:
+                result = session.new_work(
+                    str(place.get("category_id") or ""), name.strip(), notes=notes
+                )
             if not result.ok:
                 raise LookupError("\n".join([result.message, *result.details]))
             record = result.work_version
@@ -1159,6 +1253,7 @@ def provider_class():
             reference and never goes by the file's old name. Nothing is asked. Raises
             LookupError with Tik Manager's sentence when it is refused."""
             from tik_manager5.core.errors import TikError
+            from tik_manager5.engine.works import dcc_for_file
 
             source = str(path)
             engine = engine_for(str(place.get("root") or ""))
@@ -1168,12 +1263,20 @@ def provider_class():
                 raise LookupError("there is no file at %s" % source)
             said = notes.strip() or "%s from Trigger" % os.path.basename(source)
             try:
-                work, _version, _published = engine.direct_publish(
-                    str(place.get("category_id") or ""), name.strip(), source, said
-                )
+                extension = os.path.splitext(source)[1]
+                over = _to_overwrite(engine, place, name, dcc_for_file(source), (extension,))
+                if over is not None:
+                    engine.save(over.id, _CopiedFrom(source))
+                    engine.publish_snapshot(over.id, said)
+                    work_id = over.parent_id
+                else:
+                    work, _version, _published = engine.direct_publish(
+                        str(place.get("category_id") or ""), name.strip(), source, said
+                    )
+                    work_id = work.id
             except (ValueError, OSError, TikError) as error:
                 raise LookupError(str(error) or type(error).__name__) from error
-            publish = engine.publish_of(work.id)
+            publish = engine.publish_of(work_id)
             return reference(publish.id, "snapshot", via="live", **self._project_tag(engine))
 
         def publish_document(self, ref, extras=None, notes: str = "") -> str:
