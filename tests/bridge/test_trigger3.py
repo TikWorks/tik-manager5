@@ -1788,6 +1788,44 @@ def test_the_open_scene_is_saved_as_a_work_and_published(trigger, project, monke
     assert vcs.describe(found).number == 1
 
 
+def test_what_is_filed_beside_a_work_scene_resolves_after_a_new_scene(
+    trigger, project, tmp_path, monkeypatch
+):
+    # Arda's case (Auto Face): no Trigger session, and the model just saved is the open
+    # scene. The rig is then built in a new scene, from the references alone.
+    from .conftest import FakeHandler
+
+    scene = FakeHandler("six meshes")
+    monkeypatch.setattr(provider, "scene_handler", lambda: scene)
+    monkeypatch.setattr(provider, "scene_path", lambda: scene.scene or "")
+    project["engine"].set_setting(
+        "categories", "Animation", {"type": "shot", "validations": [], "extracts": []}
+    )
+    vcs = provider.register()()
+    assert trigger.host.session_path == ""
+
+    def save(path):
+        Path(path).write_text("{}")
+        return True
+
+    data = tmp_path / "anna_weights.trw"
+    data.write_text("{}")
+    work = vcs.new_scene_work(_place(project), "anna")
+    layout = vcs.new_document_work("face_scheme", "anna", save, place=_place(project))
+    made = {
+        "scene work": work,
+        "model": vcs.publish_scene("First model"),
+        "layout work": layout,
+        "layout": vcs.publish_document(fake_trigger.parse(layout), None, "First layout"),
+        "weights": vcs.new_work_from_file("weights", "anna", data, place=_place(project)),
+    }
+    assert provider.project_root(scene.scene)  # the open scene is in the project
+
+    scene.scene = None  # a new scene
+    for what, ref in made.items():
+        assert Path(str(vcs.resolve(fake_trigger.parse(ref)).path)).exists(), what
+
+
 def test_a_scene_that_is_no_work_is_not_published(trigger, project, monkeypatch):
     from .conftest import FakeHandler
 
