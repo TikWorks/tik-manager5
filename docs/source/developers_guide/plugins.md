@@ -304,7 +304,8 @@ and never makes or chooses a category. The saving verbs then take a place and as
 - `new_scene_work(place, name, notes)` saves the open scene as a new work, and
   `publish_scene(notes)` publishes it as its category says;
 - `new_document_work(kind, name, write, place=place)` and `publish_document(ref, extras, notes)`
-  for a tool's document, `extras` the files published with it;
+  for a tool's document, `extras` the files published with it, by element (a folder becomes a
+  bundle, its files the pieces);
 - `new_work_from_file(kind, name, path, beside=folder, place=place, also=[files])` for a data
   file: `beside` is the folder kept next to it, `also` are single files kept next to it;
 - `save_new_work(host, place=place, name=name)` for the Trigger session itself;
