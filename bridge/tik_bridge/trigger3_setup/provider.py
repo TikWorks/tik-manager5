@@ -96,12 +96,13 @@ def project_root(path: Optional[str]) -> Optional[str]:
     """The project ``path`` is in, else ``TIK_PROJECT_ROOT``'s, else the open DCC
     scene's (a Face Designer scheme or a Shape Author file made in an unsaved Trigger
     session belongs to the scene's project)."""
-    return (
-        find_project_root(path)
-        or os.environ.get("TIK_PROJECT_ROOT")
-        or find_project_root(scene_path())
-        or None
-    )
+    return session_root(path) or find_project_root(scene_path()) or None
+
+
+def session_root(path: Optional[str]) -> Optional[str]:
+    """The project ``path`` is in, else ``TIK_PROJECT_ROOT``'s: what still holds when
+    another scene is opened."""
+    return find_project_root(path) or os.environ.get("TIK_PROJECT_ROOT") or None
 
 
 def scene_path() -> str:
@@ -851,11 +852,12 @@ def provider_class():
         def _project_tag(self, engine) -> Dict[str, str]:
             """``{"project": <id>}`` when a reference into ``engine``'s project would not
             resolve from the session alone: the session is in another project, or in
-            none (a designer or Shape Author used without a saved Trigger session)."""
+            none (a designer or Shape Author used without a saved Trigger session). The
+            open scene does not count: a rig is built from the reference in a new one."""
             from tik.trigger import vcs
 
             root = engine_root(engine) or str(engine.project_root)
-            home = project_root(vcs.host.session_path)
+            home = session_root(vcs.host.session_path)
             if home and _same_root(home, root):
                 return {}
             project_id = engine.ctx.project_id()
