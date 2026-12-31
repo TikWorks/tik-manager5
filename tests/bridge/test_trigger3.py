@@ -1862,6 +1862,37 @@ def test_a_document_is_published_with_what_is_beside_it(trigger, project, tmp_pa
     assert pack.read_text() == "the pack"  # copied in, never moved
 
 
+def test_a_folder_beside_a_document_is_published_as_a_bundle(trigger, project, tmp_path):
+    # TikWorks' Identity: one file per filmed clip, each a piece a reader can name.
+    vcs = provider.register()()
+
+    def save(path):
+        Path(path).write_text("the identity")
+        return True
+
+    made = vcs.new_document_work("shape_author", "anna", save, place=_place(project))
+    fits = tmp_path / "fits"
+    fits.mkdir()
+    for clip in ("talk", "smile"):
+        (fits / (clip + ".npz")).write_text("fit of " + clip)
+    published = vcs.publish_document(fake_trigger.parse(made), {"fits": str(fits)}, "Two clips")
+    found = fake_trigger.parse(published)
+    version = project["engine"].resolve(found.item, None, via="live")
+    bundle = next(e for e in version.body["elements"] if e["role"] == "fits")
+    assert bundle["bundled"] and bundle["files"] == 2
+    assert sorted(bundle["pieces"]) == ["smile.npz", "talk.npz"]
+
+    def read(**query):
+        ref = fake_trigger.ItemRef(found.scheme, found.item, dict(found.query, **query))
+        return Path(str(vcs.resolve(ref).path))
+
+    # What an ingestor is handed: the element's folder.
+    folder = project["engine"].locate(version.id, "fits").path
+    assert sorted(item.name for item in Path(str(folder)).iterdir()) == ["smile.npz", "talk.npz"]
+    assert read(role="fits", piece="talk.npz").read_text() == "fit of talk"
+    assert sorted(item.name for item in fits.iterdir()) == ["smile.npz", "talk.npz"]
+
+
 def test_a_document_alone_is_published_as_it_is(trigger, project):
     vcs = provider.register()()
 

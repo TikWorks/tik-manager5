@@ -1111,9 +1111,10 @@ def provider_class():
             self, ref, elements, entry: str, notes: str, reserved: Optional[dict] = None
         ) -> str:
             """One publish of the work version ``ref`` names carrying ``elements``,
-            ``[(role, path)]``, each file copied in (Shape Author's working file and
-            its pack); ``entry`` is the role a reference without one reads. The work
-            version's file is recorded first, as :meth:`publish_data` does.
+            ``[(role, path)]``, each file copied in (Shape Author's working file and its
+            pack) and each folder as a bundle, its files the pieces; ``entry`` is the role
+            a reference without one reads. The work version's file is recorded first, as
+            :meth:`publish_data` does.
 
             ``reserved``: a number :meth:`reserve_publish` took for this work version;
             the publish takes that number. It stays taken if the publish fails, for a
@@ -1133,7 +1134,10 @@ def provider_class():
                 out = []
                 for role, path in elements:
                     target = os.path.join(str(directory), os.path.basename(str(path)))
-                    shutil.copy2(str(path), target)
+                    if os.path.isdir(str(path)):
+                        shutil.copytree(str(path), target)
+                    else:
+                        shutil.copy2(str(path), target)
                     out.append((role, target))
                 return out
 
@@ -1172,8 +1176,8 @@ def provider_class():
 
         def publish_document(self, ref, extras=None, notes: str = "") -> str:
             """One publish of a document's work version (:meth:`new_document_work`), with
-            ``extras`` (``{element: file}``, each copied in: Shape Author's pack beside
-            its working file) as elements of the same publish; the reference of the
+            ``extras`` (``{element: file or folder}``, each copied in: Shape Author's pack
+            beside its working file) as elements of the same publish; the reference of the
             publish, following its LIVE. A reader names the element it wants as the
             reference's role."""
             engine = self._engine(ref)
