@@ -49,7 +49,7 @@ Tik Manager looks in the usual install folders, the Windows registry and `PATH`.
 a variable to the program itself:
 
 `TIK_MAYA_EXE`, `TIK_HOUDINI_EXE`, `TIK_NUKE_EXE`, `TIK_BLENDER_EXE`, `TIK_3DSMAX_EXE`,
-`TIK_KRITA_EXE`, `TIK_PHOTOSHOP_EXE`, `TIK_SUBSTANCE_EXE`, `TIK_MARI_EXE`, `TIK_KATANA_EXE`,
+`TIK_KRITA_EXE`, `TIK_SUBSTANCE_EXE`, `TIK_MARI_EXE`, `TIK_KATANA_EXE`,
 `TIK_GAFFER_EXE`, `TIK_CINEMA4D_EXE`, `TIK_ZBRUSH_EXE`, `TIK_AFFINITY_EXE`.
 
 What Tik Manager writes into each application, and where, is on [its page](../installation.md#your-application).

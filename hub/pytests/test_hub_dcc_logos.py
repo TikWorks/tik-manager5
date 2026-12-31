@@ -21,7 +21,7 @@ TM4_LOGOS = (
     "blender",
     "3dsmax",
     "krita",
-    "photoshop",
+    "photoshop",  # not a DCC of TM5 (decision 0020), but imported TM4 works show it
     "substance",
     "mari",
     "katana",
@@ -41,7 +41,7 @@ def test_every_shipped_dcc_has_a_logo(qapp):
 
 def test_logos_are_named_by_dcc_id():
     names = {os.path.splitext(f)[0] for f in os.listdir(LOGO_DIR) if f.endswith(".png")}
-    assert names <= {*KNOWN_DCCS, "standalone"}
+    assert names <= {*KNOWN_DCCS, "standalone", "photoshop"}
 
 
 def test_any_spelling_of_a_dcc_finds_its_logo(qapp):

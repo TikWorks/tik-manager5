@@ -1,11 +1,10 @@
 """Affinity (new in TM5, TM5-98): Photo, Designer and Publisher 2, and Affinity 3.
 
 Affinity runs no Python, has no scripting interface and takes no plugins, so nothing of
-Tik Manager can run inside it, and no panel can talk to it the way Photoshop's does
-(decision 0015). The route chosen is the safest one that works: **file-based work,
-driven from Tik Manager's own Python**. This handler runs in the Affinity host
-(``tik_bridge.affinity_setup.host``), the hub attaches to it as to any DCC, and Affinity
-is only ever handed a file to open.
+Tik Manager can run inside it, and it has no extension system a panel could use. The
+route chosen is the safest one that works: **file-based work, driven from Tik Manager's
+own Python**. This handler runs in the Affinity host (``tik_bridge.affinity_setup.host``),
+the hub attaches to it as to any DCC, and Affinity is only ever handed a file to open.
 
 A work version is never edited in place (TM4's standalone works were, so a saved version
 could change after the fact). Opening one checks out a **working copy** into Tik

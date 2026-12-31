@@ -1,7 +1,7 @@
 """``tik dcc list`` and ``tik dcc install``: find the DCCs on this computer and install the
 Tik Manager integration into them.
 
-``tik dcc list [--json]`` shows each Maya, Houdini, Nuke, Blender, 3ds Max and Photoshop
+``tik dcc list [--json]`` shows each Maya, Houdini, Nuke, Blender and 3ds Max
 found, its version, the Python it embeds, whether that Python is new enough, where it was
 found and whether the integration is installed.
 
@@ -20,7 +20,7 @@ import json
 
 from tik_manager5.commands._common import CommandError
 from tik_manager5.integrations import DCCS, Host, detect
-from tik_manager5.integrations.detect import DISPLAY, MIN_PHOTOSHOP, MIN_PYTHON, MIN_ZBRUSH
+from tik_manager5.integrations.detect import DISPLAY, MIN_PYTHON, MIN_ZBRUSH
 from tik_manager5.integrations.install import (
     engine_path_for_dccs,
     find_bridge,
@@ -93,20 +93,16 @@ def run_list(args: argparse.Namespace, host: Host | None = None) -> int:
         _emit(args, json.dumps({"system": host.system, "dccs": rows}, indent=2) + "\n")
         return 0
     if not found:
-        print("No Maya, Houdini, Nuke, Blender, 3ds Max or Photoshop found.")
+        print("No Maya, Houdini, Nuke, Blender or 3ds Max found.")
         print("Set TIK_MAYA_EXE (and so on) to an executable if one is installed elsewhere.")
         return 0
     rows = [("DCC", "Python", "Runs Tik", "Integration", "Found in", "Executable")]
     for item in found:
-        if item.dcc == "photoshop":
-            python = "none (panel)"
-        elif item.python:
+        if item.python:
             python = item.python + ("" if item.python_from == "files" else " (typical)")
         else:
             python = "?"
-        if item.dcc == "photoshop":
-            too_old = f"no, needs {MIN_PHOTOSHOP}+"
-        elif item.dcc == "zbrush":
+        if item.dcc == "zbrush":
             too_old = f"no, needs {MIN_ZBRUSH}+"
         else:
             too_old = f"no, needs Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]}+"
@@ -207,7 +203,7 @@ def run_install(args: argparse.Namespace, host: Host | None = None, ask=input) -
     if args.json:
         print(json.dumps({"actions": [a.to_json() for a in actions]}, indent=2))
     elif not actions:
-        print("No Maya, Houdini, Nuke, Blender, 3ds Max or Photoshop found; nothing to do.")
+        print("No Maya, Houdini, Nuke, Blender or 3ds Max found; nothing to do.")
     else:
         for action in actions:
             detail = ", ".join(action.paths) if action.paths else action.note

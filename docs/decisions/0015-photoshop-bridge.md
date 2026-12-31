@@ -1,6 +1,7 @@
 # 0015: Photoshop through a UXP panel and a host outside it
 
-Status: accepted on 2026-10-15 (TM5-96).
+Status: superseded by 0020 on 2026-12-31: Tik Manager 5 no longer supports Photoshop. Was
+accepted on 2026-10-15 (TM5-96). The code is in the history before that change.
 
 ## Context
 

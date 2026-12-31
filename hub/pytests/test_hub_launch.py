@@ -198,6 +198,26 @@ def test_open_uses_the_dccs_profile(opened):
     assert started["env"]["TIK_TASK_ID"] == info["anim_task_id"]
 
 
+def test_a_work_of_an_application_tm5_does_not_drive_opens_as_a_file(opened, monkeypatch):
+    """TM4's Photoshop works (decision 0020): opened as files, no launch is tried."""
+    window, info = opened
+    window.reveal(info["anim_category_id"], info["anim_work_id"])
+    window.settle()
+    window.works_panel.versions.setCurrentRow(0)
+    window.settle()
+    version = window.works_panel.selected_version()
+    work = dict(window.works_panel.selected_work(), dcc="Photoshop")
+    monkeypatch.setattr(window.works_panel, "selected_work", lambda: work)
+    scene = os.path.splitext(version["abs_path"])[0] + ".psd"
+    with open(scene, "w") as f:
+        f.write("")
+    viewed = []
+    monkeypatch.setattr(window, "view_file", viewed.append)
+    window.open_version(dict(version, abs_path=scene))
+    assert viewed == [scene]
+    assert not window.started
+
+
 def test_a_launched_dcc_attaches_on_its_own_and_lets_go_when_closed(opened, qtbot, monkeypatch):
     window, info = opened
     from tik_manager5_hub import actions, launching

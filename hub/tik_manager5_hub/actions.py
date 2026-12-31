@@ -40,6 +40,7 @@ from tik_manager5_hub.api import HubError
 from tik_manager5_hub.dccs import (
     display_name,
     has_scene_for,
+    is_known_dcc,
     normalise_dcc,
     open_with_viewer,
     reveal,
@@ -887,8 +888,9 @@ class VersionActions:
         if not scene or not os.path.exists(scene):
             self.set_status("The scene file is missing on disk.", error=True)
             return
-        if not dcc or dcc == "standalone":
-            # A file in the viewer set for its type; a folder work in the file browser.
+        if not dcc or dcc == "standalone" or not is_known_dcc(dcc):
+            # A file in the viewer set for its type; a folder work in the file browser. So
+            # do works of an application Tik Manager does not drive (TM4's Photoshop ones).
             if os.path.isfile(scene):
                 self.view_file(scene)
             else:

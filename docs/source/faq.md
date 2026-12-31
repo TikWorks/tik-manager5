@@ -97,6 +97,11 @@ files are moved.
 Yes, as they are. Extensions with their own Qt menus need a [small port](developers_guide/tm4_plugins.md).
 :::
 
+:::{dropdown} Is Photoshop supported?
+No, not in Tik Manager 5. Your Photoshop works still come along and open from the hub, and a new `.psd` comes in with
+**New Work from File**. For painting with a menu of its own, see [Krita](installation/krita.md).
+:::
+
 ## Troubleshooting
 
 If you do not find it here, **Help > Report a Problem...** in the hub copies what we need to know and opens the

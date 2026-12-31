@@ -181,7 +181,7 @@ Options:
 ## `tik dcc`
 
 ```text
-``tik dcc list [--json]`` shows each Maya, Houdini, Nuke, Blender, 3ds Max and Photoshop
+``tik dcc list [--json]`` shows each Maya, Houdini, Nuke, Blender and 3ds Max
 found, its version, the Python it embeds, whether that Python is new enough, where it was
 found and whether the integration is installed.
 
@@ -211,7 +211,7 @@ install (or with --uninstall remove) the integration
 
 Arguments:
 
-- `[NAME]`: any of maya, houdini, nuke, blender, 3dsmax, krita, photoshop, substance, mari, katana, gaffer, cinema4d, zbrush, affinity, trigger3
+- `[NAME]`: any of maya, houdini, nuke, blender, 3dsmax, krita, substance, mari, katana, gaffer, cinema4d, zbrush, affinity, trigger3
 
 Options:
 

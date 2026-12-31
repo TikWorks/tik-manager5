@@ -48,6 +48,7 @@ with a note. Try it on a copy first ([testing-on-windows.md](https://github.com/
 | LIVE and PROMOTED folders | Live and promoted pointers | See below |
 | Validators, extractors, ingestors in `<dcc>/validation`, `extract`, `ingest` | The same plugins, adapted | They load unchanged; see the [developer guide](../developers_guide/tm4_plugins.md) |
 | Extensions (Qt menus inside the DCC) | `Extension` plugins in the hub's Tools menu | TM4 extensions are listed as skipped; port each one |
+| Photoshop works | The same works | They keep their name and versions, and open as files in Photoshop. Tik Manager 5 has no Photoshop panel, so saving and publishing from inside Photoshop is gone |
 
 ## Users become people and roles
 

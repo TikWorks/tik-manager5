@@ -176,8 +176,8 @@ def test_the_batch_interpreter_is_found_beside_the_dcc(tmp_path, monkeypatch):
     assert batch_python("maya", detect=found, python="/y/mayapy") == "/y/mayapy"
     with pytest.raises(HeadlessError, match="no mayapy found for maya"):
         batch_python("maya", detect=lambda d: [], env={})
-    with pytest.raises(HeadlessError, match="cannot publish photoshop headless"):
-        batch_python("photoshop", env={})
+    with pytest.raises(HeadlessError, match="cannot publish affinity headless"):
+        batch_python("affinity", env={})
 
 
 def test_each_dcc_runs_the_batch_module_its_own_way():

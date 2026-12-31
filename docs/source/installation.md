@@ -130,7 +130,6 @@ pages say what is particular to each application.
 | ![](/images/dcc/logos/krita.png){width=20px} [Krita](installation/krita.md) | 5.2 or newer | menu |
 | ![](/images/dcc/logos/cinema4d.png){width=20px} [Cinema 4D](installation/cinema4d.md) | 2023 or newer | menu |
 | ![](/images/dcc/logos/zbrush.png){width=20px} [ZBrush](installation/zbrush.md) | 2026 or newer | ZPlugin menu |
-| ![](/images/dcc/logos/photoshop.png){width=20px} [Photoshop](installation/photoshop.md) | 2023 (24.4) or newer | panel |
 | ![](/images/dcc/logos/affinity.png){width=20px} [Affinity](installation/affinity.md) | 2 and 3 | its own program |
 
 ![](/images/dcc/logos/trigger3.png){width=20px} [Trigger](installation/trigger.md), the rigging tool for Maya, has a page of its own. Unreal is not available yet.
@@ -188,7 +187,6 @@ installation/gaffer
 installation/krita
 installation/cinema4d
 installation/zbrush
-installation/photoshop
 installation/affinity
 installation/trigger
 ```

@@ -42,10 +42,6 @@ running:
   ``tik_trigger3.mod`` in Maya's user modules folder that puts that folder on
   ``TRIGGER_PLUGIN_PATH``. Trigger runs inside Maya, so nothing is
   detected: it is installed only when named (``tik dcc install trigger3``).
-- Photoshop: the Tik Manager 5 panel (UXP), its ``.ccx`` and the launcher of the host it
-  talks to, in Tik Manager's Photoshop folder (``%LOCALAPPDATA%\\Tik\\photoshop``);
-  the ``.ccx`` is then added to Photoshop with Adobe's plugin installer when Creative
-  Cloud has it (every Photoshop version shares the one panel).
 
 Running it again rewrites the same files. Removing takes out only what it wrote.
 
@@ -87,8 +83,6 @@ _ZBRUSH_ASSETS = re.compile(r"^(?:Maxon )?ZBrush (\d{4})\S*_[0-9A-Fa-f]{6,}$", r
 _C4D_PREF = re.compile(r"^(?:Maxon )?Cinema 4D (\S+?)_[0-9A-Fa-f]{6,}$", re.IGNORECASE)
 #: The bridge module of each DCC's setup (``3dsmax`` is not a Python name).
 _SETUP_MODULES = {"3dsmax": "max_setup"}
-#: Whether a Photoshop install also runs Adobe's plugin installer (tests turn it off).
-PHOTOSHOP_REGISTER: dict = {"enabled": True}
 #: What the file (or Krita's plugin folder) is called in the DCCs that import it by name,
 #: and what installs before 5.0.0a3 called it.
 _MENU_NAMES = ("tik_manager5_menu", "tik_manager5")
@@ -332,11 +326,6 @@ def tik_app_dir(host: Host, app: str) -> Path:
     return host.home / ".local" / "share" / "tik" / app
 
 
-def photoshop_dir(host: Host) -> Path:
-    """Tik Manager's Photoshop folder: the panel, its ``.ccx`` and the host launcher."""
-    return tik_app_dir(host, "photoshop")
-
-
 def zbrush_dir(host: Host) -> Path:
     """Tik Manager's ZBrush folder: the start-up script ZBrush runs from
     ``ZBRUSH_PLUGIN_PATH``."""
@@ -407,9 +396,6 @@ def targets(host: Host, dcc: str, installs: Sequence[DccInstall]) -> list[Target
     if dcc == "krita":
         folder = krita_dir(host)
         return [Target(dcc, name, folder / "pykrita")] if mine or folder.is_dir() else []
-    if dcc == "photoshop":
-        folder = photoshop_dir(host)
-        return [Target(dcc, name, folder)] if mine or folder.is_dir() else []
     if dcc == "cinema4d":
         return [
             Target(dcc, f"{name} {_C4D_PREF.match(f.parent.name).group(1)}", f)
@@ -547,11 +533,6 @@ def _install_one(host: Host, target: Target, bridge: Path, engine_path: str) -> 
                 paths = [*paths, setup.install_maya_module(modules, folder)]
         elif target.dcc == "affinity":
             paths = list(setup.install(folder, str(bridge), engine_path))
-        elif target.dcc == "photoshop":
-            paths = list(setup.install(folder, str(bridge), engine_path))
-            if PHOTOSHOP_REGISTER.get("enabled"):
-                note = setup.register(paths[1])
-                return Action(target.dcc, target.label, "installed", paths, note=note)
         else:
             paths = [
                 setup.install_addon(str(target.folder / "addons"), str(bridge), engine_path),
@@ -567,8 +548,8 @@ def uninstall(
 ) -> list[Action]:
     """Remove what ``install`` wrote, from every user folder it could have written to.
 
-    Removes the files of Maya, Houdini, 3ds Max, Blender, Krita, Substance, Mari, Gaffer
-    and Photoshop itself; the other DCCs' setup modules know what they wrote, so without a
+    Removes the files of Maya, Houdini, 3ds Max, Blender, Krita, Substance, Mari and
+    Gaffer itself; the other DCCs' setup modules know what they wrote, so without a
     bridge Nuke, Katana, Cinema 4D, ZBrush, Affinity and Trigger are skipped.
     """
     actions: list[Action] = []
@@ -632,23 +613,6 @@ def _uninstall_one(host: Host, target: Target, bridge: Path | None) -> Action:
                 if _is_ours(path):
                     path.unlink()
                     removed.append(str(path))
-        elif target.dcc == "photoshop":
-            removed = []
-            for name in ("plugin", "tik_manager5.ccx", "tik_photoshop.vbs"):
-                path = folder / name
-                if path.is_dir():
-                    _remove_tree(path)
-                    removed.append(str(path))
-                elif path.is_file():
-                    path.unlink()
-                    removed.append(str(path))
-            app = folder / "Tik Manager Photoshop.app"
-            if app.is_dir():
-                _remove_tree(app)
-                removed.append(str(app))
-            if removed and bridge is not None and PHOTOSHOP_REGISTER.get("enabled"):
-                note = _setup_module(bridge, "photoshop").unregister()
-                return Action(target.dcc, target.label, "removed", removed, note=note)
         elif target.dcc in ("cinema4d", "zbrush", "affinity", "trigger3"):
             if bridge is None:
                 return Action(target.dcc, target.label, "skipped", note="no bridge to read")
@@ -713,8 +677,6 @@ def is_installed(host: Host, install: DccInstall) -> bool:
     if install.dcc == "nuke":
         init = nuke_dir(host) / "init.py"
         return init.is_file() and "# Tik Manager 5 [Start]" in init.read_text(errors="replace")
-    if install.dcc == "photoshop":
-        return (photoshop_dir(host) / "plugin" / "tik.json").is_file()
     if install.dcc == "gaffer":
         return (gaffer_startup_dir(host) / "gui" / "tik_manager5.py").is_file()
     if install.dcc == "cinema4d":

@@ -7,7 +7,7 @@ Category
   The kind of work inside a task: Model, Rig, Animation. It decides what a publish checks and writes.
 
 DCC
-  The application you create in: Maya, Houdini, Nuke, Blender, Photoshop. Short for *digital content creation*.
+  The application you create in: Maya, Houdini, Nuke, Blender, Krita. Short for *digital content creation*.
 
 Extract
   A file a publish writes, such as an Alembic or a USD. Also called an *element* of the publish.

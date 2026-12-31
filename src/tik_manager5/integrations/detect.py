@@ -1,5 +1,5 @@
-"""Find Maya, Houdini, Nuke, Blender, 3ds Max, Krita, Photoshop, Substance 3D Painter,
-Mari, Katana, Gaffer, Cinema 4D, ZBrush and Affinity on this computer.
+"""Find Maya, Houdini, Nuke, Blender, 3ds Max, Krita, Substance 3D Painter, Mari,
+Katana, Gaffer, Cinema 4D, ZBrush and Affinity on this computer.
 
 Where it looks, in order (duplicates of one executable are reported once):
 
@@ -9,14 +9,14 @@ Where it looks, in order (duplicates of one executable are reported once):
    - Windows, in ``Program Files`` on every local drive (``D:\\Program Files`` too):
      ``Autodesk\\Maya*``, ``Side Effects Software\\Houdini*``,
      ``Nuke*``, ``Blender Foundation\\Blender*``, ``Autodesk\\3ds Max *``,
-     ``Adobe\\Adobe Photoshop *``, ``Krita*``, ``Adobe\\Adobe Substance 3D Painter*``,
+     ``Krita*``, ``Adobe\\Adobe Substance 3D Painter*``,
      ``Mari*``, ``Katana*``, ``gaffer-*``, ``Maxon Cinema 4D *``, ``Maxon ZBrush *``
      (``Pixologic\\ZBrush *``), ``Affinity\\*``, plus the install folders the registry
      lists (Autodesk, SideFX and Adobe keys, and the uninstall entries); 3ds Max runs on
      Windows only;
    - macOS: ``/Applications/Autodesk/maya*``, ``/Applications/Houdini/Houdini*``,
      ``/Applications/Nuke*``, ``/Applications/Blender*.app``,
-     ``/Applications/Adobe Photoshop *``, ``/Applications/krita.app``,
+     ``/Applications/krita.app``,
      ``/Applications/Adobe Substance 3D Painter*``, ``/Applications/Maxon Cinema 4D *``,
      ``/Applications/Maxon ZBrush *``, ``/Applications/Affinity*.app`` (and
      ``~/Applications``);
@@ -31,8 +31,6 @@ Where it looks, in order (duplicates of one executable are reported once):
 The Python each DCC embeds is read from its files (``python311.dll``,
 ``libpython3.11.so``, ``python3.11/``, ``Python.framework/Versions/3.11``) and, when the
 files do not say, taken from the vendor's published version for that release.
-Photoshop embeds no Python: its Tik Manager panel (UXP) talks to Tik Manager's own
-Python, so what matters is that the release runs the panel (Photoshop 2023 or newer).
 Affinity runs no Python and no plugins: Tik Manager drives it from its own Python, so
 every Affinity release is supported. ZBrush runs Python from ZBrush 2026.
 """
@@ -65,8 +63,6 @@ DCCS = dccs.dcc_ids()
 DISPLAY = {spec.id: spec.display for spec in dccs.DCC_SPECS}
 #: The oldest DCC Python the bridge and engine run in (docs/maintaining/testing-on-windows.md).
 MIN_PYTHON = (3, 9)
-#: The oldest Photoshop that runs the Tik Manager panel (UXP manifest v5, 24.4).
-MIN_PHOTOSHOP = 2023
 #: The first ZBrush with Python.
 MIN_ZBRUSH = 2026
 
@@ -77,7 +73,6 @@ _VERSION_DIR = {
     "nuke": re.compile(r"^nuke(\d+\.\d+(?:v\d+)?)", re.IGNORECASE),
     "blender": re.compile(r"^blender[- ]?(\d+\.\d+)", re.IGNORECASE),
     "3dsmax": re.compile(r"^3ds\s?max\s?(\d{4})", re.IGNORECASE),
-    "photoshop": re.compile(r"^adobe photoshop (?:cc )?(\d{4})", re.IGNORECASE),
     "krita": re.compile(r"^krita[- ]?(\d+\.\d+(?:\.\d+)?)", re.IGNORECASE),
     "substance": re.compile(r"^adobe substance 3d painter[- ]?(\d+(?:\.\d+)*)", re.IGNORECASE),
     "mari": re.compile(r"^mari\s?(\d+\.\d+(?:v\d+)?)", re.IGNORECASE),
@@ -214,10 +209,7 @@ class DccInstall:
 
     @property
     def supported(self) -> bool | None:
-        """Whether its Python runs the bridge (Photoshop: whether it runs the panel); None
-        when unknown."""
-        if self.dcc == "photoshop":
-            return int(self.version) >= MIN_PHOTOSHOP if self.version.isdigit() else None
+        """Whether its Python runs the bridge; None when unknown."""
         if self.dcc == "affinity":
             return True  # driven from Tik Manager's own Python
         if self.dcc == "zbrush":
@@ -329,7 +321,6 @@ def _install_folder_candidates(host: Host, dcc: str) -> list[Path]:
             "nuke": ["Nuke*/Nuke*.exe"],
             "blender": ["Blender Foundation/Blender*/blender.exe"],
             "3dsmax": ["Autodesk/3ds Max */3dsmax.exe"],
-            "photoshop": ["Adobe/Adobe Photoshop */Photoshop.exe"],
             "krita": ["Krita*/bin/krita.exe"],
             "substance": ["Adobe/Adobe Substance 3D Painter*/Adobe Substance 3D Painter.exe"],
             "mari": ["Mari*/Bundle/bin/Mari*.exe"],
@@ -359,9 +350,6 @@ def _install_folder_candidates(host: Host, dcc: str) -> list[Path]:
             "nuke": ["Nuke*/Nuke*.app/Contents/MacOS/Nuke*"],
             "blender": ["Blender*.app/Contents/MacOS/Blender"],
             "3dsmax": [],
-            "photoshop": [
-                "Adobe Photoshop */Adobe Photoshop *.app/Contents/MacOS/Adobe Photoshop *"
-            ],
             "krita": ["krita.app/Contents/MacOS/krita"],
             "substance": [
                 "Adobe Substance 3D Painter*/Adobe Substance 3D Painter.app"
@@ -390,7 +378,6 @@ def _install_folder_candidates(host: Host, dcc: str) -> list[Path]:
             "nuke": ["/usr/local/Nuke*/Nuke*", "/opt/Nuke*/Nuke*"],
             "blender": ["/opt/blender*/blender", "/snap/blender/current/blender"],
             "3dsmax": [],
-            "photoshop": [],
             "krita": ["/opt/krita*/bin/krita"],
             "substance": ["/opt/Adobe/Adobe_Substance_3D_Painter*/Adobe Substance 3D Painter"],
             "mari": ["/opt/Mari*/mari", "/usr/local/Mari*/mari"],
@@ -418,7 +405,6 @@ def _executables_in(host: Host, dcc: str, folder: Path) -> list[Path]:
         "nuke": [],
         "blender": ["blender.exe"],
         "3dsmax": ["3dsmax.exe"],
-        "photoshop": ["Photoshop.exe"],
         "krita": ["bin/krita.exe"],
         "substance": ["Adobe Substance 3D Painter.exe"],
         "mari": [],
@@ -442,7 +428,6 @@ def _on_path(host: Host, dcc: str) -> list[Path]:
         "nuke": ["Nuke", "nuke"],
         "blender": ["blender"],
         "3dsmax": ["3dsmax"] if host.system == "windows" else [],
-        "photoshop": [],
         "krita": ["krita"],
         "substance": [],
         "mari": ["mari"],
@@ -539,7 +524,7 @@ def _python_probe_dirs(dcc: str, exe: Path, install_dir: Path, version: str) -> 
         return [exe.parent, exe.parent / "lib", exe.parent.parent / framework]
     if dcc == "3dsmax":
         return [install_dir, install_dir / "Python"]
-    if dcc in ("photoshop", "affinity", "cinema4d", "zbrush", "trigger3"):
+    if dcc in ("affinity", "cinema4d", "zbrush", "trigger3"):
         return []  # Affinity has no Python; Cinema 4D's and ZBrush's come from the table
     if dcc == "gaffer":
         return [install_dir / "bin", install_dir / "lib"]
@@ -580,7 +565,6 @@ def _python_for(dcc: str, exe: Path, install_dir: Path, version: str) -> tuple[s
         "nuke": (_NUKE_PYTHON, version.split(".")[0]),
         "blender": (_BLENDER_PYTHON, ".".join(version.split(".")[:2])),
         "3dsmax": (_MAX_PYTHON, version),
-        "photoshop": ({}, version),
         "krita": (_KRITA_PYTHON, ".".join(version.split(".")[:2])),
         "substance": ({}, version),
         "mari": (_MARI_PYTHON, version.split("v")[0]),
@@ -603,7 +587,6 @@ _UNINSTALL_NAMES = {
     "nuke": re.compile(r"^Nuke\s?\d", re.IGNORECASE),
     "blender": re.compile(r"^Blender", re.IGNORECASE),
     "3dsmax": re.compile(r"^Autodesk 3ds Max \d{4}", re.IGNORECASE),
-    "photoshop": re.compile(r"^Adobe Photoshop (?:CC )?\d{4}", re.IGNORECASE),
     "krita": re.compile(r"^Krita", re.IGNORECASE),
     "substance": re.compile(r"^Adobe Substance 3D Painter", re.IGNORECASE),
     "mari": re.compile(r"^Mari\s?\d", re.IGNORECASE),
@@ -684,11 +667,6 @@ def _windows_registry(
     elif dcc == "3dsmax":
         for sub in subkeys(hklm, r"SOFTWARE\Autodesk\3dsMax"):
             found = value(hklm, rf"SOFTWARE\Autodesk\3dsMax\{sub}", "Installdir")
-            if found:
-                folders.append(Path(found))
-    elif dcc == "photoshop":
-        for sub in subkeys(hklm, r"SOFTWARE\Adobe\Photoshop"):
-            found = value(hklm, rf"SOFTWARE\Adobe\Photoshop\{sub}", "ApplicationPath")
             if found:
                 folders.append(Path(found))
     elif dcc == "houdini":

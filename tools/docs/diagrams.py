@@ -236,10 +236,10 @@ def loop(s: Sheet) -> None:
 
 
 def one_hub(s: Sheet) -> None:
-    for i, name in enumerate(("Maya", "Houdini", "Nuke", "Blender", "Photoshop")):
+    for i, name in enumerate(("Maya", "Houdini", "Nuke", "Blender", "3ds Max")):
         s.box(10 + i * 122, 10, 108, 40, name)
         s.arrow((64 + i * 122, 50), (64 + i * 122, 92), both=True)
-    s.words(690, 35, "and 9 more", 13, "middle", tone="muted")
+    s.words(690, 35, "and 8 more", 13, "middle", tone="muted")
     s.box(
         10,
         94,

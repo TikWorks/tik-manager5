@@ -101,12 +101,6 @@ DCC_SPECS: tuple[DccSpec, ...] = (
         handler="tik_bridge.handlers.krita:KritaHandler",
     ),
     DccSpec(
-        "photoshop",
-        "Photoshop",
-        (".psd", ".psb"),
-        handler="tik_bridge.handlers.photoshop:PhotoshopHandler",
-    ),
-    DccSpec(
         "substance",
         "Substance 3D Painter",
         (".spp",),

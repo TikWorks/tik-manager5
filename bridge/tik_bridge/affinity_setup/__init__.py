@@ -24,7 +24,6 @@ import sys
 from typing import List, Optional, Sequence
 
 from tik_bridge.maya_setup import _engine_arg, bridge_dir
-from tik_bridge.photoshop_setup import _host_python, _py_literal, _sh_quote, _write_vbs
 
 __all__ = ["CONFIG", "install", "launcher_command", "uninstall"]
 
@@ -32,6 +31,46 @@ CONFIG = "tik.json"
 WINDOWS_LAUNCHER = "Tik Manager Affinity.vbs"
 MAC_LAUNCHER = "Tik Manager Affinity.app"
 SH_LAUNCHER = "tik_affinity.sh"
+
+
+def _host_python(python: Optional[str], windows: bool) -> str:
+    """The Python the host runs with: ``pythonw.exe`` beside a Windows ``python.exe``."""
+    python = python or sys.executable
+    if windows:
+        quiet = os.path.join(os.path.dirname(python), "pythonw.exe")
+        if os.path.basename(python).lower() == "python.exe" and os.path.isfile(quiet):
+            return quiet
+    return python
+
+
+def _py_literal(path: str) -> str:
+    """``path`` as a single quoted Python literal with ``/`` separators. It never holds a
+    double quote, which the Windows launcher could not keep (``O'Brien`` stays valid)."""
+    return "'%s'" % str(path).replace("\\", "/").replace("'", "\\'")
+
+
+def _sh_quote(text: str) -> str:
+    return "'" + text.replace("'", "'\\''") + "'"
+
+
+def _vbs_text(command: Sequence[str]) -> str:
+    """A VBScript that starts ``command`` with no window (WScript ``Run``, style 0)."""
+    quoted = " ".join('""%s""' % part.replace('"', "'") for part in command)
+    return "\r\n".join(
+        [
+            "' Tik Manager 5: starts the Affinity host. Written by tik dcc install.",
+            'CreateObject("WScript.Shell").Run "%s", 0, False' % quoted,
+            "",
+        ]
+    )
+
+
+def _write_vbs(path: str, command: Sequence[str]) -> None:
+    """Write :func:`_vbs_text` to ``path`` as UTF-16 with a BOM. Windows Script Host reads
+    a ``.vbs`` in the ANSI code page or as UTF-16, never as UTF-8, so a non-ASCII Python or
+    bridge path (a user folder with an accent) would otherwise start nothing."""
+    with open(path, "w", encoding="utf-16", newline="") as handle:
+        handle.write(_vbs_text(command))
 
 
 def launcher_command(python: str, paths: Sequence[str]) -> List[str]:

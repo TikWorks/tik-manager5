@@ -28,6 +28,7 @@ __all__ = [
     "dcc_for_file",
     "display_name",
     "executable_key",
+    "is_known_dcc",
     "normalise_dcc",
     "launch_dcc",
     "open_with_viewer",
@@ -44,6 +45,12 @@ KNOWN_DCCS = _registry.dcc_ids()
 def display_name(dcc: str | None) -> str:
     """``"Maya"`` for ``"maya"``; an unknown name is title-cased."""
     return _registry.display_name(dcc)
+
+
+def is_known_dcc(dcc: str | None) -> bool:
+    """Whether Tik Manager drives ``dcc``, an application or a Tik tool. A project
+    imported from TM4 can hold works of one it does not (Photoshop, decision 0020)."""
+    return _registry.spec_for(dcc) is not None
 
 
 def dcc_for_file(path: str) -> str | None:
@@ -172,7 +179,6 @@ class DccResolver:
                     r"{r}\Blender*\blender.exe",
                 ],
                 "3dsmax": [r"{r}\Autodesk\3ds Max *\3dsmax.exe"],
-                "photoshop": [r"{r}\Adobe\Adobe Photoshop *\Photoshop.exe"],
                 "krita": [r"{r}\Krita*\bin\krita.exe"],
                 "substance": [
                     r"{r}\Adobe\Adobe Substance 3D Painter*\Adobe Substance 3D Painter.exe"
@@ -201,10 +207,6 @@ class DccResolver:
                 ],
                 "nuke": ["/Applications/Nuke*/Nuke*.app/Contents/MacOS/Nuke*"],
                 "blender": ["/Applications/Blender*.app/Contents/MacOS/Blender"],
-                "photoshop": [
-                    "/Applications/Adobe Photoshop */Adobe Photoshop *.app/Contents/MacOS/"
-                    "Adobe Photoshop *"
-                ],
                 "krita": ["/Applications/krita.app/Contents/MacOS/krita"],
                 "substance": [
                     "/Applications/Adobe Substance 3D Painter*/Adobe Substance 3D Painter.app/"
@@ -277,12 +279,11 @@ def split_executable_key(key: str) -> tuple[str, str]:
 def version_in_path(path: str) -> str:
     """The version an install folder names: ``Maya2027`` -> 2027, ``Houdini 20.5.332`` ->
     20.5.332, ``Nuke15.1v3`` -> 15.1v3, ``Blender 4.2`` -> 4.2, ``3ds Max 2025`` -> 2025,
-    ``Adobe Photoshop 2025`` -> 2025, ``Maxon Cinema 4D 2024`` -> 2024, ``Mari7.0v1`` ->
-    7.0v1. "" when it names none."""
+    ``Maxon Cinema 4D 2024`` -> 2024, ``Mari7.0v1`` -> 7.0v1. "" when it names none."""
     parts = re.split(r"[\\/]", path)
     for part in [*reversed(parts[:-1]), parts[-1]]:  # folders first, the file name last
         year = re.match(
-            r"(?:3ds\s?max|adobe photoshop|maxon cinema 4d|maxon zbrush)\s?(\d{4})",
+            r"(?:3ds\s?max|maxon cinema 4d|maxon zbrush)\s?(\d{4})",
             part,
             re.IGNORECASE,
         )

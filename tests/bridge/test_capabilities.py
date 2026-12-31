@@ -32,7 +32,10 @@ def test_the_table_answers_names_and_files():
     assert dccs.normalise("Max") == "3dsmax"
     assert dccs.normalise("houdini_fx") == "houdini"
     assert dccs.normalise("substance_painter") == "substance"
-    assert dccs.normalise("photoshop cc") == "photoshop"
+    # Not a DCC of TM5 (decision 0020): imported works keep their name, a .psd is a file.
+    assert dccs.normalise("photoshop") is None
+    assert dccs.display_name("photoshop") == "Photoshop"
+    assert dcc_for_file("paint.psd") == "standalone"
     assert dccs.normalise("unknown") is None
     assert dccs.display_name("3dsmax") == "3ds Max" and dccs.display_name("modo") == "Modo"
     # The engine, the hub and the bridge agree, Nuke Indie's .nkind included.

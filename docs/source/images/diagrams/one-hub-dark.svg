@@ -21,11 +21,11 @@
 <path d="M425 85 L430 93 L435 85 Z" fill="#747a80"/>
 <path d="M435 57 L430 49 L425 57 Z" fill="#747a80"/>
 <rect x="498" y="10" width="108" height="40" rx="7" fill="#262626" stroke="#4a4a4a" stroke-width="1.4"/>
-<text x="552.0" y="35.0" font-size="14" text-anchor="middle" font-weight="600" fill="#ececec">Photoshop</text>
+<text x="552.0" y="35.0" font-size="14" text-anchor="middle" font-weight="600" fill="#ececec">3ds Max</text>
 <path d="M552 50 L552 92" fill="none" stroke="#747a80" stroke-width="1.8" stroke-linejoin="round"/>
 <path d="M547 85 L552 93 L557 85 Z" fill="#747a80"/>
 <path d="M557 57 L552 49 L547 57 Z" fill="#747a80"/>
-<text x="690" y="35" font-size="13" text-anchor="middle" font-weight="400" fill="#a3a8ad">and 9 more</text>
+<text x="690" y="35" font-size="13" text-anchor="middle" font-weight="400" fill="#a3a8ad">and 8 more</text>
 <rect x="10" y="94" width="740" height="58" rx="7" fill="#ff8000" stroke="#ff8000" stroke-width="1.4"/>
 <text x="380.0" y="121.0" font-size="16" text-anchor="middle" font-weight="600" fill="#1a1005">The hub</text>
 <text x="380.0" y="138.5" font-size="11.5" text-anchor="middle" font-weight="400" fill="#1a1005" opacity=".86">one window, the same everywhere: on its own, or attached to your DCC</text>
