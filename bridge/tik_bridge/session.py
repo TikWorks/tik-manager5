@@ -1260,6 +1260,37 @@ class Session:
         )
 
     @_one_action
+    def save_over(self, work_version_id: str) -> ActionResult:
+        """Save the open scene over a work version it was not opened from (a tool makes its
+        scene again: Auto Face), under the rules of Save; the scene is that version from
+        then on. As for a new work, it first takes what the task's metadata says. A version
+        that may not change is refused: the caller asks ``Engine.increment_reason`` first
+        and saves the next one instead."""
+        details: List[str] = self.set_project()
+        self._load_hooks()
+        try:
+            work = self.engine.get(self.engine.get(work_version_id).parent_id)
+            details += self.apply_metadata(work.parent_id)
+            refused = self._preflight_refusal("save", work.id, "save")
+            if refused is not None:
+                refused.details = details + refused.details
+                return refused
+            record = self.engine.save(work_version_id, self.handler)
+        except Exception as exc:
+            return _failed("save", exc)
+        self._forget_held()
+        self._track(work.id, work_version_id)
+        return self._quick_checks(
+            ActionResult(
+                "save",
+                True,
+                _saved_text(record),
+                work_version=record,
+                details=details + self._hook_lines(),
+            )
+        )
+
+    @_one_action
     def save_selection_as_work(
         self,
         category_id: str,

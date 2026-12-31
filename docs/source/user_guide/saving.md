@@ -108,6 +108,11 @@ a new work, or the next version of a work that already has that name). Pick a ca
 empty row takes it. To send one row somewhere else, select the row, then pick its category. **Name** is the
 name the works get.
 
+When the works exist already, the tool may ask first whether to increment their versions or to overwrite the
+latest ones, as Auto Face does. Overwriting follows the rules of Save: a version someone else saved is kept,
+and that work gets its next version. What was published stays as it was, and the new files get a publish
+version of their own.
+
 Tik Manager remembers the places for each tool and project, and offers them the next time.
 
 A tool may publish a file beside a row's work without a row of its own. Auto Face does so with the skin's
