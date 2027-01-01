@@ -41,7 +41,8 @@ VersionInfoVersion={#AppVersionNumeric}
 VersionInfoProductName=Tik Manager 5
 ; SignPath checks both product fields of the file it signs (signpath-artifact-configuration.xml).
 VersionInfoProductVersion={#AppVersionNumeric}
-VersionInfoProductTextVersion={#AppVersion}
+; Both are the numeric version, so the check passes whichever of the two it reads.
+VersionInfoProductTextVersion={#AppVersionNumeric}
 ; No spaces in the folder: Maya module files and DCC paths stay simple.
 DefaultDirName={autopf}\TikManager5
 DefaultGroupName=Tik Manager 5
@@ -198,6 +199,19 @@ var
   DccNames: TArrayOfString;
   DccInstalled: array of Boolean;
   DccLoaded: Boolean;
+
+// The Ready page says what the installation changes before Install is pressed (a condition
+// of SignPath Foundation: no system change without a warning).
+function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
+  MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
+begin
+  Result := 'Setup will:' + NewLine +
+    Space + '- copy Tik Manager 5 to ' + ExpandConstant('{app}') + NewLine +
+    Space + '- add Tik Manager Hub to the Start menu' + NewLine +
+    Space + '- add its bin folder to PATH, for the tik command' + NewLine + NewLine +
+    'Next it asks which of your DCCs get the Tik Manager menu.' + NewLine + NewLine +
+    'Uninstalling undoes all of this. Your projects are never touched.';
+end;
 
 procedure InitializeWizard;
 begin

@@ -25,6 +25,9 @@ After that, the hub is in the Start menu as **Tik Manager Hub**.
 :::{admonition} "Windows protected your PC"
 :class: note
 You may see this when a build is not signed. Click **More info**, then **Run anyway**.
+See the [code signing policy](https://github.com/TikWorks/tik-manager5/blob/main/docs/code-signing-policy.md):
+free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
+[SignPath Foundation](https://signpath.org).
 :::
 :::::
 

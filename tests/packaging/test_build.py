@@ -917,6 +917,23 @@ def test_workflow_is_valid_yaml():
     assert release["jobs"]["draft"]["if"] == "inputs.mode == 'draft release'"
 
 
+def test_what_signpath_foundation_asks_of_the_pages_and_the_installer():
+    """signpath.org/terms: the policy on the home and release pages, one product version,
+    and no system change without saying so."""
+    for page in ("README.md", "packaging/release-notes-top.md", "docs/code-signing-policy.md"):
+        text = " ".join((REPO / page).read_text(encoding="utf-8").split())
+        assert "code signing policy" in text.lower(), page
+        assert "Free code signing provided by [SignPath.io](https://about.signpath.io)" in text
+        assert "certificate by [SignPath Foundation](https://signpath.org)" in text, page
+    release = (REPO / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    assert "packaging/release-notes-top.md" in release and "body_path: notes.md" in release
+    iss = ISS.read_text(encoding="utf-8")
+    assert "VersionInfoProductVersion={#AppVersionNumeric}" in iss
+    assert "VersionInfoProductTextVersion={#AppVersionNumeric}" in iss
+    memo = iss.split("function UpdateReadyMemo", 1)[1].split("end;", 1)[0]
+    assert "PATH" in memo and "Start menu" in memo and "{app}" in memo
+
+
 def test_the_engine_never_imports_the_services():
     """The wheel is src/tik_manager5 alone, and nothing in it reaches for relay/ or gateway/."""
     text = (REPO / "pyproject.toml").read_text(encoding="utf-8")
